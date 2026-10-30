@@ -820,6 +820,37 @@
                                         </div>
                                     </div>
                                 </div>
+
+                                <!-- MobileNetV3 Dataset AI Quality Review (QC) -->
+                                <div class="card settings-section mb-4" style="border-color: #38bdf8;">
+                                    <div class="card-header d-flex justify-content-between align-items-center" style="background: rgba(56, 189, 248, 0.08); border-bottom: 1px solid rgba(56, 189, 248, 0.25);">
+                                        <span style="color: #38bdf8; font-weight: 700; letter-spacing: 0.05em;">
+                                            <i class="bi bi-cpu mr-2"></i> MOBILENETV3 DATASET AI QUALITY REVIEW (QC)
+                                        </span>
+                                        <span id="mobilenet-status-badge" class="badge font-monospace" style="font-size: 0.7rem; background: rgba(148, 163, 184, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.4);">CHECKING...</span>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="form-row">
+                                            <div class="form-group col-md-7">
+                                                <label class="small text-muted font-weight-bold">MOBILENET MODEL ARCHITECTURE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="mobilenet_model"></i></label>
+                                                <select id="setting-mobilenet-model" class="form-control custom-select font-monospace">
+                                                    <option value="mobilenet_v3_large">mobilenet_v3_large (960-dim, High Accuracy, ~21.1 MB)</option>
+                                                    <option value="mobilenet_v3_small">mobilenet_v3_small (576-dim, Ultra-fast, ~9.8 MB)</option>
+                                                </select>
+                                                <small class="text-muted font-monospace">Deep semantic feature extractor for dataset quality control and anomaly detection.</small>
+                                            </div>
+                                            <div class="form-group col-md-5 d-flex flex-column justify-content-center">
+                                                <label class="small text-muted font-weight-bold">LOCAL WEIGHT STATUS & ACTION</label>
+                                                <div class="d-flex align-items-center" style="gap: 10px;">
+                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-now" style="background: rgba(14,165,233,0.15); color: #38bdf8; border: 1px solid rgba(14,165,233,0.4); font-size: 0.75rem;">
+                                                        <i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD
+                                                    </button>
+                                                    <span id="mobilenet-quick-download-status" class="small text-muted font-monospace"></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- 3. CANVAS & ERGONOMICS -->
@@ -982,10 +1013,30 @@
                                         <i class="bi bi-shield-check mr-2"></i> DUAL-STREAM_DATA_AUDIT_&_OUTLIER_DETECTION
                                     </div>
                                     <div class="card-body">
+                                        <div class="form-row mb-3 pb-3 border-bottom border-theme">
+                                            <div class="form-group col-md-7 mb-0">
+                                                <label class="small text-muted font-weight-bold">MOBILENET QC BACKEND ARCHITECTURE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="mobilenet_model"></i></label>
+                                                <select id="setting-mobilenet-model-qc" class="form-control custom-select font-monospace">
+                                                    <option value="mobilenet_v3_large">mobilenet_v3_large (960-dim, High Accuracy, ~21.1 MB)</option>
+                                                    <option value="mobilenet_v3_small">mobilenet_v3_small (576-dim, Ultra-fast, ~9.8 MB)</option>
+                                                </select>
+                                                <small class="text-muted font-monospace">Neural backbone for target ROI feature vector extraction & prototype computation.</small>
+                                            </div>
+                                            <div class="form-group col-md-5 mb-0 d-flex flex-column justify-content-center">
+                                                <label class="small text-muted font-weight-bold">MODEL WEIGHT STATUS</label>
+                                                <div class="d-flex align-items-center" style="gap: 10px;">
+                                                    <span id="mobilenet-qc-status-badge" class="badge font-monospace" style="font-size: 0.75rem; background: rgba(148, 163, 184, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.4);">CHECKING...</span>
+                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-qc" style="background: rgba(14,165,233,0.15); color: #38bdf8; border: 1px solid rgba(14,165,233,0.4); font-size: 0.75rem;">
+                                                        <i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD
+                                                    </button>
+                                                    <span id="mobilenet-qc-quick-download-status" class="small text-muted font-monospace"></span>
+                                                </div>
+                                            </div>
+                                        </div>
                                         <div class="form-row">
                                             <div class="form-group col-md-6">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>SEMANTIC_WEIGHT (CLIP)</span> <span id="qc-semantic-weight-val" class="text-danger font-monospace">70%</span>
+                                                    <span>SEMANTIC_WEIGHT (MobileNetV3)</span> <span id="qc-semantic-weight-val" class="text-danger font-monospace">70%</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-qc-semantic-weight" min="0.10" max="0.90" step="0.05" value="0.70">
                                             </div>
@@ -1421,13 +1472,15 @@
 
             'sam_mask_confidence': { title: 'MASK_CONFIDENCE', desc: 'Internal threshold for SAM to classify a pixel as foreground.', tune: '0.1 (Expand) -> 0.9 (Shrink).', when: 'Increase if masks spill into background geometry. Decrease if mask interiors contain holes.' },
             'nms_iou_threshold': { title: 'NMS_IOU_THRESH', desc: 'Non-Maximum Suppression threshold. Dictates allowable overlap between boxes.', tune: '0.1 (Strict disjoint) -> 1.0 (Infinite overlap).', when: 'Decrease to aggressively cull duplicate boxes on the same object. Increase if labeling naturally overlapping objects.' },
-            'consistency_semantic_threshold': { title: 'QC_SEMANTIC_THRESHOLD', desc: 'AI Consistency Scan: minimum SAM3 confidence a labeled box must score against its own class\'s retrieval text before being flagged as a possible mislabel.', tune: '0.05 (Lenient) -> 0.9 (Strict).', when: 'Increase if the QC scan misses obvious mislabels. Decrease if it flags too many correctly-labeled boxes.' },
+            'consistency_semantic_threshold': { title: 'QC_SEMANTIC_THRESHOLD', desc: 'AI Consistency Scan: minimum cosine similarity an annotated object must score against its class MobileNetV3 prototype centroid before being flagged as anomalous.', tune: '0.05 (Lenient) -> 0.9 (Strict).', when: 'Increase if the QC scan misses obvious mislabels. Decrease if it flags too many correctly-labeled objects.' },
 
             'batch_tracking_conf': { title: 'TRACK_CONFIDENCE', desc: 'Confidence drop-off threshold to declare target lost during sequence tracking.', tune: '0.1 (Relentless) -> 0.95 (Fragile).', when: 'Increase to prevent tracker from drifting onto background noise. Decrease if tracker aborts too easily on partial occlusions.' },
             'preannotation_conf': { title: 'PRE_ANNOTATION_CONF', desc: 'Default confidence threshold for SAM3 retrieval queries (Smart Select / Find Sim / bulk apply).', tune: '0.1 -> 0.95.', when: 'Adjust and re-run if auto-labeling sequence generates too much noise or misses targets.' },
             'batch_tracking_imgsz': { title: 'TRACK_IMG_SIZE', desc: 'Extreme-precision processing resolution dedicated to SAM2 Video Tracking.', tune: '256 -> 2048 (Default 1024).', when: 'Increase to 2048 (if VRAM allows) when targets are moving extremely fast or are microscopic.' },
             'batch_tracking_chunk': { title: 'CHUNK_SIZE', desc: 'Number of frames batched into VRAM per forward pass during tracking.', tune: '1 -> 100.', when: 'CRITICAL: Decrease immediately if tracking triggers CUDA OOM errors. Increase for faster tracking on high-end GPUs.' },
-            'consistency_confusion_margin': { title: 'QC_CONFUSION_MARGIN', desc: 'AI Consistency Scan: how much higher another class\'s SAM3 score must be (versus the box\'s own class) before it is flagged as "looks more like class Y".', tune: '0 (Sensitive) -> 0.9 (Conservative).', when: 'Decrease if the QC scan misses obvious class confusions. Increase if it flags too many boxes that are actually fine.' },
+            'consistency_confusion_margin': { title: 'QC_CONFUSION_MARGIN', desc: 'AI Consistency Scan: how much higher another class\'s MobileNet semantic cosine similarity must be (versus the instance\'s own class) before flagging as cross-class confusion.', tune: '0 (Sensitive) -> 0.9 (Conservative).', when: 'Decrease if the QC scan misses obvious class confusions. Increase if it flags too many boxes that are actually fine.' },
+
+            'mobilenet_model': { title: 'MOBILENET_QC_MODEL', desc: 'MobileNetV3 backbone architecture for dataset AI quality review and centroid semantic feature extraction.', tune: 'mobilenet_v3_large (960-dim, High Accuracy, ~21.1MB) / mobilenet_v3_small (576-dim, Ultra-fast, ~9.8MB).', when: 'Select Large for maximum semantic discrimination; select Small for resource-constrained or CPU-only setups.' },
 
             'default_annotation_mode': { title: 'DEFAULT_TOOL', desc: 'Primary active tool automatically equipped upon entering the IDE.', tune: 'Select based on workflow preference.', when: 'Change to avoid manually switching to your favorite tool every time you open a frame.' },
             'autosave_enabled': { title: 'AUTO_SAVE', desc: 'Automatically commits bbox data to disk during timeline scrubbing or navigation.', tune: 'Highly recommended to keep ENABLED.', when: 'Disable only when performing destructive testing and you wish to discard changes.' },
@@ -1815,7 +1868,12 @@
                     $('#setting-auto-preprocess').prop('checked', s.auto_preprocess !== false);
                     $('#setting-auto-cleanup').prop('checked', s.auto_cleanup_frames === true);
 
-                    // 8. Quality Control
+                    // 8. Quality Control & MobileNet
+                    const mName = s.mobilenet_model_name || 'mobilenet_v3_large';
+                    $('#setting-mobilenet-model').val(mName);
+                    $('#setting-mobilenet-model-qc').val(mName);
+                    updateMobileNetBadges();
+
                     $('#setting-qc-semantic-weight').val(s.qc_semantic_weight ?? 0.70).trigger('input');
                     $('#setting-qc-color-weight').val(s.qc_color_weight ?? 0.30).trigger('input');
                     $('#setting-color-confusion-factor').val(s.color_confusion_factor ?? 2.0).trigger('input');
@@ -2118,7 +2176,8 @@
                 auto_preprocess: $('#setting-auto-preprocess').is(':checked'),
                 auto_cleanup_frames: $('#setting-auto-cleanup').is(':checked'),
 
-                // QC
+                // QC & MobileNet
+                mobilenet_model_name: $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large',
                 qc_semantic_weight: parseFloat($('#setting-qc-semantic-weight').val()),
                 qc_color_weight: parseFloat($('#setting-qc-color-weight').val()),
                 color_confusion_factor: parseFloat($('#setting-color-confusion-factor').val()),
@@ -2472,6 +2531,7 @@
 
             $.get('/api/local_models/status', function(res) {
                 if(res.success && res.models) {
+                    updateMobileNetBadges(res);
                     let html = '';
                     res.models.forEach(m => {
                         let statusHtml = '';
@@ -2563,7 +2623,7 @@
         function startDownloadPoll(modelId) {
             if (activePolls[modelId]) return;
             const container = $(`#dl-container-${modelId}`);
-            if (container.find('.progress').length === 0) {
+            if (container.length > 0 && container.find('.progress').length === 0) {
                 container.html(`
                     <div class="d-flex flex-column align-items-end w-100">
                         <div class="small text-info font-monospace mb-1 dl-text-${modelId}" style="font-size: 0.65rem;">CONNECTING...</div>
@@ -2577,16 +2637,27 @@
             activePolls[modelId] = setInterval(() => {
                 $.get('/api/local_models/download_status/' + modelId, function(res) {
                     if (res.success && res.status) {
+                        const curSelected = $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large';
+                        const isThisMobilenet = (modelId === curSelected);
+
                         if (res.status.status === 'downloading') {
                             $(`.dl-text-${modelId}`).text(res.status.progress);
                             if (res.status.percent !== undefined) {
                                 $(`.dl-bar-${modelId}`).css('width', Math.max(5, res.status.percent) + '%');
                             }
+                            if (isThisMobilenet) {
+                                const badgeHtml = `<span class="badge badge-info font-monospace"><i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING</span>`;
+                                $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(badgeHtml);
+                                $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc')
+                                    .show().prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING...');
+                                $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
+                                    .text(res.status.progress || 'DOWNLOADING...');
+                            }
                         } else if (res.status.status === 'ready') {
                             clearInterval(activePolls[modelId]);
                             delete activePolls[modelId];
                             container.html(`<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY</span>`);
-                            setTimeout(loadLocalModelsStatus, 1000);
+                            loadLocalModelsStatus();
                         } else if (res.status.status === 'error') {
                             clearInterval(activePolls[modelId]);
                             delete activePolls[modelId];
@@ -2594,11 +2665,116 @@
                             container.html(`
                                 <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.4); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
                             `);
+                            if (isThisMobilenet) {
+                                const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">ERROR</span>`;
+                                $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(badgeHtml);
+                                $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc')
+                                    .show().prop('disabled', false).html('<i class="bi bi-arrow-repeat mr-1"></i>RETRY');
+                                $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
+                                    .html(`<span class="text-danger"><i class="bi bi-exclamation-triangle mr-1"></i>${res.status.message || 'Download failed'}</span>`);
+                            }
                         }
                     }
                 });
             }, 800);
         }
+
+        let cachedLocalModelsStatus = null;
+
+        function updateMobileNetBadges(statusObj) {
+            if (statusObj && statusObj.models) {
+                cachedLocalModelsStatus = statusObj;
+            }
+            const currentSelected = $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large';
+
+            const applyUI = (m) => {
+                const isReady = m && m.present;
+                const isDownloading = (activePolls[currentSelected] !== undefined) || (m && m.download_status && m.download_status.status === 'downloading');
+                const isError = !isReady && !isDownloading && (m && m.download_status && m.download_status.status === 'error');
+                const statusBadge = isReady ?
+                    `<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY (${m.size_mb} MB)</span>` :
+                    (isDownloading ?
+                        `<span class="badge badge-info font-monospace"><i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING</span>` :
+                        (isError ?
+                            `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">ERROR</span>` :
+                            `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">NOT DOWNLOADED</span>`));
+
+                $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(statusBadge);
+
+                if (isReady) {
+                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').hide();
+                    $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
+                        .html('<span class="text-success"><i class="bi bi-check-circle mr-1"></i>Weights verified in checkpoints/mobilenet/</span>');
+                } else if (isDownloading) {
+                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').show().prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING...');
+                    const prog = (m && m.download_status && m.download_status.progress) ? m.download_status.progress : 'DOWNLOADING...';
+                    $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status').text(prog);
+                } else if (isError) {
+                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').show().prop('disabled', false).html('<i class="bi bi-arrow-repeat mr-1"></i>RETRY');
+                    $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
+                        .html(`<span class="text-danger"><i class="bi bi-exclamation-triangle mr-1"></i>${m.download_status.message || 'Download failed'}</span>`);
+                } else {
+                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').show().prop('disabled', false).html('<i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD');
+                    $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
+                        .text('Click to download local weights (~' + (currentSelected === 'mobilenet_v3_large' ? '21.1' : '9.8') + ' MB)');
+                }
+            };
+
+            if (cachedLocalModelsStatus && cachedLocalModelsStatus.models) {
+                const m = cachedLocalModelsStatus.models.find(x => x.id === currentSelected);
+                applyUI(m);
+            } else {
+                $.get('/api/local_models/status', function(res) {
+                    if (res.success && res.models) {
+                        cachedLocalModelsStatus = res;
+                        const m = res.models.find(x => x.id === currentSelected);
+                        applyUI(m);
+                    }
+                });
+            }
+        }
+
+        $('#setting-mobilenet-model, #setting-mobilenet-model-qc').on('change', function() {
+            const val = $(this).val();
+            $('#setting-mobilenet-model').val(val);
+            $('#setting-mobilenet-model-qc').val(val);
+            $.get('/api/local_models/status', function(res) {
+                if (res.success && res.models) {
+                    updateMobileNetBadges(res);
+                }
+            });
+        });
+
+        $(document).on('click', '#btn-download-mobilenet-now, #btn-download-mobilenet-qc', function() {
+            const modelId = $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large';
+            const useMirror = $('#use-mirror-switch').is(':checked');
+            const btn = $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc');
+            btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>STARTING...');
+            $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status').text('CONNECTING...');
+
+            $.ajax({
+                url: '/api/local_models/download',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ model_id: modelId, use_mirror: useMirror }),
+                success: function(res) {
+                    if (res.success) {
+                        startDownloadPoll(modelId);
+                    } else {
+                        window.sysAlert(res.message, 'error');
+                        btn.prop('disabled', false).html('<i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD');
+                    }
+                },
+                error: function(err) {
+                    if (err.responseJSON && err.responseJSON.message === "Task already running") {
+                        startDownloadPoll(modelId);
+                    } else {
+                        window.sysAlert(err.responseJSON?.message || 'Download failed to start', 'error');
+                        btn.prop('disabled', false).html('<i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD');
+                    }
+                }
+            });
+        });
 
         loadSettings();
         loadLocalModelsStatus();

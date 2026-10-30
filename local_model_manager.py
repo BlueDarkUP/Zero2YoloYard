@@ -129,6 +129,29 @@ def get_model_registry():
             "min_size_mb": 1500,
             "check_files": ["config.json"]
         },
+        # --- MobileNet Series (Dataset AI Quality Review) ---
+        {
+            "id": "mobilenet_v3_large",
+            "name": "MobileNetV3 Large",
+            "engine": "MobileNet",
+            "path": os.path.join("checkpoints", "mobilenet", "mobilenet_v3_large-5c1a4163.pth"),
+            "ext": ".pth",
+            "purpose": "Dataset AI Quality Review / High Accuracy Semantic Centroid (~21.1 MB)",
+            "type": "file",
+            "min_size_mb": 20,
+            "url": "https://download.pytorch.org/models/mobilenet_v3_large-5c1a4163.pth"
+        },
+        {
+            "id": "mobilenet_v3_small",
+            "name": "MobileNetV3 Small",
+            "engine": "MobileNet",
+            "path": os.path.join("checkpoints", "mobilenet", "mobilenet_v3_small-047dcff4.pth"),
+            "ext": ".pth",
+            "purpose": "Dataset AI Quality Review / Fast Semantic Centroid (~9.8 MB)",
+            "type": "file",
+            "min_size_mb": 9,
+            "url": "https://download.pytorch.org/models/mobilenet_v3_small-047dcff4.pth"
+        },
         # --- GKDT Pose Estimation (ECCV 2026 Foundation Models) ---
         {
             "id": "gkdt_l",
@@ -228,6 +251,20 @@ def check_model_presence(model_def, base_dir=None):
     min_size_mb = model_def.get("min_size_mb", 1)
 
     if model_def["type"] == "file":
+        if not os.path.isfile(full_path):
+            # Check if MobileNet weights can be auto-adopted from torch hub cache
+            if model_def.get("id", "").startswith("mobilenet_"):
+                try:
+                    import torch.hub
+                    th_cached = os.path.join(torch.hub.get_dir(), "checkpoints", os.path.basename(full_path))
+                    min_b = min_size_mb * 1024 * 1024
+                    if os.path.isfile(th_cached) and os.path.getsize(th_cached) >= min_b:
+                        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                        import shutil
+                        shutil.copyfile(th_cached, full_path)
+                except Exception:
+                    pass
+
         if not os.path.isfile(full_path):
             # 检查是否有下载中的临时文件
             tmp_path = full_path + ".tmp"
@@ -354,6 +391,17 @@ def _download_stream_with_resume(candidate_urls, dest_path, model_id, min_size_m
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     })
 
+    read_timeout = 35
+    try:
+        import settings_manager
+        s_cfg = settings_manager.load_settings()
+        proxy = str(s_cfg.get("http_proxy") or "").strip()
+        if proxy:
+            session.proxies = {"http": proxy, "https": proxy}
+        read_timeout = max(15, int(s_cfg.get("download_timeout_seconds", 35)))
+    except Exception:
+        pass
+
     max_rounds = 2
     last_error = None
 
@@ -377,8 +425,8 @@ def _download_stream_with_resume(candidate_urls, dest_path, model_id, min_size_m
                 if existing_bytes > 0:
                     headers["Range"] = f"bytes={existing_bytes}-"
 
-                # 连接超时 10 秒，读取流超时 35 秒
-                response = session.get(url, headers=headers, stream=True, allow_redirects=True, timeout=(10, 35))
+                # 连接超时 10 秒，读取流超时 read_timeout 秒
+                response = session.get(url, headers=headers, stream=True, allow_redirects=True, timeout=(10, read_timeout))
 
                 if response.status_code == 416:
                     response.close()
@@ -392,7 +440,7 @@ def _download_stream_with_resume(candidate_urls, dest_path, model_id, min_size_m
                             os.remove(tmp_path)
                         existing_bytes = 0
                         headers.pop("Range", None)
-                        response = session.get(url, headers=headers, stream=True, allow_redirects=True, timeout=(10, 35))
+                        response = session.get(url, headers=headers, stream=True, allow_redirects=True, timeout=(10, read_timeout))
 
                 response.raise_for_status()
 
@@ -620,6 +668,48 @@ def _task_worker(model_def, full_path, model_id, use_mirror):
             _download_locate_anything_weights(model_def, full_path, model_id, use_mirror=use_mirror)
         elif model_def["id"].startswith("clip_"):
             _download_clip_model(model_def, full_path, model_id, use_mirror=use_mirror)
+        elif model_def["id"].startswith("mobilenet_"):
+            # Fast-path: Check if already present in torch hub cache
+            adopted = False
+            try:
+                import torch.hub
+                th_cached = os.path.join(torch.hub.get_dir(), "checkpoints", os.path.basename(full_path))
+                min_b = model_def.get("min_size_mb", 1) * 1024 * 1024
+                if os.path.isfile(th_cached) and os.path.getsize(th_cached) >= min_b:
+                    logging.info(f"[{model_id}] Found valid pre-cached weights in torch hub: {th_cached}, copying to local checkpoint...")
+                    os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                    import shutil
+                    shutil.copyfile(th_cached, full_path)
+                    adopted = True
+            except Exception as ex:
+                logging.debug(f"[{model_id}] Fast-path torch cache check skipped: {ex}")
+
+            if not adopted:
+                base_url = model_def["url"]
+                candidate_urls = _build_url_candidates(base_url, use_mirror=use_mirror)
+                _download_stream_with_resume(
+                    candidate_urls, full_path, model_id,
+                    min_size_mb=model_def.get("min_size_mb", 1)
+                )
+
+            # Ensure synced to torch hub cache so torch loads it offline as well
+            try:
+                import torch.hub
+                th_dir = os.path.join(torch.hub.get_dir(), "checkpoints")
+                os.makedirs(th_dir, exist_ok=True)
+                th_target = os.path.join(th_dir, os.path.basename(full_path))
+                if not os.path.exists(th_target) and os.path.isfile(full_path):
+                    import shutil
+                    shutil.copyfile(full_path, th_target)
+            except Exception:
+                pass
+
+            DOWNLOAD_TASKS[model_id].update({
+                "status": "ready",
+                "progress": "DOWNLOAD COMPLETE",
+                "percent": 100,
+                "message": ""
+            })
         else:
             # 单文件直接断点续传（SAM 2.1、SAM 3、GKDT-L/H、Grounding DINO 等）
             base_url = model_def["url"]

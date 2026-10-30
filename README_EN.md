@@ -249,22 +249,24 @@ $$
 
 When single-class $N=1$ classification is requested, a negative background prompt `"other background, floor or irrelevant object"` is automatically appended.
 
-### 3.5 Deep Semantic & HSV Dual-Stream Data Audit Model
-`ai_models.py` (`check_dataset_consistency`) computes dual-stream feature fusion vectors for dataset auditing:
+### 3.5 MobileNetV3 Semantic & HSV Dual-Stream Prototype Audit Model
+`ai_models.py` (`check_dataset_consistency`) implements prototype centroid and dual-stream color consistency auditing (specialized for Object Detection BBox and Segmentation Seg):
 
-- **Combined Feature Vector**:
-
-$$
-\vec{v}_{\text{combined}} = \text{Normalize}\Big( \text{Concat}\big[ 0.7 \cdot \frac{\vec{v}_{\text{semantic}}}{\|\vec{v}_{\text{semantic}}\|_2}, \; 0.3 \cdot \frac{\vec{v}_{\text{HSV}}}{\|\vec{v}_{\text{HSV}}\|_2} \big] \Big)
-$$
-
-- **Class Centroid & 2-Sigma Lower Bound**:
+- **Semantic Features**: Extracts deep semantic embeddings $\vec{v}_i$ for target instances (BBox or Seg polygon bounding box) via MobileNetV3, computing class prototype centroids:
 
 $$
-\vec{C}_k = \text{Normalize}\Big( \frac{1}{|S_k|} \sum_{i \in S_k} \vec{v}_i \Big), \quad \text{Thresh}_k = \max(0.50, \; \mu_{\text{sim}} - 2.0 \times \sigma_{\text{sim}})
+\vec{P}_k^{\text{semantic}} = \frac{1}{|S_k|} \sum_{i \in S_k} \vec{v}_i
 $$
 
-- **Cross-Class Confusion Condition**: Triggers an audit alert if $\exists j \neq k$ such that $\vec{v}_i \cdot \vec{C}_j > \vec{v}_i \cdot \vec{C}_k + 0.06$ and $\vec{v}_i \cdot \vec{C}_j > 0.65$.
+- **HSV Color Histograms**: Extracts normalized $16 \times 16$ 2D HSV color histograms $\vec{h}_i$, computing class color centroids:
+
+$$
+\vec{P}_k^{\text{color}} = \frac{1}{|S_k|} \sum_{i \in S_k} \vec{h}_i
+$$
+
+- **Dual-Stream Audit Rules** (for classes with $|S_k| \ge 5$):
+  1. **Semantic Outlier**: If there exists $j \neq k$ such that $\text{Sim}_{\text{cos}}(\vec{v}_i, \vec{P}_j^{\text{semantic}}) > \text{Sim}_{\text{cos}}(\vec{v}_i, \vec{P}_k^{\text{semantic}}) + 0.20$, the instance is flagged as mislabeled.
+  2. **Color Outlier**: If enabled, calculating Manhattan color distance $D_k = \|\vec{h}_i - \vec{P}_k^{\text{color}}\|_1$, flagging instances where $\min_{j \neq k} D_j \times 2.0 < D_k$.
 
 ### 3.6 Cross-Frame BBox & Keypoint Linear Interpolation
 For matched objects (via `object_id`) across keyframes $F_{\text{start}}$ and $F_{\text{end}}$:

@@ -166,3 +166,8 @@ installer_output/
 exe_test_env/
 local_storage/
 settings.json
+
+*.db-shm
+*.db-wal
+promo_film/
+promo_stills/

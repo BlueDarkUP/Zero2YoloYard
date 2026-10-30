@@ -82,6 +82,7 @@ DEFAULT_SETTINGS = {
     "class_colors": {},  # 自定义类别色彩映射字典 {"class_name": "#hex"}
 
     # --- 11. 数据质量审计与异常过滤 (QC) ---
+    "mobilenet_model_name": "mobilenet_v3_large",  # MobileNet model for dataset QC
     "color_confusion_factor": 2.0,  # 色彩偏离报警敏感度 (Sigma 倍数 1.0 ~ 4.0)
     "consistency_semantic_threshold": 0.30,  # 语义一致性绝对下限阈值
     "consistency_confusion_margin": 0.15,  # 类别交叉混淆容忍度
@@ -205,6 +206,8 @@ def sanitize_settings(settings):
         settings["canvas_history_limit"] = max(10, min(200, int(settings.get("canvas_history_limit", 50))))
 
         # 审计权重约束
+        m_name = str(settings.get("mobilenet_model_name", "mobilenet_v3_large"))
+        settings["mobilenet_model_name"] = m_name if m_name in ["mobilenet_v3_large", "mobilenet_v3_small"] else "mobilenet_v3_large"
         settings["color_confusion_factor"] = max(0.5, min(5.0, float(settings.get("color_confusion_factor", 2.0))))
         settings["consistency_semantic_threshold"] = max(0.05, min(0.95, float(settings.get("consistency_semantic_threshold", 0.30))))
         settings["consistency_confusion_margin"] = max(0.01, min(0.50, float(settings.get("consistency_confusion_margin", 0.15))))

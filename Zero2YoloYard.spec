@@ -181,6 +181,7 @@ hidden_imports = [
     'torchvision',
     'torchvision.ops',
     'torchvision.transforms',
+    'torchvision.models',
     'yaml',
     'timm',
     'einops',

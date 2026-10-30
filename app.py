@@ -1075,6 +1075,7 @@ def save_settings():
     sam_model_changed = current_settings.get('sam_model_checkpoint') != new_settings.get('sam_model_checkpoint')
     device_changed = current_settings.get('gpu_device') != new_settings.get('gpu_device')
     max_workers_changed = str(current_settings.get('max_workers')) != str(new_settings.get('max_workers'))
+    mobilenet_changed = current_settings.get('mobilenet_model_name') != new_settings.get('mobilenet_model_name')
 
     restart_required = sam_model_changed or device_changed or max_workers_changed
 
@@ -1093,6 +1094,13 @@ def save_settings():
                 sam_tasks_module.clear_sam3_frame_state_cache()
             except Exception as e:
                 logging.warning(f"Could not clear SAM model cache: {e}")
+
+        if mobilenet_changed or device_changed:
+            logging.info("MobileNet model or device setting changed. Clearing MobileNet QC cache.")
+            try:
+                ai_models.clear_mobilenet_qc_cache()
+            except Exception as e:
+                logging.warning(f"Could not clear MobileNet QC cache: {e}")
 
         if device_changed:
             settings_manager.update_device()
@@ -1113,6 +1121,10 @@ def save_settings():
 def reset_settings_route():
     success, current = settings_manager.reset_to_defaults()
     if success:
+        try:
+            ai_models.clear_mobilenet_qc_cache()
+        except Exception:
+            pass
         return jsonify({'success': True, 'message': 'Settings reset to factory defaults.', 'settings': current})
     return jsonify({'success': False, 'message': 'Failed to reset settings.'}), 500
 
@@ -2681,7 +2693,7 @@ def run_consistency_check(dataset_uuid):
     if not settings.get('enable_feature_extractor', True):
         return jsonify({
             'success': False,
-            'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
+            'message': 'Feature extractor (MobileNet) is disabled in system settings to save resources.'
         }), 501
 
     try:
@@ -2689,9 +2701,9 @@ def run_consistency_check(dataset_uuid):
         is_color_check_enabled = request_data.get('enable_color_check', True)
 
         if is_color_check_enabled:
-            logging.info("Starting AI Quality Control with SEMANTIC (SAM3) and COLOR checks.")
+            logging.info("Starting AI Quality Control with SEMANTIC (MobileNetV3) and COLOR (HSV) checks.")
         else:
-            logging.info("Starting AI Quality Control with SEMANTIC (SAM3) check ONLY.")
+            logging.info("Starting AI Quality Control with SEMANTIC (MobileNetV3) check ONLY.")
 
         outlier_image_indices, all_bboxes_info, message = ai_models.check_dataset_consistency(
             dataset_uuid, enable_color_check=is_color_check_enabled
@@ -2703,7 +2715,7 @@ def run_consistency_check(dataset_uuid):
         return jsonify({
             'success': True,
             'message': message,
-            'outlier_image_indices': list(outlier_image_indices)
+            'outlier_image_indices': sorted(list(outlier_image_indices))
         })
 
     except Exception as e:

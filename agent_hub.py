@@ -134,6 +134,12 @@ def handle_update_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     current = settings_manager.load_settings()
     current.update(updates)
     settings_manager.save_settings(current)
+    if "mobilenet_model_name" in updates:
+        try:
+            import ai_models
+            ai_models.clear_mobilenet_qc_cache()
+        except Exception:
+            pass
     return {"success": True, "updated_keys": list(updates.keys())}
 
 @register_tool(
@@ -145,6 +151,12 @@ def handle_update_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_reset_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     success, current = settings_manager.reset_to_defaults()
+    if success:
+        try:
+            import ai_models
+            ai_models.clear_mobilenet_qc_cache()
+        except Exception:
+            pass
     return {"success": success, "settings": current}
 
 

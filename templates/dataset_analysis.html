@@ -1028,13 +1028,13 @@ $(document).ready(function() {
 
                     const select = $('#outlier-filter');
                     select.empty();
+                    $('#consistency-check-container').hide();
                     select.append('<option value="none">SHOW_ALL</option>');
                     if (response.class_counts) {
                         Object.keys(response.class_counts).forEach(cls => {
                             select.append(`<option value="class_${cls}">CLASS: ${cls} (${response.class_counts[cls]})</option>`);
                         });
                     }
-                    select.append('<option value="consistency_outliers" hidden style="color: var(--color-danger); font-weight: bold;">AI_REVIEW_OUTLIERS (Skeleton Outliers)</option>');
 
                     setupAugmentationListeners('#preview-aug-controls');
                     if (response.augmentation_options && Object.keys(response.augmentation_options).length > 0) {
@@ -1060,9 +1060,7 @@ $(document).ready(function() {
                         triggerAugmentationPreview();
                     });
                 } else if (response.is_classification) {
-                    $('#consistency-title').html('<i class="bi bi-tag-fill mr-2 text-info"></i> CLIP CLASSIFICATION AI CONSISTENCY SCAN');
-                    $('#consistency-desc').text('Extracts full-image CLIP feature vectors and category prototype centroids to detect mislabeled images, conflicting category tags, and visual outliers across classification images.');
-                    $('#run-consistency-check-btn').html('<i class="bi bi-search mr-1"></i> RUN CLS CLIP SCAN');
+                    $('#consistency-check-container').hide();
 
                     $('#card1-header').text('CLASS SAMPLE DISTRIBUTION');
                     $('#card2-header').text('LABEL CARDINALITY (TAGS / IMAGE)');
@@ -1086,10 +1084,11 @@ $(document).ready(function() {
                             select.append(`<option value="class_${cls}">CLASS: ${cls} (${response.class_counts[cls]})</option>`);
                         });
                     }
-                    select.append('<option value="consistency_outliers" hidden style="color: var(--color-danger); font-weight: bold;">AI_REVIEW_OUTLIERS (CLIP Label Blind Spots)</option>');
+
                 } else {
+                    $('#consistency-check-container').show();
                     $('#consistency-title').html('<i class="bi bi-bounding-box-circles mr-2 text-primary"></i> OBJECT INSTANCE AI CONSISTENCY SCAN');
-                    $('#consistency-desc').text('Crops each annotated ROI region and extracts CLIP deep feature vectors + 3D HSV color profiles to detect class label swaps and instance color outliers.');
+                    $('#consistency-desc').text('Extracts MobileNetV3 deep semantic features and 16x16 HSV color profiles for each annotated object (bbox / seg) to detect labeling and color confusion.');
                     $('#run-consistency-check-btn').html('<i class="bi bi-search mr-1"></i> RUN INSTANCE SCAN');
 
                     $('#spatial-heatmap-card-col').show();

@@ -294,6 +294,7 @@ try:
     reporter.start_suite("Suite 8: Quality Control & Audit Metrics")
 
     qc_params = {
+        "mobilenet_model_name": "mobilenet_v3_small",
         "qc_semantic_weight": 0.60,
         "qc_color_weight": 0.40,
         "color_confusion_factor": 2.5,
@@ -306,6 +307,12 @@ try:
     s = settings_manager.load_settings()
     for k, v in qc_params.items():
         reporter.assert_true(s[k] == v, k, f"Verified value: {s[k]}")
+
+    # Verify switching back to large
+    settings_manager.save_settings({"mobilenet_model_name": "mobilenet_v3_large"})
+    s = settings_manager.load_settings()
+    reporter.assert_true(s["mobilenet_model_name"] == "mobilenet_v3_large", "mobilenet_model_name (large)", "Verified large architecture")
+
 
 
     # =========================================================================

@@ -249,22 +249,24 @@ $$
 
 当类别数 $N=1$ 时，自动引入背景负类 `"other background, floor or irrelevant object"` 防止过拟合。
 
-### 3.5 深度语义与 HSV 色彩双流数据审计模型
-`ai_models.py` 中的 `check_dataset_consistency` 实现了双通道向量特征加权融合：
+### 3.5 MobileNetV3 语义与 HSV 色彩双通道质心审查模型
+`ai_models.py` 中的 `check_dataset_consistency` 实现了基于类原型质心与色彩双通道的离群与标签混淆审查（专用于目标检测 BBox 与分割 Seg）：
 
-- **组合特征向量**：
-
-$$
-\vec{v}_{\text{combined}} = \text{Normalize}\Big( \text{Concat}\big[ 0.7 \cdot \frac{\vec{v}_{\text{semantic}}}{\|\vec{v}_{\text{semantic}}\|_2}, \; 0.3 \cdot \frac{\vec{v}_{\text{HSV}}}{\|\vec{v}_{\text{HSV}}\|_2} \big] \Big)
-$$
-
-- **类别中枢 Centroid 与 2-Sigma 阈值下界**：
+- **高维语义特征**：通过轻量级 MobileNetV3 提取目标区域（BBox 或 Seg 多边形外接矩形）的语义向量 $\vec{v}_i$，并计算类别原型质心：
 
 $$
-\vec{C}_k = \text{Normalize}\Big( \frac{1}{|S_k|} \sum_{i \in S_k} \vec{v}_i \Big), \quad \text{Thresh}_k = \max(0.50, \; \mu_{\text{sim}} - 2.0 \times \sigma_{\text{sim}})
+\vec{P}_k^{\text{semantic}} = \frac{1}{|S_k|} \sum_{i \in S_k} \vec{v}_i
 $$
 
-- **跨类混淆条件**：若存在 $j \neq k$ 满足 $\vec{v}_i \cdot \vec{C}_j > \vec{v}_i \cdot \vec{C}_k + 0.06$ 且 $\vec{v}_i \cdot \vec{C}_j > 0.65$，则触发警告。
+- **HSV 色彩向量**：提取目标区域 $16 \times 16$ 归一化 HSV 2D 颜色直方图 $\vec{h}_i$，并计算类别色彩质心：
+
+$$
+\vec{P}_k^{\text{color}} = \frac{1}{|S_k|} \sum_{i \in S_k} \vec{h}_i
+$$
+
+- **双重审查判定机制**（样本数 $|S_k| \ge 5$）：
+  1. **语义混淆**：计算余弦相似度，若存在 $j \neq k$ 满足 $\text{Sim}_{\text{cos}}(\vec{v}_i, \vec{P}_j^{\text{semantic}}) > \text{Sim}_{\text{cos}}(\vec{v}_i, \vec{P}_k^{\text{semantic}}) + 0.20$，标记为标签混淆异常。
+  2. **色彩混淆**：计算色彩曼哈顿距离 $D_k = \|\vec{h}_i - \vec{P}_k^{\text{color}}\|_1$，若存在 $j \neq k$ 满足 $\min_{j \neq k} D_j \times 2.0 < D_k$，标记为色彩混淆异常。
 
 ### 3.6 跨帧 BBox 与姿态 Keypoints 线性插值公式
 针对起始帧 $F_{\text{start}}$ 与结束帧 $F_{\text{end}}$ 中的特定对象（基于 `object_id` 强匹配）：
