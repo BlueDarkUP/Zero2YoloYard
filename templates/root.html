@@ -368,6 +368,16 @@
                 </a>
             </li>
             <li class="nav-item" data-index="3">
+                <a class="nav-link d-flex align-items-center" id="qa-review-tab" href="#qa-review" role="tab" aria-selected="false">
+                    <i class="bi bi-clipboard-check mr-2"></i> QA &amp; Reviews
+                </a>
+            </li>
+            <li class="nav-item" data-index="4">
+                <a class="nav-link d-flex align-items-center" id="team-tab" href="#team" role="tab" aria-selected="false">
+                    <i class="bi bi-people mr-2"></i> Team
+                </a>
+            </li>
+            <li class="nav-item" data-index="5">
                 <a class="nav-link d-flex align-items-center" id="settings-tab" href="#settings" role="tab" aria-selected="false">
                     <i class="bi bi-sliders mr-2"></i> Config
                 </a>
@@ -379,7 +389,13 @@
         <div class="tab-panes-track" id="mainTabTrack">
 
             <div class="tab-pane active" id="videos" role="tabpanel">
-            <div class="d-flex justify-content-end mb-3">
+            <div class="d-flex justify-content-end mb-3" style="gap: 8px;">
+                <button class="btn btn-outline-info" data-toggle="modal" data-target="#importAnnotationsModal">
+                    <i class="bi bi-box-arrow-in-down mr-2"></i>IMPORT_ANNOTATIONS
+                </button>
+                <button class="btn btn-outline-warning" data-toggle="modal" data-target="#backupRestoreModal">
+                    <i class="bi bi-archive mr-2"></i>BACKUP_&_RESTORE
+                </button>
                 <button class="btn btn-primary" data-toggle="modal" data-target="#uploadVideoModal">
                     <i class="bi bi-plus-lg mr-2"></i>INIT_NEW_STREAM
                 </button>
@@ -500,6 +516,212 @@
                 </div>
             </div>
         </div>
+
+        <!-- ==================== QA & REVIEW WORKFLOW HUB ==================== -->
+        <div class="tab-pane" id="qa-review" role="tabpanel">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4">
+                <div>
+                    <h4 class="font-weight-bold text-main mb-1" style="font-family: 'Inter', sans-serif; letter-spacing: -0.02em;">
+                        Quality Assurance &amp; Review Studio
+                    </h4>
+                    <p class="text-muted small mb-0 font-monospace">Multi-stage QA validation, reject/approval feedback loops, &amp; annotator telemetry</p>
+                </div>
+                <div class="d-flex align-items-center mt-3 mt-md-0" style="gap: 10px;">
+                    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center" onclick="loadQaDashboardData(true)" title="Refresh QA Telemetry">
+                        <i class="bi bi-arrow-clockwise mr-1" id="qa-refresh-icon"></i> REFRESH
+                    </button>
+                    <button class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createQaTaskModal">
+                        <i class="bi bi-plus-circle mr-2"></i> NEW QA ASSIGNMENT
+                    </button>
+                </div>
+            </div>
+
+            <!-- KPI Metric Cards Grid -->
+            <div class="row mb-4" id="qa-metrics-row">
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-muted small font-monospace" style="font-size: 0.7rem;">TOTAL TASKS</span>
+                            <i class="bi bi-list-task text-primary" style="font-size: 1rem;"></i>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-main" id="qa-stat-total">0</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">Active pipeline</small>
+                    </div>
+                </div>
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-muted small font-monospace" style="font-size: 0.7rem;">IN PROGRESS</span>
+                            <i class="bi bi-hourglass-split text-info" style="font-size: 1rem;"></i>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-info" id="qa-stat-progress">0</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">Being labeled</small>
+                    </div>
+                </div>
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--color-warning) !important; border-radius: var(--radius-base); box-shadow: 0 0 12px var(--color-warning-glow) !important;">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-warning small font-monospace font-weight-bold" style="font-size: 0.7rem;">AWAITING QA</span>
+                            <span class="badge badge-warning font-monospace" style="font-size: 0.65rem;">ACTION</span>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-warning" id="qa-stat-pending">0</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">Pending reviewer</small>
+                    </div>
+                </div>
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-muted small font-monospace" style="font-size: 0.7rem;">APPROVED</span>
+                            <i class="bi bi-patch-check-fill text-success" style="font-size: 1rem;"></i>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-success" id="qa-stat-approved">0</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">Gold certified</small>
+                    </div>
+                </div>
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-muted small font-monospace" style="font-size: 0.7rem;">REJECTED</span>
+                            <i class="bi bi-x-octagon-fill text-danger" style="font-size: 1rem;"></i>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-danger" id="qa-stat-rejected">0</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">Returned for fix</small>
+                    </div>
+                </div>
+                <div class="col-6 col-md-4 col-lg-2 mb-3">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="text-muted small font-monospace" style="font-size: 0.7rem;">QA YIELD RATE</span>
+                            <i class="bi bi-graph-up-arrow text-primary" style="font-size: 1rem;"></i>
+                        </div>
+                        <h3 class="font-weight-bold mb-0 text-primary" id="qa-stat-yield">100%</h3>
+                        <small class="text-muted font-monospace" style="font-size: 0.65rem;">First-pass ratio</small>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Task Queue & Filter Section -->
+            <div class="card border-0 mb-4 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                <div class="card-header bg-transparent d-flex flex-column flex-md-row justify-content-between align-items-md-center py-3 border-bottom" style="border-color: var(--border-color) !important;">
+                    <div class="d-flex align-items-center mb-2 mb-md-0" style="gap: 8px;">
+                        <span class="font-weight-bold text-main" style="font-size: 0.92rem;">Audit Queue</span>
+                        <span class="badge badge-secondary font-monospace" id="qa-task-count-badge">0</span>
+                    </div>
+
+                    <!-- Filter pills -->
+                    <div class="d-flex flex-wrap align-items-center" style="gap: 6px;">
+                        <div class="btn-group btn-group-sm" role="group">
+                            <button type="button" class="btn btn-outline-secondary active" onclick="filterQaTasks('ALL', this)">All</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('PENDING_REVIEW', this)">Awaiting Review</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('IN_PROGRESS', this)">In Progress</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('APPROVED', this)">Approved</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('REJECTED', this)">Rejected</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" id="qa-tasks-table" style="color: var(--text-body); font-size: 0.84rem;">
+                        <thead style="background: var(--bg-surface-secondary); border-bottom: 1px solid var(--border-color);">
+                            <tr>
+                                <th style="width: 100px;">TASK ID</th>
+                                <th>STREAM / VIDEO</th>
+                                <th>RANGE</th>
+                                <th>PRIORITY</th>
+                                <th>ANNOTATOR</th>
+                                <th>REVIEWER</th>
+                                <th>STAGE / STATUS</th>
+                                <th>NOTES / FEEDBACK</th>
+                                <th class="text-right" style="min-width: 150px;">ACTIONS</th>
+                            </tr>
+                        </thead>
+                        <tbody id="qa-tasks-table-body">
+                            <tr><td colspan="9" class="text-center py-4 text-muted">Loading QA task telemetry...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Annotator Quality Performance Leaderboard -->
+            <div class="card border-0 mb-4 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                <div class="card-header bg-transparent py-3 border-bottom" style="border-color: var(--border-color) !important;">
+                    <div class="d-flex align-items-center justify-content-between">
+                        <div class="d-flex align-items-center">
+                            <i class="bi bi-award-fill text-warning mr-2" style="font-size: 1.1rem;"></i>
+                            <span class="font-weight-bold text-main" style="font-size: 0.92rem;">Annotator Quality &amp; Precision Leaderboard</span>
+                        </div>
+                        <span class="text-muted small font-monospace">Real-time Quality Yield Score</span>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0" id="qa-annotator-stats-table" style="color: var(--text-body); font-size: 0.84rem;">
+                        <thead style="background: var(--bg-surface-secondary); border-bottom: 1px solid var(--border-color);">
+                            <tr>
+                                <th>OPERATOR</th>
+                                <th>ASSIGNED</th>
+                                <th>IN PROGRESS</th>
+                                <th>AWAITING QA</th>
+                                <th>APPROVED</th>
+                                <th>REJECTED</th>
+                                <th>QUALITY PASS RATE</th>
+                            </tr>
+                        </thead>
+                        <tbody id="qa-annotator-stats-body">
+                            <tr><td colspan="7" class="text-center py-3 text-muted">Awaiting quality metrics...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- ==================== TEAM & USER MANAGEMENT HUB ==================== -->
+        <div class="tab-pane" id="team" role="tabpanel">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4">
+                <div>
+                    <h4 class="font-weight-bold text-main mb-1" style="font-family: 'Inter', sans-serif; letter-spacing: -0.02em;">
+                        Team &amp; User Access Control (RBAC)
+                    </h4>
+                    <p class="text-muted small mb-0 font-monospace">Manage user accounts, assign roles (Admin, QA Reviewer, Annotator), &amp; control access</p>
+                </div>
+                {% if current_user and current_user.role == 'admin' %}
+                <div class="d-flex align-items-center mt-3 mt-md-0">
+                    <button class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createUserModal">
+                        <i class="bi bi-person-plus-fill mr-2"></i> CREATE NEW USER
+                    </button>
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="card border-0 mb-4 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--border-color) !important; border-radius: var(--radius-base);">
+                <div class="card-header bg-transparent py-3 border-bottom d-flex justify-content-between align-items-center" style="border-color: var(--border-color) !important;">
+                    <div class="d-flex align-items-center" style="gap: 8px;">
+                        <span class="font-weight-bold text-main" style="font-size: 0.92rem;">Active Organization Members</span>
+                        <span class="badge badge-secondary font-monospace" id="team-user-count-badge">0</span>
+                    </div>
+                    <button class="btn btn-xs btn-outline-secondary" onclick="loadTeamUsersData(true)">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" id="team-users-table" style="color: var(--text-body); font-size: 0.84rem;">
+                        <thead style="background: var(--bg-surface-secondary); border-bottom: 1px solid var(--border-color);">
+                            <tr>
+                                <th>USER / IDENTITY</th>
+                                <th>ROLE (RBAC)</th>
+                                <th>EMAIL</th>
+                                <th>ACCOUNT STATUS</th>
+                                <th>REGISTERED</th>
+                                <th class="text-right" style="min-width: 140px;">ACTIONS</th>
+                            </tr>
+                        </thead>
+                        <tbody id="team-users-table-body">
+                            <tr><td colspan="6" class="text-center py-4 text-muted">Loading team roster...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <div class="tab-pane" id="settings" role="tabpanel">
             <form id="settings-form" class="settings-workspace-form">
                 <div class="settings-workspace-layout">
@@ -1298,11 +1520,31 @@
         <label class="font-weight-bold small text-muted">ANNOTATION TYPE</label>
         <select class="form-control custom-select" id="annotation-type" name="annotation_type" required>
             <option value="detection" selected>Bounding Box (Detection)</option>
+            <option value="obb">Oriented Bounding Box (OBB)</option>
             <option value="segmentation">Polygon (Segmentation)</option>
             <option value="pose">Keypoints (Pose Estimation)</option>
             <option value="classification">Classification</option>
+            <option value="polyline">Polyline (Lane / Edge)</option>
+            <option value="points">Points (Counting / Landmarks)</option>
+            <option value="ellipse">Ellipse (Cells / Circles)</option>
+            <option value="cuboid">3D Cuboid (Point Cloud / 3D Box)</option>
+            <option value="mixed">Mixed Shapes (Multi-Geometry Fallback)</option>
         </select>
     </div>
+    <div class="form-row">
+        <div class="form-group col-8">
+            <label class="font-weight-bold small text-muted">VIDEO INGESTION MODE</label>
+            <select class="form-control custom-select" id="storage-mode" name="storage_mode">
+                <option value="video" selected>INDEXED GOP (raw video + keyframe index, instant import / on-demand chunks)</option>
+                <option value="frames">EXTRACTED FRAMES (JPEG per frame)</option>
+            </select>
+        </div>
+        <div class="form-group col-4">
+            <label class="font-weight-bold small text-muted">CHUNK SIZE</label>
+            <input type="number" class="form-control" id="chunk-size" name="chunk_size" value="16" min="1" max="512" step="1">
+        </div>
+    </div>
+    <small class="form-text text-muted mb-2">Indexed mode stores the original video and a CVAT-compatible I-Frame/GOP manifest; frames are decoded on demand into small browser chunks (recommended for 100k+ frame videos).</small>
     <button type="submit" class="btn btn-primary btn-block tracking-wider font-weight-bold">INITIATE_UPLOAD</button>
 </form>
 {% endcall %}
@@ -1353,6 +1595,136 @@
     </div>
     <button type="submit" class="btn btn-primary btn-block tracking-wider font-weight-bold">EXECUTE_COMPILATION</button>
 </form>
+{% endcall %}
+
+{% call render_modal('importAnnotationsModal', 'IMPORT_INDUSTRIAL_ANNOTATIONS', 'modal-lg') %}
+<form id="import-annotations-form">
+    <div class="form-row">
+        <div class="form-group col-md-7">
+            <label class="font-weight-bold small text-muted">FORMAT</label>
+            <select class="form-control custom-select font-monospace" id="import-format" required>
+                <option value="auto">AUTO-DETECT</option>
+            </select>
+            <small class="form-text text-muted">60+ formats registered via CVAT-native parsers + Datumaro.</small>
+        </div>
+        <div class="form-group col-md-5">
+            <label class="font-weight-bold small text-muted">MERGE MODE</label>
+            <select class="form-control custom-select" id="import-merge-mode">
+                <option value="replace" selected>REPLACE frame annotations</option>
+                <option value="merge">MERGE with existing objects</option>
+            </select>
+        </div>
+    </div>
+    <div class="form-group">
+        <label class="font-weight-bold small text-muted">TARGET VIDEO</label>
+        <select class="form-control custom-select" id="import-target-video">
+            <option value="" selected>CREATE NEW PROJECT FROM IMPORTED MEDIA</option>
+        </select>
+        <small class="form-text text-muted">Choose an existing video to attach CVAT/MOT/KITTI labels; leave empty to create projects from image sequences.</small>
+    </div>
+    <div class="form-row">
+        <div class="form-group col-md-6">
+            <label class="font-weight-bold small text-muted">PROJECT NAME / DESCRIPTION SUFFIX</label>
+            <input type="text" class="form-control" id="import-project-name" placeholder="imported_dataset" maxlength="{{ limit_data.MAX_DESCRIPTION_LENGTH }}">
+        </div>
+        <div class="form-group col-md-3">
+            <label class="font-weight-bold small text-muted">FRAME OFFSET</label>
+            <input type="number" class="form-control" id="import-frame-offset" value="0" step="1">
+        </div>
+        <div class="form-group col-md-3">
+            <label class="font-weight-bold small text-muted">MAX FRAMES (0=ALL)</label>
+            <input type="number" class="form-control" id="import-max-frames" value="0" min="0" step="1">
+        </div>
+    </div>
+    <div class="form-group">
+        <label class="font-weight-bold small text-muted">SOURCE ARCHIVE (.ZIP) [OPTIONAL]</label>
+        <div class="custom-file">
+            <input type="file" class="custom-file-input" id="import-archive" accept=".zip">
+            <label class="custom-file-label" for="import-archive">SELECT_ANNOTATION_ARCHIVE...</label>
+        </div>
+    </div>
+    <div class="form-group">
+        <label class="font-weight-bold small text-muted">OR SERVER-SIDE PATH</label>
+        <input type="text" class="form-control font-monospace" id="import-source-path" placeholder="C:\\datasets\\my_cvat_export  (folder or annotation file)">
+        <small class="form-text text-muted">A browser folder selection cannot reveal absolute paths; upload a ZIP, or enter an absolute local path.</small>
+    </div>
+    <button type="submit" class="btn btn-info btn-block font-weight-bold tracking-wider">START_IMPORT</button>
+    <div id="import-job-status" class="small font-monospace mt-3"></div>
+</form>
+{% endcall %}
+
+{% call render_modal('backupRestoreModal', 'TASK_/_PROJECT_BACKUP_&_RESTORE', 'modal-lg') %}
+<div class="row">
+    <div class="col-lg-7 border-right" style="border-color: var(--border-color) !important;">
+        <h6 class="font-weight-bold text-primary text-uppercase">Create Backup</h6>
+        <div class="form-row">
+            <div class="form-group col-7">
+                <label class="font-weight-bold small text-muted">SCOPE</label>
+                <select class="form-control custom-select" id="backup-scope">
+                    <option value="project" selected>PROJECT — selected videos + tasks + datasets</option>
+                    <option value="workspace">WORKSPACE — everything</option>
+                    <option value="task">TASK — single task by UUID</option>
+                </select>
+            </div>
+            <div class="form-group col-5">
+                <label class="font-weight-bold small text-muted">MEDIA</label>
+                <select class="form-control custom-select" id="backup-media-mode">
+                    <option value="full" selected>FULL (raw video / frames / indexes)</option>
+                    <option value="annotations">ANNOTATIONS + annotated frames only</option>
+                    <option value="none">METADATA ONLY (no media)</option>
+                </select>
+            </div>
+        </div>
+        <div class="form-group" id="backup-video-select-group">
+            <label class="font-weight-bold small text-muted">VIDEOS (NONE = ALL)</label>
+            <select multiple class="form-control custom-select" id="backup-videos" size="4"></select>
+        </div>
+        <div class="form-group" id="backup-task-group" style="display:none;">
+            <label class="font-weight-bold small text-muted">TASK UUID</label>
+            <input type="text" class="form-control font-monospace" id="backup-task-uuid" placeholder="task uuid">
+        </div>
+        <div class="custom-control custom-checkbox mb-2">
+            <input type="checkbox" class="custom-control-input" id="backup-include-archives">
+            <label class="custom-control-label small" for="backup-include-archives">Include compiled dataset ZIP archives</label>
+        </div>
+        <button type="button" id="btn-create-backup" class="btn btn-warning btn-block font-weight-bold">EXPORT_BACKUP</button>
+        <div id="backup-create-status" class="small font-monospace mt-2"></div>
+        <hr style="border-color: var(--border-color);">
+        <h6 class="font-weight-bold text-info text-uppercase mt-3">Available Backups</h6>
+        <div id="backup-list" class="small font-monospace" style="max-height:220px; overflow-y:auto;">Loading...</div>
+    </div>
+    <div class="col-lg-5">
+        <h6 class="font-weight-bold text-success text-uppercase">Restore Backup</h6>
+        <div class="form-group">
+            <label class="font-weight-bold small text-muted">BACKUP ARCHIVE (.ZIP)</label>
+            <div class="custom-file">
+                <input type="file" class="custom-file-input" id="restore-archive" accept=".zip">
+                <label class="custom-file-label" for="restore-archive">SELECT_BACKUP...</label>
+            </div>
+        </div>
+        <div class="form-group">
+            <label class="font-weight-bold small text-muted">CONFLICT POLICY</label>
+            <select class="form-control custom-select" id="restore-conflict-policy">
+                <option value="duplicate" selected>DUPLICATE — remap UUIDs, keep both</option>
+                <option value="overwrite">OVERWRITE — replace same UUIDs</option>
+                <option value="skip">SKIP — ignore existing UUIDs</option>
+            </select>
+        </div>
+        <div class="custom-control custom-checkbox mb-1">
+            <input type="checkbox" class="custom-control-input" id="restore-verify-checksums" checked>
+            <label class="custom-control-label small" for="restore-verify-checksums">Verify SHA-256 checksums</label>
+        </div>
+        <div class="custom-control custom-checkbox mb-2">
+            <input type="checkbox" class="custom-control-input" id="restore-media" checked>
+            <label class="custom-control-label small" for="restore-media">Restore media files</label>
+        </div>
+        <button type="button" id="btn-restore-upload" class="btn btn-success btn-block font-weight-bold">RESTORE_UPLOADED_BACKUP</button>
+        <div id="restore-status" class="small font-monospace mt-2"></div>
+        <div class="alert alert-secondary mt-3 p-2 small font-monospace" style="background:var(--bg-surface-secondary); border-color:var(--border-color);">
+            Backup layout: <b>manifest.json</b>, <b>entities.json</b>, <b>annotations.jsonl.gz</b>, <b>data/videos|frames|video_index|pointclouds|datasets</b>. Every entry is SHA-256 verified on restore.
+        </div>
+    </div>
+</div>
 {% endcall %}
 
 {% call render_modal('importModelModal', 'IMPORT_MODEL') %}
@@ -1421,6 +1793,274 @@
                     </div>
                 </form>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Create QA Task -->
+<div class="modal fade" id="createQaTaskModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base);">
+            <div class="modal-header border-bottom" style="border-color: var(--border-color) !important;">
+                <h5 class="modal-title font-weight-bold text-main" style="font-size: 1rem;">
+                    <i class="bi bi-clipboard-plus mr-2 text-primary"></i>Assign Annotation &amp; QA Task
+                </h5>
+                <button type="button" class="close text-muted" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <form id="create-qa-task-form">
+                <div class="modal-body p-4">
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary">TARGET VIDEO STREAM</label>
+                        <select class="form-control custom-select" id="qa-new-video-select" required></select>
+                    </div>
+                    <div class="form-row mb-3">
+                        <div class="form-group col-md-6 mb-0">
+                            <label class="small font-weight-bold text-secondary">ASSIGNED ANNOTATOR</label>
+                            <select class="form-control custom-select" id="qa-new-annotator-select" required></select>
+                        </div>
+                        <div class="form-group col-md-6 mb-0">
+                            <label class="small font-weight-bold text-secondary">ASSIGNED QA REVIEWER</label>
+                            <select class="form-control custom-select" id="qa-new-reviewer-select" required></select>
+                        </div>
+                    </div>
+                    <div class="form-row mb-3">
+                        <div class="form-group col-md-4 mb-0">
+                            <label class="small font-weight-bold text-secondary">START FRAME</label>
+                            <input type="number" class="form-control font-monospace" id="qa-new-start-frame" value="0" min="0" required>
+                        </div>
+                        <div class="form-group col-md-4 mb-0">
+                            <label class="small font-weight-bold text-secondary">END FRAME</label>
+                            <input type="number" class="form-control font-monospace" id="qa-new-end-frame" value="0" min="0" required>
+                        </div>
+                        <div class="form-group col-md-4 mb-0">
+                            <label class="small font-weight-bold text-secondary">PRIORITY</label>
+                            <select class="form-control custom-select font-monospace" id="qa-new-priority">
+                                <option value="LOW">LOW</option>
+                                <option value="MEDIUM" selected>MEDIUM</option>
+                                <option value="HIGH">HIGH</option>
+                                <option value="URGENT">URGENT</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-group mb-0">
+                        <label class="small font-weight-bold text-secondary">TASK DESCRIPTION &amp; REQUIREMENTS</label>
+                        <textarea class="form-control" id="qa-new-description" rows="2" placeholder="e.g. Ensure all vehicles and pedestrians have tight bounding boxes..."></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer border-top" style="border-color: var(--border-color) !important;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sm btn-primary font-weight-bold px-3">Assign Task</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Review Decision & Notes -->
+<div class="modal fade" id="reviewDecisionModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base);">
+            <div class="modal-header border-bottom" style="border-color: var(--border-color) !important;">
+                <h5 class="modal-title font-weight-bold text-main" style="font-size: 1rem;">
+                    <i class="bi bi-patch-check mr-2 text-info"></i>Quality Audit &amp; Decision
+                </h5>
+                <button type="button" class="close text-muted" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <div class="modal-body p-4">
+                <input type="hidden" id="review-task-uuid">
+                <div class="p-3 mb-3" style="background: var(--bg-surface-secondary); border-radius: var(--radius-sm); border: 1px solid var(--border-color); font-size: 0.8rem;">
+                    <div class="d-flex justify-content-between mb-1">
+                        <span class="text-muted font-monospace">TASK ID:</span>
+                        <code class="text-primary font-monospace" id="review-modal-task-id">-</code>
+                    </div>
+                    <div class="d-flex justify-content-between mb-1">
+                        <span class="text-muted font-monospace">VIDEO:</span>
+                        <span class="text-main font-weight-bold" id="review-modal-video">-</span>
+                    </div>
+                    <div class="d-flex justify-content-between mb-1">
+                        <span class="text-muted font-monospace">FRAME RANGE:</span>
+                        <span class="text-main font-monospace" id="review-modal-range">-</span>
+                    </div>
+                    <div class="d-flex justify-content-between">
+                        <span class="text-muted font-monospace">ANNOTATOR:</span>
+                        <span class="badge badge-dark font-monospace text-body" id="review-modal-annotator">-</span>
+                    </div>
+                </div>
+
+                <div class="form-group mb-2">
+                    <label class="small font-weight-bold text-secondary mb-1">QUICK AUDIT FEEDBACK TAGS</label>
+                    <div class="d-flex flex-wrap" style="gap: 5px;">
+                        <button type="button" class="btn btn-xs btn-outline-secondary" onclick="appendReviewTag('Missing bounding boxes')">+ Missing BBoxes</button>
+                        <button type="button" class="btn btn-xs btn-outline-secondary" onclick="appendReviewTag('Loose contours / boundaries')">+ Loose Bounds</button>
+                        <button type="button" class="btn btn-xs btn-outline-secondary" onclick="appendReviewTag('Wrong class label')">+ Wrong Label</button>
+                        <button type="button" class="btn btn-xs btn-outline-secondary" onclick="appendReviewTag('Unlabeled occluded instances')">+ Occlusion Missed</button>
+                        <button type="button" class="btn btn-xs btn-outline-success" onclick="appendReviewTag('High quality annotation pass')">+ Certified Clean</button>
+                    </div>
+                </div>
+
+                <div class="form-group mb-0">
+                    <label class="small font-weight-bold text-secondary">FEEDBACK &amp; AUDIT NOTES</label>
+                    <textarea class="form-control" id="review-notes-input" rows="3" placeholder="Provide actionable constructive feedback for annotator or certifying note..."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer border-top d-flex justify-content-between" style="border-color: var(--border-color) !important;">
+                <button type="button" class="btn btn-danger btn-sm font-weight-bold" onclick="submitReviewDecision('REJECTED')">
+                    <i class="bi bi-x-circle mr-1"></i> Reject &amp; Return
+                </button>
+                <button type="button" class="btn btn-success btn-sm font-weight-bold px-3" onclick="submitReviewDecision('APPROVED')">
+                    <i class="bi bi-check-circle mr-1"></i> Approve &amp; Certify
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Task History Timeline -->
+<div class="modal fade" id="taskHistoryModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base);">
+            <div class="modal-header border-bottom" style="border-color: var(--border-color) !important;">
+                <h5 class="modal-title font-weight-bold text-main" style="font-size: 1rem;">
+                    <i class="bi bi-clock-history mr-2 text-warning"></i>Audit Trail &bull; <code id="history-task-uuid-badge" class="text-primary font-monospace"></code>
+                </h5>
+                <button type="button" class="close text-muted" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <div class="modal-body p-4" id="task-history-timeline" style="max-height: 400px; overflow-y: auto;">
+                <div class="text-center py-3 text-muted">Loading audit history...</div>
+            </div>
+            <div class="modal-footer border-top" style="border-color: var(--border-color) !important;">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Create New User -->
+<div class="modal fade" id="createUserModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base);">
+            <div class="modal-header border-bottom" style="border-color: var(--border-color) !important;">
+                <h5 class="modal-title font-weight-bold text-main" style="font-size: 1rem;">
+                    <i class="bi bi-person-plus mr-2 text-primary"></i>Register New Team Member
+                </h5>
+                <button type="button" class="close text-muted" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <form id="create-user-form">
+                <div class="modal-body p-4">
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary">USERNAME</label>
+                        <input type="text" class="form-control" id="new-user-username" required placeholder="e.g. jsmith" pattern="[a-zA-Z0-9_\-]+" title="Alphanumeric characters only">
+                    </div>
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary">DISPLAY NAME</label>
+                        <input type="text" class="form-control" id="new-user-display" placeholder="e.g. John Smith">
+                    </div>
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary">SYSTEM ROLE (RBAC)</label>
+                        <select class="form-control custom-select" id="new-user-role" required>
+                            <option value="annotator" selected>Annotator (Labeling Operator)</option>
+                            <option value="reviewer">QA Reviewer (Quality Auditor)</option>
+                            <option value="admin">Administrator (Full Control)</option>
+                        </select>
+                    </div>
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary">INITIAL PASSWORD</label>
+                        <input type="password" class="form-control" id="new-user-password" required minlength="4" placeholder="Minimum 4 characters">
+                    </div>
+                    <div class="form-group mb-0">
+                        <label class="small font-weight-bold text-secondary">EMAIL (OPTIONAL)</label>
+                        <input type="email" class="form-control" id="new-user-email" placeholder="user@company.com">
+                    </div>
+                </div>
+                <div class="modal-footer border-top" style="border-color: var(--border-color) !important;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sm btn-primary font-weight-bold px-3">Create User</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Edit User Role -->
+<div class="modal fade" id="editUserRoleModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base);">
+            <div class="modal-header border-bottom" style="border-color: var(--border-color) !important;">
+                <h6 class="modal-title font-weight-bold text-main">Edit Role &bull; @<span id="edit-role-username"></span></h6>
+                <button type="button" class="close text-muted" data-dismiss="modal"><span>&times;</span></button>
+            </div>
+            <form id="edit-role-form">
+                <div class="modal-body p-3">
+                    <input type="hidden" id="edit-role-user-id">
+                    <div class="form-group mb-0">
+                        <label class="small font-weight-bold text-secondary">ASSIGNED ROLE</label>
+                        <select class="form-control custom-select" id="edit-role-select" required>
+                            <option value="annotator">Annotator</option>
+                            <option value="reviewer">QA Reviewer</option>
+                            <option value="admin">Administrator</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="modal-footer border-top" style="border-color: var(--border-color) !important;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-sm btn-primary font-weight-bold">Save Role</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Reset User Password (Admin) -->
+<div class="modal fade" id="resetUserPasswordModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 420px;" role="document">
+        <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
+            <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--border-color) !important;">
+                <div class="d-flex align-items-center">
+                    <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; border-radius: var(--radius-xs); background: rgba(234, 179, 8, 0.15); border: 1px solid rgba(234, 179, 8, 0.3); color: #eab308;">
+                        <i class="bi bi-shield-lock" style="font-size: 1rem;"></i>
+                    </div>
+                    <div>
+                        <h6 class="modal-title font-weight-bold text-main mb-0" style="font-size: 0.95rem;">Reset Password &bull; @<span id="reset-pw-username"></span></h6>
+                        <span class="text-muted font-monospace" style="font-size: 0.65rem;">ADMINISTRATIVE CREDENTIAL OVERRIDE</span>
+                    </div>
+                </div>
+                <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close" style="outline: none;">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+            <form id="reset-pw-form">
+                <div class="modal-body p-4">
+                    <div id="reset-pw-alert" class="alert alert-danger py-2 px-3 small font-monospace" style="display: none; border-radius: var(--radius-xs); border-left: 3px solid var(--color-danger); background: var(--color-danger-bg); color: var(--color-danger-text);"></div>
+                    <input type="hidden" id="reset-pw-user-id">
+                    
+                    <div class="form-group mb-3">
+                        <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;">NEW PASSWORD</label>
+                        <div class="position-relative d-flex align-items-center">
+                            <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="reset-pw-input" required minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
+                            <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('reset-pw-input', this)" aria-label="Toggle password view">
+                                <i class="bi bi-eye"></i>
+                            </button>
+                        </div>
+                        <small class="form-text text-muted font-monospace mt-1" style="font-size: 0.65rem;">Set a new password for this user.</small>
+                    </div>
+
+                    <div class="form-group mb-2">
+                        <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;">CONFIRM PASSWORD</label>
+                        <div class="position-relative d-flex align-items-center">
+                            <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="reset-pw-confirm" required minlength="6" placeholder="Repeat new password" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
+                            <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('reset-pw-confirm', this)" aria-label="Toggle password view">
+                                <i class="bi bi-eye"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-top py-2 px-4 justify-content-between" style="border-color: var(--border-color) !important;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary font-monospace" data-dismiss="modal">Cancel</button>
+                    <button type="submit" id="btn-reset-pw-submit" class="btn btn-sm btn-warning font-weight-bold font-monospace d-flex align-items-center">
+                        <i class="bi bi-check2-circle mr-1"></i> Set New Password
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
@@ -1553,11 +2193,29 @@
             }
         }
 
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
         function slideToTab(index, animated = true) {
             activeTabIndex = index;
             const $track = $('#mainTabTrack');
             const $panes = $track.find('> .tab-pane');
-            const offsetPercent = -(index * 25);
+            const paneCount = $panes.length || 6;
+            const offsetPercent = -(index * (100 / paneCount));
+
+            $track.css('width', (paneCount * 100) + '%');
+            $panes.css({
+                'width': (100 / paneCount) + '%',
+                'flex': `0 0 ${(100 / paneCount)}%`,
+                'max-width': `${(100 / paneCount)}%`
+            });
 
             if (!animated) {
                 $track.css({ 'transition': 'none', 'transform': `translate3d(${offsetPercent}%, 0, 0)` });
@@ -1572,8 +2230,11 @@
                 $(this).toggleClass('active', isActive);
             });
 
+            const currentPane = $panes.eq(index);
+            const paneId = currentPane.attr('id');
+
             // When switching to/from settings tab, adjust html & body overflow
-            if (index === 3) {
+            if (paneId === 'settings') {
                 window.scrollTo({ top: 0, behavior: 'instant' });
                 if (window.innerWidth >= 768) {
                     $('html, body').addClass('settings-active-view');
@@ -1581,19 +2242,49 @@
             } else {
                 $('html, body').removeClass('settings-active-view');
             }
+
+            if (paneId === 'qa-review') {
+                loadQaDashboardData();
+            } else if (paneId === 'team') {
+                loadTeamUsersData();
+            }
+
             window.dispatchEvent(new Event('updateFloatingScrollbar'));
         }
 
+        function syncTabWithHash(animated = true) {
+            const hash = window.location.hash;
+            if (hash) {
+                const $hashTab = $(`#mainTabs .nav-link[href="${hash}"]`);
+                if ($hashTab.length) {
+                    $('#mainTabs .nav-link').removeClass('active').attr('aria-selected', 'false');
+                    $hashTab.addClass('active').attr('aria-selected', 'true');
+                    updateTabIndicator($hashTab, animated);
+                    const tabIndex = parseInt($hashTab.closest('.nav-item').data('index') ?? 0, 10);
+                    slideToTab(tabIndex, animated);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        window.addEventListener('hashchange', function() {
+            syncTabWithHash(true);
+        });
+
         setTimeout(() => {
-            const $activeTab = $('#mainTabs .nav-link.active');
-            updateTabIndicator($activeTab, false);
-            const initialIndex = parseInt($activeTab.closest('.nav-item').data('index') ?? 0, 10);
-            slideToTab(initialIndex, false);
+            if (!syncTabWithHash(false)) {
+                let $activeTab = $('#mainTabs .nav-link.active');
+                updateTabIndicator($activeTab, false);
+                const initialIndex = parseInt($activeTab.closest('.nav-item').data('index') ?? 0, 10);
+                slideToTab(initialIndex, false);
+            }
         }, 60);
 
         $(window).on('resize', function() {
             updateTabIndicator($('#mainTabs .nav-link.active'), false);
-            if (activeTabIndex === 3 && window.innerWidth >= 768) {
+            const currentPaneId = $('#mainTabTrack > .tab-pane').eq(activeTabIndex).attr('id');
+            if (currentPaneId === 'settings' && window.innerWidth >= 768) {
                 $('html, body').addClass('settings-active-view');
             } else {
                 $('html, body').removeClass('settings-active-view');
@@ -1606,13 +2297,620 @@
             const $tab = $(this);
             const $item = $tab.closest('.nav-item');
             const index = parseInt($item.data('index') ?? 0, 10);
+            const targetHref = $tab.attr('href');
 
             $('#mainTabs .nav-link').removeClass('active').attr('aria-selected', 'false');
             $tab.addClass('active').attr('aria-selected', 'true');
 
+            if (targetHref && targetHref.startsWith('#')) {
+                history.replaceState(null, '', targetHref);
+            }
+
             updateTabIndicator($tab, true);
             slideToTab(index, true);
         });
+
+        // ==================== QA & REVIEW WORKFLOW CONTROLLER ====================
+        let allQaTasks = [];
+        let currentQaFilter = 'ALL';
+
+        window.loadQaDashboardData = async function(isManualRefresh = false) {
+            if (isManualRefresh) {
+                $('#qa-refresh-icon').addClass('spin-animation');
+            }
+            try {
+                // 1. Fetch statistics
+                const statsResp = await fetch('/api/qa/statistics');
+                const statsData = await statsResp.json();
+                if (statsData.success) {
+                    const s = statsData.statistics;
+                    $('#qa-stat-total').text(s.total_tasks || 0);
+                    $('#qa-stat-progress').text(s.in_progress_count || 0);
+                    $('#qa-stat-pending').text(s.submitted_count || 0);
+                    $('#qa-stat-approved').text(s.approved_count || 0);
+                    $('#qa-stat-rejected').text(s.rejected_count || 0);
+                    $('#qa-stat-yield').text((s.pass_rate || 100) + '%');
+
+                    renderAnnotatorLeaderboard(s.annotator_stats || []);
+                }
+
+                // 2. Fetch tasks
+                const tasksResp = await fetch('/api/tasks');
+                const tasksData = await tasksResp.json();
+                if (tasksData.success) {
+                    allQaTasks = tasksData.tasks || [];
+                    $('#qa-task-count-badge').text(allQaTasks.length);
+                    renderQaTasksTable();
+                }
+            } catch (err) {
+                console.error("Error loading QA dashboard:", err);
+            } finally {
+                if (isManualRefresh) {
+                    setTimeout(() => $('#qa-refresh-icon').removeClass('spin-animation'), 400);
+                }
+            }
+        };
+
+        function renderAnnotatorLeaderboard(stats) {
+            const $tbody = $('#qa-annotator-stats-body');
+            if (!stats.length) {
+                $tbody.html('<tr><td colspan="7" class="text-center py-3 text-muted">No annotator activity recorded yet.</td></tr>');
+                return;
+            }
+            let html = '';
+            stats.forEach(st => {
+                const passRate = st.pass_rate || 100;
+                let rateBadge = 'badge-success';
+                if (passRate < 75) rateBadge = 'badge-danger';
+                else if (passRate < 90) rateBadge = 'badge-warning';
+
+                html += `
+                    <tr>
+                        <td class="font-weight-bold text-main">
+                            <i class="bi bi-person-circle mr-1 text-secondary"></i> ${escapeHtml(st.username)}
+                        </td>
+                        <td><span class="badge badge-secondary font-monospace">${st.total_assigned}</span></td>
+                        <td><span class="text-info font-monospace">${st.in_progress}</span></td>
+                        <td><span class="text-warning font-monospace">${st.pending_review}</span></td>
+                        <td><span class="text-success font-monospace">${st.approved}</span></td>
+                        <td><span class="text-danger font-monospace">${st.rejected}</span></td>
+                        <td>
+                            <div class="d-flex align-items-center" style="gap: 8px;">
+                                <div class="progress flex-grow-1" style="height: 6px; background: var(--bg-surface-secondary); border-radius: 3px;">
+                                    <div class="progress-bar ${passRate >= 90 ? 'bg-success' : (passRate >= 75 ? 'bg-warning' : 'bg-danger')}" style="width: ${passRate}%;"></div>
+                                </div>
+                                <span class="badge ${rateBadge} font-monospace" style="font-size: 0.72rem;">${passRate}%</span>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+            $tbody.html(html);
+        }
+
+        window.filterQaTasks = function(filterStage, btnElement) {
+            currentQaFilter = filterStage;
+            $(btnElement).parent().find('button').removeClass('active');
+            $(btnElement).addClass('active');
+            renderQaTasksTable();
+        };
+
+        function renderQaTasksTable() {
+            const $tbody = $('#qa-tasks-table-body');
+            let filtered = allQaTasks;
+            if (currentQaFilter === 'PENDING_REVIEW') {
+                filtered = allQaTasks.filter(t => t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED');
+            } else if (currentQaFilter === 'IN_PROGRESS') {
+                filtered = allQaTasks.filter(t => t.status === 'IN_PROGRESS');
+            } else if (currentQaFilter === 'APPROVED') {
+                filtered = allQaTasks.filter(t => t.review_status === 'APPROVED');
+            } else if (currentQaFilter === 'REJECTED') {
+                filtered = allQaTasks.filter(t => t.review_status === 'REJECTED');
+            }
+
+            if (!filtered.length) {
+                $tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted font-monospace"><i class="bi bi-inbox mr-2"></i>No tasks match the active QA filter.</td></tr>');
+                return;
+            }
+
+            let html = '';
+            filtered.forEach(t => {
+                const shortUuid = (t.task_uuid || '').substring(0, 8);
+                const priority = t.priority || 'MEDIUM';
+                let priorityBadge = 'badge-secondary';
+                if (priority === 'URGENT') priorityBadge = 'badge-danger';
+                else if (priority === 'HIGH') priorityBadge = 'badge-warning';
+                else if (priority === 'MEDIUM') priorityBadge = 'badge-info';
+
+                let statusBadge = '<span class="badge badge-secondary font-monospace">PENDING</span>';
+                if (t.review_status === 'APPROVED') {
+                    statusBadge = '<span class="badge badge-success font-monospace"><i class="bi bi-check-circle-fill mr-1"></i>APPROVED</span>';
+                } else if (t.review_status === 'REJECTED') {
+                    statusBadge = '<span class="badge badge-danger font-monospace"><i class="bi bi-x-circle-fill mr-1"></i>REJECTED</span>';
+                } else if (t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED') {
+                    statusBadge = '<span class="badge badge-warning font-monospace"><i class="bi bi-exclamation-circle-fill mr-1"></i>AWAITING QA</span>';
+                } else if (t.status === 'IN_PROGRESS') {
+                    statusBadge = '<span class="badge badge-info font-monospace">IN_PROGRESS</span>';
+                }
+
+                html += `
+                    <tr>
+                        <td>
+                            <code class="text-primary font-monospace" style="font-size: 0.76rem;" title="${t.task_uuid}">${shortUuid}</code>
+                        </td>
+                        <td class="font-weight-bold text-main" style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                            ${escapeHtml(t.video_description || t.video_uuid)}
+                        </td>
+                        <td class="font-monospace text-muted" style="font-size: 0.76rem;">
+                            ${t.start_frame} &rarr; ${t.end_frame} <small>(${t.end_frame - t.start_frame + 1}f)</small>
+                        </td>
+                        <td>
+                            <span class="badge ${priorityBadge} font-monospace" style="font-size: 0.65rem;">${priority}</span>
+                        </td>
+                        <td>
+                            <span class="badge badge-dark font-monospace text-body" style="font-size: 0.72rem; border: 1px solid var(--border-color);">
+                                <i class="bi bi-person mr-1"></i>${escapeHtml(t.assigned_to || '-')}
+                            </span>
+                        </td>
+                        <td>
+                            <span class="text-muted font-monospace" style="font-size: 0.72rem;">
+                                ${escapeHtml(t.reviewer || 'Unassigned')}
+                            </span>
+                        </td>
+                        <td>${statusBadge}</td>
+                        <td style="max-width: 180px; font-size: 0.76rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(t.review_notes || '')}">
+                            ${t.review_notes ? escapeHtml(t.review_notes) : '<span class="text-muted font-italic">No feedback</span>'}
+                        </td>
+                        <td class="text-right">
+                            <div class="btn-group btn-group-sm">
+                                <a href="/labelVideo?task_uuid=${t.task_uuid}" class="btn btn-xs btn-outline-primary" title="Launch Labeling Studio">
+                                    <i class="bi bi-box-arrow-up-right"></i> Open
+                                </a>
+                                <button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision">
+                                    <i class="bi bi-check2-circle"></i> Review
+                                </button>
+                                <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
+                                    <i class="bi bi-clock-history"></i>
+                                </button>
+                                <button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteQaTask('${t.task_uuid}')" title="Delete Task">
+                                    <i class="bi bi-trash"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+            $tbody.html(html);
+        }
+
+        window.openReviewDecisionModal = function(taskUuid, videoDesc, frameRange, annotator) {
+            $('#review-task-uuid').val(taskUuid);
+            $('#review-modal-task-id').text(taskUuid.substring(0, 8));
+            $('#review-modal-video').text(videoDesc);
+            $('#review-modal-range').text(frameRange);
+            $('#review-modal-annotator').text(annotator);
+            $('#review-notes-input').val('');
+            $('#reviewDecisionModal').modal('show');
+        };
+
+        window.appendReviewTag = function(tagText) {
+            const input = document.getElementById('review-notes-input');
+            const current = input.value.trim();
+            if (current) {
+                input.value = current + ' | ' + tagText;
+            } else {
+                input.value = tagText;
+            }
+        };
+
+        window.submitReviewDecision = async function(decision) {
+            const taskUuid = $('#review-task-uuid').val();
+            const notes = $('#review-notes-input').val().trim();
+            if (!taskUuid) return;
+
+            try {
+                const resp = await fetch(`/api/tasks/${taskUuid}/review`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ decision, notes })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#reviewDecisionModal').modal('hide');
+                    loadQaDashboardData();
+                    if (window.showToast) window.showToast(`Task successfully ${decision.toLowerCase()}!`, 'success');
+                } else {
+                    alert(data.message || 'Review action failed.');
+                }
+            } catch (err) {
+                alert('Network error when submitting review decision.');
+            }
+        };
+
+        window.openTaskHistoryModal = async function(taskUuid) {
+            $('#history-task-uuid-badge').text(taskUuid.substring(0, 8));
+            const $timeline = $('#task-history-timeline');
+            $timeline.html('<div class="text-center py-3 text-muted">Loading audit history...</div>');
+            $('#taskHistoryModal').modal('show');
+
+            try {
+                const resp = await fetch(`/api/tasks/${taskUuid}/history`);
+                const data = await resp.json();
+                if (data.success && data.history && data.history.length) {
+                    let html = '<div class="timeline-container pl-3" style="border-left: 2px solid var(--border-highlight);">';
+                    data.history.forEach(log => {
+                        const dateStr = new Date(log.timestamp_ms).toLocaleString();
+                        let badgeClass = 'badge-secondary';
+                        if (log.action === 'APPROVED') badgeClass = 'badge-success';
+                        else if (log.action === 'REJECTED') badgeClass = 'badge-danger';
+                        else if (log.action === 'SUBMITTED') badgeClass = 'badge-warning';
+
+                        html += `
+                            <div class="timeline-item mb-3 position-relative">
+                                <div class="d-flex align-items-center mb-1">
+                                    <span class="badge ${badgeClass} font-monospace mr-2">${log.action}</span>
+                                    <strong class="text-main small mr-2">@${escapeHtml(log.operator)}</strong>
+                                    <span class="text-muted font-monospace" style="font-size: 0.68rem;">${dateStr}</span>
+                                </div>
+                                <div class="small text-secondary pl-1">${escapeHtml(log.notes || 'No comments.')}</div>
+                            </div>
+                        `;
+                    });
+                    html += '</div>';
+                    $timeline.html(html);
+                } else {
+                    $timeline.html('<div class="text-center py-3 text-muted">No audit events recorded for this task.</div>');
+                }
+            } catch (err) {
+                $timeline.html('<div class="text-center py-3 text-danger">Failed to retrieve audit log.</div>');
+            }
+        };
+
+        window.deleteQaTask = async function(taskUuid) {
+            if (!confirm(`Delete task ${taskUuid.substring(0, 8)}? This cannot be undone.`)) return;
+            try {
+                const resp = await fetch('/deleteTask', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ task_uuid: taskUuid })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    loadQaDashboardData();
+                } else {
+                    alert(data.message || 'Failed to delete task.');
+                }
+            } catch (e) {
+                alert('Network error.');
+            }
+        };
+
+        // Populate dropdowns for new QA task modal
+        $('#createQaTaskModal').on('show.bs.modal', async function() {
+            const $vidSelect = $('#qa-new-video-select');
+            const $annotatorSelect = $('#qa-new-annotator-select');
+            const $reviewerSelect = $('#qa-new-reviewer-select');
+
+            $vidSelect.html('<option value="">Loading videos...</option>');
+            $annotatorSelect.html('<option value="">Loading team members...</option>');
+            $reviewerSelect.html('<option value="">Loading reviewers...</option>');
+
+            try {
+                // Fetch videos
+                const vResp = await fetch('/listVideos');
+                const vData = await vResp.json();
+                if (vData.all_videos && vData.all_videos.length) {
+                    let vHtml = '<option value="">Select video stream...</option>';
+                    vData.all_videos.forEach(v => {
+                        vHtml += `<option value="${v.video_uuid}" data-frames="${v.frame_count || 1}">${escapeHtml(v.description)} (${v.frame_count || 0} frames)</option>`;
+                    });
+                    $vidSelect.html(vHtml);
+                }
+
+                // Fetch users
+                const uResp = await fetch('/api/users');
+                const uData = await uResp.json();
+                if (uData.success && uData.users) {
+                    let aHtml = '';
+                    let rHtml = '';
+                    uData.users.forEach(u => {
+                        aHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${u.username}) [${u.role.toUpperCase()}]</option>`;
+                        if (u.role === 'reviewer' || u.role === 'admin') {
+                            rHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${u.username})</option>`;
+                        }
+                    });
+                    $annotatorSelect.html(aHtml || '<option value="annotator">annotator</option>');
+                    $reviewerSelect.html(rHtml || '<option value="reviewer">reviewer</option>');
+                }
+            } catch (e) {
+                console.error("Error populating QA task modal:", e);
+            }
+        });
+
+        $('#qa-new-video-select').on('change', function() {
+            const selected = $(this).find('option:selected');
+            const maxFrames = parseInt(selected.data('frames') || 1, 10);
+            $('#qa-new-start-frame').val(0);
+            $('#qa-new-end-frame').val(Math.max(0, maxFrames - 1));
+        });
+
+        $('#create-qa-task-form').on('submit', async function(e) {
+            e.preventDefault();
+            const payload = {
+                video_uuid: $('#qa-new-video-select').val(),
+                assigned_to: $('#qa-new-annotator-select').val(),
+                reviewer: $('#qa-new-reviewer-select').val(),
+                priority: $('#qa-new-priority').val(),
+                start_frame: parseInt($('#qa-new-start-frame').val(), 10),
+                end_frame: parseInt($('#qa-new-end-frame').val(), 10),
+                description: $('#qa-new-description').val().trim()
+            };
+
+            try {
+                const resp = await fetch('/createTask', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#createQaTaskModal').modal('hide');
+                    loadQaDashboardData();
+                    if (window.showToast) window.showToast('QA task successfully assigned!', 'success');
+                } else {
+                    alert(data.message || 'Failed to create task.');
+                }
+            } catch (err) {
+                alert('Network error submitting QA task.');
+            }
+        });
+
+
+        // ==================== TEAM & USER MANAGEMENT CONTROLLER ====================
+        let allTeamUsers = [];
+
+        window.loadTeamUsersData = async function(isManualRefresh = false) {
+            try {
+                const resp = await fetch('/api/users');
+                const data = await resp.json();
+                if (data.success) {
+                    allTeamUsers = data.users || [];
+                    $('#team-user-count-badge').text(allTeamUsers.length);
+                    renderTeamUsersTable();
+                } else if (resp.status === 401) {
+                    $('#team-users-table-body').html('<tr><td colspan="6" class="text-center py-4 text-warning"><i class="bi bi-shield-lock mr-2"></i>Authentication required. Please <a href="/login" class="alert-link text-warning font-weight-bold">sign in</a> with an administrator account.</td></tr>');
+                } else if (resp.status === 403) {
+                    $('#team-users-table-body').html('<tr><td colspan="6" class="text-center py-4 text-warning"><i class="bi bi-shield-lock mr-2"></i>Access restricted to Administrators.</td></tr>');
+                } else {
+                    $('#team-users-table-body').html(`<tr><td colspan="6" class="text-center py-4 text-danger"><i class="bi bi-exclamation-triangle mr-2"></i>${escapeHtml(data.message || 'Failed to load team roster.')}</td></tr>`);
+                }
+            } catch (err) {
+                console.error("Error loading team members:", err);
+            }
+        };
+
+        function renderTeamUsersTable() {
+            const $tbody = $('#team-users-table-body');
+            if (!allTeamUsers.length) {
+                $tbody.html('<tr><td colspan="6" class="text-center py-4 text-muted">No users found.</td></tr>');
+                return;
+            }
+
+            let html = '';
+            allTeamUsers.forEach(u => {
+                let roleBadge = '<span class="badge badge-secondary font-monospace">ANNOTATOR</span>';
+                if (u.role === 'admin') roleBadge = '<span class="badge badge-primary font-monospace" style="box-shadow: 0 0 8px var(--color-primary-glow);">ADMIN</span>';
+                else if (u.role === 'reviewer') roleBadge = '<span class="badge badge-info font-monospace">QA REVIEWER</span>';
+
+                const dateStr = u.created_at ? new Date(u.created_at).toLocaleDateString() : '-';
+                const statusBadge = u.is_active ?
+                    '<span class="badge badge-success font-monospace"><span class="status-indicator"></span>ACTIVE</span>' :
+                    '<span class="badge badge-secondary font-monospace">DEACTIVATED</span>';
+
+                html += `
+                    <tr>
+                        <td>
+                            <div class="d-flex align-items-center">
+                                <div class="mr-2 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; border-radius: 50%; background: var(--bg-surface-secondary); border: 1px solid var(--border-highlight); font-weight: bold; color: var(--color-primary-accent);">
+                                    ${(u.username || 'U')[0].toUpperCase()}
+                                </div>
+                                <div>
+                                    <div class="font-weight-bold text-main" style="font-size: 0.88rem;">${escapeHtml(u.display_name || u.username)}</div>
+                                    <div class="text-muted font-monospace" style="font-size: 0.7rem;">@${escapeHtml(u.username)}</div>
+                                </div>
+                            </div>
+                        </td>
+                        <td>${roleBadge}</td>
+                        <td class="font-monospace text-muted" style="font-size: 0.78rem;">${escapeHtml(u.email || '-')}</td>
+                        <td>${statusBadge}</td>
+                        <td class="font-monospace text-muted" style="font-size: 0.78rem;">${dateStr}</td>
+                        <td class="text-right">
+                            <div class="btn-group btn-group-sm">
+                                <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openEditRoleModal(${u.user_id})" title="Change Role">
+                                    <i class="bi bi-person-gear"></i> Role
+                                </button>
+                                <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openResetPasswordModal(${u.user_id})" title="Reset Password">
+                                    <i class="bi bi-key"></i> Key
+                                </button>
+                                <button type="button" class="btn btn-xs ${u.is_active ? 'btn-outline-warning' : 'btn-outline-success'}" onclick="toggleUserActiveStatus(${u.user_id})" title="${u.is_active ? 'Deactivate User' : 'Activate User'}">
+                                    <i class="bi ${u.is_active ? 'bi-pause-circle' : 'bi-play-circle'}"></i>
+                                </button>
+                                <button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteUserAccount(${u.user_id})" title="Remove User">
+                                    <i class="bi bi-trash"></i>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            });
+            $tbody.html(html);
+        }
+
+        $('#create-user-form').on('submit', async function(e) {
+            e.preventDefault();
+            const payload = {
+                username: $('#new-user-username').val().trim(),
+                password: $('#new-user-password').val(),
+                display_name: $('#new-user-display').val().trim(),
+                role: $('#new-user-role').val(),
+                email: $('#new-user-email').val().trim()
+            };
+
+            try {
+                const resp = await fetch('/api/users', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#createUserModal').modal('hide');
+                    $('#create-user-form')[0].reset();
+                    loadTeamUsersData();
+                    if (window.showToast) window.showToast(`User ${payload.username} registered!`, 'success');
+                } else {
+                    alert(data.message || 'Failed to create user.');
+                }
+            } catch (err) {
+                alert('Network error when creating user.');
+            }
+        });
+
+        window.openEditRoleModal = function(userId) {
+            const user = allTeamUsers.find(u => u.user_id === userId);
+            if (!user) return;
+            $('#edit-role-user-id').val(user.user_id);
+            $('#edit-role-username').text(user.username);
+            $('#edit-role-select').val(user.role);
+            $('#editUserRoleModal').modal('show');
+        };
+
+        $('#edit-role-form').on('submit', async function(e) {
+            e.preventDefault();
+            const userId = $('#edit-role-user-id').val();
+            const role = $('#edit-role-select').val();
+
+            try {
+                const resp = await fetch(`/api/users/${userId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ role })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#editUserRoleModal').modal('hide');
+                    loadTeamUsersData();
+                    if (window.showToast) window.showToast('Role updated successfully.', 'success');
+                } else {
+                    alert(data.message || 'Failed to update role.');
+                }
+            } catch (e) {
+                alert('Network error.');
+            }
+        });
+
+        window.openResetPasswordModal = function(userId) {
+            const user = allTeamUsers.find(u => u.user_id === userId);
+            if (!user) return;
+            $('#reset-pw-user-id').val(user.user_id);
+            $('#reset-pw-username').text(user.username);
+            $('#reset-pw-input').val('').attr('type', 'password');
+            $('#reset-pw-confirm').val('').attr('type', 'password');
+            $('#resetUserPasswordModal .bi-eye-slash').removeClass('bi-eye-slash').addClass('bi-eye');
+            $('#reset-pw-alert').hide().text('');
+            $('#resetUserPasswordModal').modal('show');
+            $('#resetUserPasswordModal').one('shown.bs.modal', function() {
+                $('#reset-pw-input').focus();
+            });
+        };
+
+        $('#reset-pw-form').on('submit', async function(e) {
+            e.preventDefault();
+            const userId = $('#reset-pw-user-id').val();
+            const password = $('#reset-pw-input').val();
+            const confirm = $('#reset-pw-confirm').val();
+            const alertBox = $('#reset-pw-alert');
+            const submitBtn = $('#btn-reset-pw-submit');
+
+            alertBox.hide().text('');
+
+            if (!password || password.length < 6) {
+                alertBox.text('Password must be at least 6 characters long.').show();
+                $('#reset-pw-input').focus();
+                return;
+            }
+            if (password !== confirm) {
+                alertBox.text('Passwords do not match.').show();
+                $('#reset-pw-confirm').focus();
+                return;
+            }
+
+            submitBtn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> Setting...');
+
+            try {
+                const resp = await fetch(`/api/users/${userId}/password`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#resetUserPasswordModal').modal('hide');
+                    if (window.sysAlert) window.sysAlert('Password updated successfully.', 'success');
+                    else if (window.showToast) window.showToast('Password updated successfully.', 'success');
+                } else {
+                    alertBox.text(data.message || 'Failed to update password.').show();
+                }
+            } catch (e) {
+                alertBox.text('Network error when setting password.').show();
+            } finally {
+                submitBtn.prop('disabled', false).html('<i class="bi bi-check2-circle mr-1"></i> Set New Password');
+            }
+        });
+
+        window.toggleUserActiveStatus = async function(userId) {
+            const user = allTeamUsers.find(u => u.user_id === userId);
+            if (!user) return;
+            const nextStatus = !user.is_active;
+            const actionName = nextStatus ? 'activate' : 'deactivate';
+            if (!confirm(`Are you sure you want to ${actionName} @${user.username}?`)) return;
+            try {
+                const resp = await fetch(`/api/users/${userId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ is_active: nextStatus })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    loadTeamUsersData();
+                    if (window.showToast) window.showToast(`User @${user.username} ${nextStatus ? 'activated' : 'deactivated'}.`, 'success');
+                } else {
+                    alert(data.message || `Failed to ${actionName} user.`);
+                }
+            } catch (e) {
+                alert('Network error.');
+            }
+        };
+
+        window.deleteUserAccount = async function(userId) {
+            const user = allTeamUsers.find(u => u.user_id === userId);
+            if (!user) return;
+            if (!confirm(`Are you sure you want to delete user @${user.username}?`)) return;
+            try {
+                const resp = await fetch(`/api/users/${userId}`, {
+                    method: 'DELETE'
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    loadTeamUsersData();
+                    if (window.showToast) window.showToast(`User @${user.username} removed.`, 'info');
+                } else {
+                    alert(data.message || 'Failed to delete user.');
+                }
+            } catch (e) {
+                alert('Network error.');
+            }
+        };
 
         let lastVideosSnapshot = "";
         let lastDatasetsSnapshot = "";
@@ -1702,9 +3000,21 @@
                         const statusHtml = getStatusBadge(video.status, video.status_message);
                         const statusMsg = video.status_message ? `<div class="small text-muted mt-1 font-monospace">> ${video.status_message}</div>` : '';
 
+                        const typeMap = {
+                            obb: ['warning', 'OBB'], segmentation: ['info', 'SEG'], pose: ['success', 'POSE'],
+                            classification: ['secondary', 'CLS'], polyline: ['info', 'LINE'],
+                            points: ['success', 'PTS'], ellipse: ['warning', 'ELLIPSE'],
+                            cuboid: ['danger', '3D'], mixed: ['primary', 'MIXED']
+                        };
+                        const tb = typeMap[video.annotation_type];
+                        const typeBadge = tb ? `<span class="badge badge-${tb[0]} font-monospace ml-1" style="font-size:0.7rem;">${tb[1]}</span>` : '';
+                        const storageBadge = video.storage_mode === 'video'
+                            ? '<span class="badge badge-dark font-monospace ml-1" style="font-size:0.7rem;" title="Raw video + GOP index, on-demand chunks">GOP</span>'
+                            : '';
+
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${video.description}</td>
+                                <td class="align-middle font-weight-bold text-main">${video.description}${typeBadge}${storageBadge}</td>
                                 <td class="align-middle text-muted small font-monospace">${video.video_filename || ''}</td>
                                 <td class="align-middle">${statusHtml}${statusMsg}</td>
                                 <td class="align-middle font-weight-bold text-primary font-monospace small">${progress}</td>
@@ -1714,7 +3024,8 @@
                     });
 
                     data.ready_videos_for_dataset.forEach(video => {
-                        selectHtml += `<option value="${video.video_uuid}">${video.description}[FRAMES: ${video.labeled_frame_count}]</option>`;
+                        const typeStr = video.annotation_type ? `[${video.annotation_type.toUpperCase()}] ` : '';
+                        selectHtml += `<option value="${video.video_uuid}">${video.description} ${typeStr}[FRAMES: ${video.labeled_frame_count}]</option>`;
                     });
 
                     $('#video-list').html(newHtml);
@@ -2772,6 +4083,248 @@
                         window.sysAlert(err.responseJSON?.message || 'Download failed to start', 'error');
                         btn.prop('disabled', false).html('<i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD');
                     }
+                }
+            });
+        });
+
+        // ==================== IMPORT ANNOTATIONS / BACKUP & RESTORE ====================
+        function populateVideoSelect(selector, includeEmptyLabel) {
+            $.get('/listVideos', function (data) {
+                const $sel = $(selector).empty();
+                if (includeEmptyLabel) $sel.append($('<option>', { value: '', text: includeEmptyLabel }));
+                (data.all_videos || []).forEach(function (v) {
+                    $sel.append($('<option>', {
+                        value: v.video_uuid,
+                        text: v.description + ' [' + v.storage_mode + ' | ' + (v.frame_count || 0) + 'f]'
+                    }));
+                });
+            });
+        }
+
+        function loadImportFormats() {
+            $.get('/api/import_formats', function (res) {
+                if (!res.success) return;
+                const $sel = $('#import-format').empty();
+                $sel.append($('<option>', { value: 'auto', text: 'AUTO-DETECT' }));
+                const groups = {};
+                (res.formats || []).forEach(function (fmt) {
+                    const group = fmt.group || 'Other';
+                    if (!groups[group]) {
+                        groups[group] = $('<optgroup>').attr('label', group);
+                        $sel.append(groups[group]);
+                    }
+                    groups[group].append($('<option>', {
+                        value: fmt.key,
+                        text: fmt.name + (fmt.native ? '' : ' [datumaro]')
+                    }));
+                });
+            });
+        }
+
+        function pollImportJob(jobUuid) {
+            const $status = $('#import-job-status');
+            const tick = function () {
+                $.get('/api/import_jobs/' + jobUuid, function (res) {
+                    if (!res.success) return;
+                    const job = res.job;
+                    $status.text('[' + (job.status || '?') + '] ' + (job.status_message || ''));
+                    if (job.status === 'COMPLETED') {
+                        const r = job.result || {};
+                        $status.append($('<div class="text-success mt-1">').text(
+                            'Imported: ' + (r.video_count || 0) + ' project(s), ' +
+                            (r.frames_imported || 0) + ' frames, ' + (r.objects || 0) + ' objects.'
+                        ));
+                        refreshVideos(true); refreshDatasets(true);
+                    } else if (job.status === 'FAILED') {
+                        $status.append($('<div class="text-danger mt-1">').text(job.status_message || 'Import failed'));
+                    } else {
+                        setTimeout(tick, 1200);
+                    }
+                });
+            };
+            tick();
+        }
+
+        $('#importAnnotationsModal').on('show.bs.modal', function () {
+            loadImportFormats();
+            populateVideoSelect('#import-target-video', 'CREATE NEW PROJECT FROM IMPORTED MEDIA');
+        });
+
+        $('#import-archive').on('change', function () {
+            const name = this.files && this.files[0] ? this.files[0].name : 'SELECT_ANNOTATION_ARCHIVE...';
+            $(this).next('.custom-file-label').text(name);
+        });
+
+        $('#import-annotations-form').on('submit', function (e) {
+            e.preventDefault();
+            const $btn = $(this).find('button[type="submit"]');
+            $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span>IMPORTING...');
+            $('#import-job-status').empty();
+            const archive = $('#import-archive')[0].files[0];
+            const common = {
+                format: $('#import-format').val(),
+                target_video_uuid: $('#import-target-video').val() || '',
+                merge_mode: $('#import-merge-mode').val() || 'replace',
+                project_name: $('#import-project-name').val() || '',
+                frame_offset: parseInt($('#import-frame-offset').val()) || 0,
+                max_frames: parseInt($('#import-max-frames').val()) || 0
+            };
+            const done = function (res) {
+                if (res && res.success) {
+                    $('#import-job-status').text('JOB ' + res.job_uuid + ' started...');
+                    pollImportJob(res.job_uuid);
+                } else {
+                    $('#import-job-status').empty().append($('<span class="text-danger">').text((res && res.message) || 'Import failed'));
+                }
+                $btn.prop('disabled', false).html('START_IMPORT');
+            };
+            if (archive) {
+                const fd = new FormData();
+                fd.append('archive', archive);
+                Object.keys(common).forEach(k => fd.append(k, common[k]));
+                $.ajax({ url: '/api/import_annotations', type: 'POST', data: fd, processData: false, contentType: false, success: done, error: function (xhr) { done(xhr.responseJSON || { success: false, message: 'Import request failed' }); } });
+            } else {
+                const payload = Object.assign({ path: $('#import-source-path').val() }, common);
+                $.ajax({ url: '/api/import_annotations', type: 'POST', contentType: 'application/json', data: JSON.stringify(payload), success: done, error: function (xhr) { done(xhr.responseJSON || { success: false, message: 'Import request failed' }); } });
+            }
+        });
+
+        function refreshBackupList() {
+            $.get('/api/backups', function (res) {
+                const $list = $('#backup-list').empty();
+                if (!res.success || !(res.backups || []).length) {
+                    $list.text('No backups yet.');
+                    return;
+                }
+                res.backups.forEach(function (b) {
+                    const $row = $('<div class="d-flex justify-content-between align-items-center border-bottom py-1">');
+                    const $info = $('<div class="text-truncate mr-2">');
+                    $info.append($('<div class="font-weight-bold text-main">').text(b.description || b.scope));
+                    $info.append($('<div class="text-muted" style="font-size:0.72rem;">').text(
+                        (b.scope || '') + ' · ' + (b.status || '') + ' · ' + (b.file_size ? (b.file_size / 1048576).toFixed(2) + ' MB' : '-')));
+                    $row.append($info);
+                    const $actions = $('<div class="flex-shrink-0">');
+                    if (b.status === 'READY' || b.status === 'RESTORED') {
+                        $actions.append($('<a class="btn btn-xs btn-outline-success mr-1" target="_blank">').attr('href', '/api/backup/' + b.backup_uuid + '/download').text('DL'));
+                        $actions.append($('<button class="btn btn-xs btn-outline-info mr-1 btn-restore-archive">').attr('data-uuid', b.backup_uuid).text('RESTORE'));
+                    }
+                    $actions.append($('<button class="btn btn-xs btn-outline-danger btn-delete-backup">').attr('data-uuid', b.backup_uuid).text('X'));
+                    $row.append($actions);
+                    $list.append($row);
+                });
+            });
+        }
+
+        function pollBackup(backupUuid, label) {
+            const $status = label === 'restore' ? $('#restore-status') : $('#backup-create-status');
+            const tick = function () {
+                $.get('/api/backup/' + backupUuid, function (res) {
+                    if (!res.success) return;
+                    const b = res.backup;
+                    $status.text('[' + (b.status || '?') + '] ' + (b.status_message || ''));
+                    if (b.status === 'READY') {
+                        refreshBackupList();
+                    } else if (b.status === 'RESTORED') {
+                        refreshBackupList(); refreshVideos(true); refreshDatasets(true);
+                    } else if (b.status === 'FAILED') {
+                        $status.append($('<div class="text-danger">').text(b.status_message || 'Backup job failed'));
+                    } else {
+                        setTimeout(tick, 1200);
+                    }
+                });
+            };
+            tick();
+        }
+
+        $('#backupRestoreModal').on('show.bs.modal', function () {
+            populateVideoSelect('#backup-videos', null);
+            refreshBackupList();
+        });
+
+        $('#backup-scope').on('change', function () {
+            const val = $(this).val();
+            $('#backup-task-group').toggle(val === 'task');
+            $('#backup-video-select-group').toggle(val === 'project');
+        });
+
+        $('#btn-create-backup').on('click', function () {
+            const $btn = $(this).prop('disabled', true);
+            const scope = $('#backup-scope').val();
+            const payload = {
+                scope: scope,
+                media_mode: $('#backup-media-mode').val(),
+                include_dataset_archives: $('#backup-include-archives').is(':checked'),
+                video_uuids: scope === 'project' ? ($('#backup-videos').val() || []) : [],
+                task_uuids: scope === 'task' ? [$('#backup-task-uuid').val()].filter(Boolean) : []
+            };
+            $.ajax({
+                url: '/api/backup/create', type: 'POST', contentType: 'application/json',
+                data: JSON.stringify(payload),
+                success: function (res) {
+                    if (res.success) {
+                        $('#backup-create-status').text('Backup job ' + res.backup_uuid + ' started...');
+                        pollBackup(res.backup_uuid, 'backup');
+                    } else {
+                        $('#backup-create-status').empty().append($('<span class="text-danger">').text(res.message || 'Backup failed'));
+                    }
+                    $btn.prop('disabled', false);
+                },
+                error: function (xhr) {
+                    $('#backup-create-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Backup request failed'));
+                    $btn.prop('disabled', false);
+                }
+            });
+        });
+
+        $(document).on('click', '.btn-delete-backup', function () {
+            const uuid = $(this).data('uuid');
+            window.sysConfirm('Delete backup ' + uuid + '?', function () {
+                $.ajax({ url: '/api/backup/' + uuid, type: 'DELETE', success: refreshBackupList });
+            });
+        });
+
+        $(document).on('click', '.btn-restore-archive', function () {
+            const uuid = $(this).data('uuid');
+            $('#restore-status').text('Restoring ' + uuid + '...');
+            $.ajax({
+                url: '/api/backup/' + uuid + '/restore', type: 'POST', contentType: 'application/json',
+                data: JSON.stringify({ conflict_policy: $('#restore-conflict-policy').val(), verify_checksums: $('#restore-verify-checksums').is(':checked'), restore_media: $('#restore-media').is(':checked') }),
+                success: function (res) {
+                    if (res.success) pollBackup(uuid, 'restore');
+                    else $('#restore-status').empty().append($('<span class="text-danger">').text(res.message || 'Restore failed'));
+                },
+                error: function (xhr) { $('#restore-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Restore failed')); }
+            });
+        });
+
+        $('#restore-archive').on('change', function () {
+            const name = this.files && this.files[0] ? this.files[0].name : 'SELECT_BACKUP...';
+            $(this).next('.custom-file-label').text(name);
+        });
+
+        $('#btn-restore-upload').on('click', function () {
+            const file = $('#restore-archive')[0].files[0];
+            if (!file) { window.sysAlert('Select a backup ZIP first.', 'error'); return; }
+            const $btn = $(this).prop('disabled', true);
+            const fd = new FormData();
+            fd.append('archive', file);
+            fd.append('conflict_policy', $('#restore-conflict-policy').val());
+            fd.append('verify_checksums', $('#restore-verify-checksums').is(':checked') ? 'true' : 'false');
+            fd.append('restore_media', $('#restore-media').is(':checked') ? 'true' : 'false');
+            $.ajax({
+                url: '/api/backup/upload_restore', type: 'POST', data: fd, processData: false, contentType: false,
+                success: function (res) {
+                    if (res.success) {
+                        $('#restore-status').text('Restore job ' + res.backup_uuid + ' started...');
+                        pollBackup(res.backup_uuid, 'restore');
+                    } else {
+                        $('#restore-status').empty().append($('<span class="text-danger">').text(res.message || 'Restore failed'));
+                    }
+                    $btn.prop('disabled', false);
+                },
+                error: function (xhr) {
+                    $('#restore-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Restore request failed'));
+                    $btn.prop('disabled', false);
                 }
             });
         });

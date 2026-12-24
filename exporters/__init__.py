@@ -24,6 +24,11 @@ class ExporterRegistry:
             "yolo_v8_cls": "yolo_cls",
             "yolo_v11_cls": "yolo_cls",
             "yolo_cls": "yolo_cls",
+            "yolo_obb": "yolo_obb",
+            "yolo_v8_obb": "yolo_obb",
+            "yolo_v11_obb": "yolo_obb",
+            "yolov8_obb": "yolo_obb",
+            "yolov11_obb": "yolo_obb",
             "coco_pose": "coco_pose",
             "coco_detect": "coco_detection",
             "coco_detection": "coco_detection",
@@ -63,3 +68,4 @@ from .detection import *
 from .segmentation import *
 from .classification import *
 from .pose import *
+from .obb import *

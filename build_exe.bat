@@ -28,5 +28,11 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [3/3] Build finished successfully!
+REM Copy manual and agent specs to root of dist directory
+echo [3/4] Copying manuals and agent specifications to EXE directory...
+copy /y "%PROJECT%\AGENT_INSTRUCTIONS.md" "%PROJECT%\dist\Zero2YoloYard\"
+copy /y "%PROJECT%\AGENT_TOOLS.json" "%PROJECT%\dist\Zero2YoloYard\"
+copy /y "%PROJECT%\installer\使用说明.txt" "%PROJECT%\dist\Zero2YoloYard\"
+
+echo [4/4] Build finished successfully!
 echo Output: %PROJECT%\dist\Zero2YoloYard\Zero2YoloYard.exe

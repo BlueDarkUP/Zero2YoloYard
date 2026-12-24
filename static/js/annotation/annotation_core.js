@@ -86,6 +86,51 @@ class AnnotationCore {
         return (this.annotations && Array.isArray(this.annotations.objects)) ? this.annotations.objects : [];
     }
 
+    getSortedObjects() {
+        return this.getObjects().slice().sort((a, b) => {
+            const za = (a.z_order === undefined || a.z_order === null) ? 0 : Number(a.z_order);
+            const zb = (b.z_order === undefined || b.z_order === null) ? 0 : Number(b.z_order);
+            return za - zb;
+        });
+    }
+
+    nextZOrder() {
+        let max = -1;
+        this.getObjects().forEach(o => {
+            const z = (o.z_order === undefined || o.z_order === null) ? 0 : Number(o.z_order);
+            if (z > max) max = z;
+        });
+        return max + 1;
+    }
+
+    getSelectedObject() {
+        return this.getObjects().find(o => o.id === this.selectedObjectId) || null;
+    }
+
+    reorderSelected(action) {
+        const objects = this.getSortedObjects();
+        const target = this.getSelectedObject();
+        if (!target) return;
+        let idx = objects.indexOf(target);
+        if (action === 'front') {
+            objects.splice(idx, 1); objects.push(target);
+        } else if (action === 'back') {
+            objects.splice(idx, 1); objects.unshift(target);
+        } else if (action === 'forward' && idx < objects.length - 1) {
+            [objects[idx], objects[idx + 1]] = [objects[idx + 1], objects[idx]];
+        } else if (action === 'backward' && idx > 0) {
+            [objects[idx], objects[idx - 1]] = [objects[idx - 1], objects[idx]];
+        }
+        objects.forEach((o, i) => { o.z_order = i; });
+        this.annotations.objects = objects;
+        this.saveAnnotations();
+        this.updateSidebarList();
+        if (this.annotator && typeof this.annotator.updateSidebarList === 'function') {
+            this.annotator.updateSidebarList();
+        }
+        this.render();
+    }
+
     bindClassRegistry() {
         const self = this;
         $(document).on('click', '#class-list .class-item-clickable', function() {
@@ -166,10 +211,15 @@ class AnnotationCore {
                 return;
             }
 
+            const pt = this.getCanvasPoint(e);
+            this.currentMousePos = pt;
+            if (this.showCrosshair || window.isCrosshairEnabled) {
+                this.render();
+            }
+
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
 
             if (this.annotator && this.annotator.onMouseMove) {
-                const pt = this.getCanvasPoint(e);
                 this.annotator.onMouseMove(pt, e);
             }
         });
@@ -191,11 +241,27 @@ class AnnotationCore {
 
         container.addEventListener('contextmenu', (e) => {
             e.preventDefault();
+            if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
             if (this.annotator && this.annotator.onContextMenu) {
                 const pt = this.getCanvasPoint(e);
                 this.annotator.onContextMenu(pt, e);
             }
         });
+
+        container.addEventListener('mouseleave', () => {
+            this.currentMousePos = null;
+            if (this.showCrosshair || window.isCrosshairEnabled) {
+                this.render();
+            }
+        });
+    }
+
+
+    screenToCanvasPx(screenPx) {
+        const clientW = (this.image && this.image.clientWidth) ? this.image.clientWidth : ((this.canvas && this.canvas.getBoundingClientRect().width) / (this.zoom || 1)) || 1;
+        const naturalW = (this.image && this.image.naturalWidth) ? this.image.naturalWidth : (this.canvas ? this.canvas.width : 1) || 1;
+        const screenRatio = (clientW * (this.zoom || 1.0)) / naturalW;
+        return Math.max(0.5, screenPx / Math.max(0.001, screenRatio));
     }
 
     getCanvasPoint(e) {
@@ -229,6 +295,7 @@ class AnnotationCore {
                 } else {
                     this.annotations = { objects: [], classifications: [] };
                 }
+                this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
                 if (this.annotations && this.annotations.is_ambiguous) {
                     this.annotations.is_ambiguous = false;
                     const savePromise = this.saveAnnotations(false);
@@ -278,8 +345,26 @@ class AnnotationCore {
             body: JSON.stringify({
                 video_uuid: this.videoUuid,
                 frame_number: this.currentFrame,
-                annotations_json: JSON.stringify(this.annotations)
+                annotations_json: JSON.stringify(this.annotations),
+                expected_version: this.currentVersion
             })
+        }).then(async res => {
+            let data = {};
+            try { data = await res.json(); } catch(e) {}
+            if (res.status === 409 || data.conflict) {
+                const msg = `⚠️ Concurrency Conflict: Frame #${this.currentFrame} was updated by ${data.last_modified_by || 'another user'} (v${data.current_version}). Reloading latest annotations...`;
+                if (typeof window.showToast === 'function') {
+                    window.showToast(msg, 5000);
+                } else {
+                    alert(msg);
+                }
+                this.fetchAnnotations();
+                return;
+            }
+            if (data.success && data.version) {
+                this.currentVersion = data.version;
+            }
+            return data;
         }).catch(err => {
             console.error('[AnnotationCore] 标注保存失败:', err);
             if (typeof window.showToast === 'function') {
@@ -293,9 +378,14 @@ class AnnotationCore {
     updateSidebarList() {
         const countSpan = document.getElementById('segmentation-count');
         const listDiv = document.getElementById('segmentation-object-list');
-        if (!listDiv) return;
+        if (!listDiv) {
+            if (typeof window.renderAttributePanel === 'function') {
+                window.renderAttributePanel(this.getSelectedObject());
+            }
+            return;
+        }
 
-        const objects = this.annotations.objects || [];
+        const objects = this.getSortedObjects();
         if (countSpan) countSpan.textContent = objects.length;
 
         listDiv.innerHTML = '';
@@ -307,21 +397,44 @@ class AnnotationCore {
             item.style.cursor = 'pointer';
 
             const name = document.createElement('span');
-            name.className = 'font-weight-bold small';
-            name.textContent = `#${idx + 1} [${obj.label || 'object'}]`;
+            name.className = 'font-weight-bold small text-truncate';
+            const typeLabel = (obj.type || 'bbox').toUpperCase();
+            const countInfo = obj.type === 'points' ? ` (${(obj.points || []).length} pts)` : '';
+            const occInfo = obj.occluded ? ' [OCC]' : '';
+            name.textContent = `#${idx + 1} [${typeLabel}] ${obj.label || 'object'}${countInfo}${occInfo}`;
             item.appendChild(name);
 
+            const controls = document.createElement('span');
+            controls.className = 'd-flex align-items-center';
+            const mkBtn = (text, title, fn) => {
+                const b = document.createElement('button');
+                b.className = 'btn btn-sm btn-link p-0 px-1 text-muted';
+                b.innerHTML = text;
+                b.title = title;
+                b.onclick = (e) => { e.stopPropagation(); fn(); };
+                return b;
+            };
+            controls.appendChild(mkBtn('<i class="bi bi-arrow-up"></i>', 'Bring forward (z-order)', () => {
+                this.selectedObjectId = obj.id; this.reorderSelected('forward');
+            }));
+            controls.appendChild(mkBtn('<i class="bi bi-arrow-down"></i>', 'Send backward (z-order)', () => {
+                this.selectedObjectId = obj.id; this.reorderSelected('backward');
+            }));
             const delBtn = document.createElement('button');
-            delBtn.className = 'btn btn-sm btn-danger py-0 px-2';
+            delBtn.className = 'btn btn-sm btn-danger py-0 px-2 ml-1';
             delBtn.innerHTML = '<i class="bi bi-trash"></i>';
             delBtn.onclick = (e) => {
                 e.stopPropagation();
-                this.annotations.objects.splice(idx, 1);
+                const current = this.getSortedObjects();
+                const realIdx = this.annotations.objects.findIndex(o => o.id === obj.id);
+                if (realIdx >= 0) this.annotations.objects.splice(realIdx, 1);
                 if (this.selectedObjectId === obj.id) this.selectedObjectId = null;
                 this.saveAnnotations();
+                this.updateSidebarList();
                 this.render();
             };
-            item.appendChild(delBtn);
+            controls.appendChild(delBtn);
+            item.appendChild(controls);
 
             item.onclick = () => {
                 this.selectedObjectId = obj.id;
@@ -331,6 +444,9 @@ class AnnotationCore {
 
             listDiv.appendChild(item);
         });
+        if (typeof window.renderAttributePanel === 'function') {
+            window.renderAttributePanel(this.getSelectedObject());
+        }
     }
 
     render() {
@@ -357,10 +473,21 @@ class AnnotationCore {
                         this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
                     }
                     this.ctx.closePath();
+                    if (sug.holes && sug.holes.length > 0) {
+                        for (let hole of sug.holes) {
+                            if (hole && hole.length >= 3) {
+                                this.ctx.moveTo(hole[0][0], hole[0][1]);
+                                for (let i = 1; i < hole.length; i++) {
+                                    this.ctx.lineTo(hole[i][0], hole[i][1]);
+                                }
+                                this.ctx.closePath();
+                            }
+                        }
+                    }
                     this.ctx.strokeStyle = 'rgba(46, 154, 255, 0.8)';
-                    this.ctx.lineWidth = 1.5 / this.zoom;
+                    this.ctx.lineWidth = this.screenToCanvasPx(1.5);
                     this.ctx.fillStyle = 'rgba(46, 154, 255, 0.2)';
-                    this.ctx.fill();
+                    this.ctx.fill('evenodd');
                     this.ctx.stroke();
                 }
             });
@@ -382,28 +509,41 @@ class AnnotationCore {
                         this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
                     }
                     this.ctx.closePath();
+                    if (res.holes && res.holes.length > 0) {
+                        for (let hole of res.holes) {
+                            if (hole && hole.length >= 3) {
+                                this.ctx.moveTo(hole[0][0], hole[0][1]);
+                                for (let i = 1; i < hole.length; i++) {
+                                    this.ctx.lineTo(hole[i][0], hole[i][1]);
+                                }
+                                this.ctx.closePath();
+                            }
+                        }
+                    }
 
                     if (typeof window.hoveredPreviewIndex !== 'undefined' && window.hoveredPreviewIndex === index) {
                         this.ctx.strokeStyle = '#FFD000';
-                        this.ctx.lineWidth = 3 / this.zoom;
+                        this.ctx.lineWidth = this.screenToCanvasPx(3.0);
                         this.ctx.fillStyle = 'rgba(255, 208, 0, 0.4)';
                     } else {
                         this.ctx.strokeStyle = 'rgba(255, 171, 0, 0.8)';
-                        this.ctx.lineWidth = 2 / this.zoom;
+                        this.ctx.lineWidth = this.screenToCanvasPx(2.0);
                         this.ctx.fillStyle = 'rgba(255, 171, 0, 0.15)';
                     }
 
-                    this.ctx.fill();
+                    this.ctx.fill('evenodd');
                     this.ctx.stroke();
                 }
             });
         }
 
         if (window.isInteractiveMode) {
+            const d5 = this.screenToCanvasPx(5);
+            const d3 = this.screenToCanvasPx(3);
             if (typeof window.positiveExampleBboxes !== 'undefined' && window.positiveExampleBboxes.length > 0) {
                 this.ctx.strokeStyle = 'rgba(94, 148, 117, 0.9)';
-                this.ctx.lineWidth = 2 / this.zoom;
-                this.ctx.setLineDash([5 / this.zoom, 3 / this.zoom]);
+                this.ctx.lineWidth = this.screenToCanvasPx(2.0);
+                this.ctx.setLineDash([d5, d3]);
                 window.positiveExampleBboxes.forEach(box => {
                     if (box) {
                         const x1 = box.x1 !== undefined ? box.x1 : box[0];
@@ -417,8 +557,8 @@ class AnnotationCore {
             }
             if (typeof window.negativeExampleBboxes !== 'undefined' && window.negativeExampleBboxes.length > 0) {
                 this.ctx.strokeStyle = 'rgba(255, 0, 0, 0.9)';
-                this.ctx.lineWidth = 2 / this.zoom;
-                this.ctx.setLineDash([5 / this.zoom, 3 / this.zoom]);
+                this.ctx.lineWidth = this.screenToCanvasPx(2.0);
+                this.ctx.setLineDash([d5, d3]);
                 window.negativeExampleBboxes.forEach(box => {
                     if (box) {
                         const x1 = box.x1 !== undefined ? box.x1 : box[0];
@@ -440,11 +580,56 @@ class AnnotationCore {
                 this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
             }
             this.ctx.closePath();
+            if (typeof window.tempLamHoles !== 'undefined' && window.tempLamHoles && window.tempLamHoles.length > 0) {
+                for (let hole of window.tempLamHoles) {
+                    if (hole && hole.length >= 3) {
+                        this.ctx.moveTo(hole[0][0], hole[0][1]);
+                        for (let i = 1; i < hole.length; i++) {
+                            this.ctx.lineTo(hole[i][0], hole[i][1]);
+                        }
+                        this.ctx.closePath();
+                    }
+                }
+            }
             this.ctx.strokeStyle = 'rgba(255, 171, 0, 0.9)';
-            this.ctx.lineWidth = 3 / this.zoom;
+            this.ctx.lineWidth = this.screenToCanvasPx(3.0);
             this.ctx.fillStyle = 'rgba(255, 171, 0, 0.25)';
-            this.ctx.fill();
+            this.ctx.fill('evenodd');
             this.ctx.stroke();
+        }
+
+        if (window.isSamModeActive && this.selectedObjectId && this.annotations && Array.isArray(this.annotations.objects)) {
+            const selObj = this.annotations.objects.find(o => o.id === this.selectedObjectId);
+            if (selObj && Array.isArray(selObj._samPrompts) && selObj._samPrompts.length > 0) {
+                const pr = this.screenToCanvasPx(5.5);
+                const lw = this.screenToCanvasPx(1.5);
+                selObj._samPrompts.forEach(p => {
+                    this.ctx.save();
+                    this.ctx.beginPath();
+                    this.ctx.arc(p.x, p.y, pr, 0, Math.PI * 2);
+                    this.ctx.fillStyle = p.label === 0 ? '#ef4444' : '#22c55e';
+                    this.ctx.strokeStyle = '#ffffff';
+                    this.ctx.lineWidth = lw;
+                    this.ctx.fill();
+                    this.ctx.stroke();
+                    this.ctx.restore();
+                });
+            }
+        }
+
+        if ((this.showCrosshair || window.isCrosshairEnabled) && this.currentMousePos) {
+            this.ctx.save();
+            this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+            this.ctx.lineWidth = this.screenToCanvasPx(1.0);
+            const cd4 = this.screenToCanvasPx(4);
+            this.ctx.setLineDash([cd4, cd4]);
+            this.ctx.beginPath();
+            this.ctx.moveTo(this.currentMousePos.x, 0);
+            this.ctx.lineTo(this.currentMousePos.x, this.canvas.height);
+            this.ctx.moveTo(0, this.currentMousePos.y);
+            this.ctx.lineTo(this.canvas.width, this.currentMousePos.y);
+            this.ctx.stroke();
+            this.ctx.restore();
         }
 
         this.ctx.restore();

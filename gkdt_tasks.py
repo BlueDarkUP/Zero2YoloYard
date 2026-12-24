@@ -222,7 +222,7 @@ def predict_pose_from_text(video_uuid, frame_number, class_label, custom_kps_tex
     # 1. 确定关键点名称列表
     kps_texts = custom_kps_texts
     if not kps_texts:
-        schema_raw = database.get_class_keypoint_schema(class_label)
+        schema_raw = database.get_class_keypoint_schema(class_label, video_uuid=video_uuid)
         if schema_raw:
             schema_data = json.loads(schema_raw) if isinstance(schema_raw, str) else schema_raw
             kps_texts = schema_data.get('points') or schema_data.get('keypoints') or schema_data.get('kps') or []
@@ -383,6 +383,8 @@ def predict_pose_from_sam_point(video_uuid, frame_number, class_label, point_coo
 
     if 'polygon' in sam_res and sam_res['polygon']:
         pose_object['polygon'] = sam_res['polygon']
+    if 'holes' in sam_res and sam_res['holes']:
+        pose_object['holes'] = sam_res['holes']
 
     return pose_object
 
@@ -399,7 +401,7 @@ def predict_sam3_gkdt_batch_pose(video_uuid, frame_number, class_label, text_pro
     prompt = text_prompt
     if not prompt:
         try:
-            prompt = database.get_class_sam3_prompt(class_label)
+            prompt = database.get_class_sam3_prompt(class_label, video_uuid=video_uuid)
         except Exception:
             pass
     if not prompt:

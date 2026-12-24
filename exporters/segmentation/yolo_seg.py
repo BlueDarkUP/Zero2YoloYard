@@ -7,7 +7,7 @@ import random
 import traceback
 import numpy as np
 from multiprocessing import Pool, cpu_count
-from ..base import BaseExporter
+from ..base import BaseExporter, partition_dataset_frames
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject
 from ..detection.yolo_detect import build_augmentation_pipeline_for_keypoints
@@ -70,7 +70,7 @@ def process_seg_frame_worker(args):
             kpt_labels = []
             poly_info = []
             for poly_idx, obj in enumerate(polygons_data):
-                poly_pts = obj.polygon
+                poly_pts = obj.get_effective_polygon() if hasattr(obj, 'get_effective_polygon') else obj.polygon
                 poly_info.append((class_map[obj.label], len(poly_pts)))
                 for pt in poly_pts:
                     flat_kpts.append([float(pt[0]), float(pt[1])])
@@ -104,8 +104,9 @@ def process_seg_frame_worker(args):
             for obj in polygons_data:
                 cls_idx = class_map[obj.label]
                 poly_coords = []
-                if len(obj.polygon) >= 3:
-                    for pt in obj.polygon:
+                poly_pts = obj.get_effective_polygon() if hasattr(obj, 'get_effective_polygon') else obj.polygon
+                if len(poly_pts) >= 3:
+                    for pt in poly_pts:
                         px = max(0.0, min(1.0, pt[0] / width))
                         py = max(0.0, min(1.0, pt[1] / height))
                         poly_coords.extend([f"{px:.6f}", f"{py:.6f}"])
@@ -140,15 +141,11 @@ class YoloSegmentationExporter(BaseExporter):
         is_aug_enabled = A is not None and augmentation_options.get("enabled", False)
         multiplication_factor = int(augmentation_options.get("multiply_factor", 1)) if is_aug_enabled else 1
 
-        shuffled_frames = list(frames_data)
-        random.shuffle(shuffled_frames)
-        total_count = len(shuffled_frames)
-        val_count = int(total_count * eval_percent / 100.0)
-        test_count = int(total_count * test_percent / 100.0)
-
-        raw_val = shuffled_frames[:val_count]
-        raw_test = shuffled_frames[val_count:val_count + test_count]
-        raw_train = shuffled_frames[val_count + test_count:]
+        settings = settings_manager.load_settings()
+        split_strategy = settings.get("dataset_split_strategy", "group_by_video")
+        raw_train, raw_val, raw_test = partition_dataset_frames(
+            frames_data, eval_percent=eval_percent, test_percent=test_percent, split_strategy=split_strategy
+        )
 
         val_data = [{"type": "original", **f} for f in raw_val]
         test_data = [{"type": "original", **f} for f in raw_test]

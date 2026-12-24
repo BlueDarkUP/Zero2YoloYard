@@ -12,7 +12,7 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter
+from ..base import BaseExporter, partition_dataset_frames
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -132,10 +132,12 @@ def process_semantic_frame_worker(args):
 
         if polygons_data:
             for obj in polygons_data:
-                if obj.label in class_map and len(obj.polygon) >= 3:
+                if obj.label in class_map and obj.polygon and len(obj.polygon) >= 3:
                     cls_val = class_map[obj.label] + 1  # 0 is Background
-                    pts = np.array(obj.polygon, dtype=np.int32)
-                    cv2.fillPoly(mask, [pts], color=int(cls_val))
+                    effective_poly = obj.get_effective_polygon() if hasattr(obj, 'get_effective_polygon') else obj.polygon
+                    if effective_poly and len(effective_poly) >= 3:
+                        pts = np.array(effective_poly, dtype=np.int32)
+                        cv2.fillPoly(mask, [pts], color=int(cls_val))
         elif bboxes_data:
             # Fallback to Bbox rasterization if no polygon annotations present
             for obj in bboxes_data:
@@ -184,15 +186,12 @@ class SemanticMaskExporter(BaseExporter):
         is_aug_enabled = A is not None and augmentation_options.get("enabled", False)
         multiplication_factor = int(augmentation_options.get("multiply_factor", 1)) if is_aug_enabled else 1
 
-        shuffled_frames = list(frames_data)
-        random.shuffle(shuffled_frames)
-        total_count = len(shuffled_frames)
-        val_count = int(total_count * eval_percent / 100.0)
-        test_count = int(total_count * test_percent / 100.0)
+        settings = settings_manager.load_settings()
+        split_strategy = options.get("split_strategy") or settings.get("dataset_split_strategy", "group_by_video")
 
-        raw_val = shuffled_frames[:val_count]
-        raw_test = shuffled_frames[val_count:val_count + test_count]
-        raw_train = shuffled_frames[val_count + test_count:]
+        raw_train, raw_val, raw_test = partition_dataset_frames(
+            frames_data, eval_percent=eval_percent, test_percent=test_percent, split_strategy=split_strategy
+        )
 
         val_data = [{"type": "original", **f} for f in raw_val]
         test_data = [{"type": "original", **f} for f in raw_test]

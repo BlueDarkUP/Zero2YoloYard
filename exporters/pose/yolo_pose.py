@@ -4,10 +4,11 @@ import cv2
 import yaml
 import json
 import numpy as np
-from ..base import BaseExporter
+from ..base import BaseExporter, partition_dataset_frames
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
+import settings_manager
 
 @ExporterRegistry.register
 class YOLOPoseExporter(BaseExporter):
@@ -43,13 +44,11 @@ class YOLOPoseExporter(BaseExporter):
 
         eval_percent = options.get('eval_percent', 20.0)
         test_percent = options.get('test_percent', 10.0)
-        total_count = len(frames_data)
-        val_count = int(total_count * eval_percent / 100.0)
-        test_count = int(total_count * test_percent / 100.0)
-
-        val_data = frames_data[:val_count]
-        test_data = frames_data[val_count:val_count + test_count]
-        train_data = frames_data[val_count + test_count:]
+        settings = settings_manager.load_settings()
+        split_strategy = settings.get("dataset_split_strategy", "group_by_video")
+        train_data, val_data, test_data = partition_dataset_frames(
+            frames_data, eval_percent=eval_percent, test_percent=test_percent, split_strategy=split_strategy
+        )
 
         split_groups = [('val', val_data), ('test', test_data), ('train', train_data)]
 

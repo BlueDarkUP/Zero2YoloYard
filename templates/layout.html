@@ -391,6 +391,7 @@
 </head>
 <body class="d-flex flex-column min-vh-100">
 
+    {% if request.path != '/login' %}
     <div id="telemetry-splash" class="telemetry-splash-screen">
         <div class="splash-logo-glow"></div>
         <div class="splash-center">
@@ -405,6 +406,7 @@
             <div id="splash-status-text" class="splash-status">LOADING SYSTEM TELEMETRY...</div>
         </div>
     </div>
+    {% endif %}
 
     <nav class="navbar navbar-expand-lg py-2 px-4 border-bottom fixed-top">
         <a class="navbar-brand d-flex align-items-center" href="/">
@@ -430,6 +432,58 @@
                         <i class="bi bi-moon-stars-fill theme-icon-moon"></i>
                     </div>
                 </button>
+
+                <!-- User Profile Dropdown Pill / Sign In Action -->
+                {% if current_user %}
+                <div class="dropdown mr-3">
+                    <button class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); outline: none; box-shadow: none;">
+                        <div class="d-flex align-items-center justify-content-center mr-2" style="width: 22px; height: 22px; border-radius: 50%; background: var(--bg-surface-hover); border: 1px solid var(--border-highlight); font-size: 0.72rem; color: var(--color-primary-accent);">
+                            <i class="bi bi-person-fill"></i>
+                        </div>
+                        <div class="d-flex flex-column text-left mr-2" style="line-height: 1.15;">
+                            <span class="font-weight-bold" style="font-size: 0.75rem; letter-spacing: -0.01em;">{{ current_user.display_name or current_user.username }}</span>
+                            <span class="text-muted font-monospace" style="font-size: 0.6rem; text-transform: uppercase;">{{ current_user.role }}</span>
+                        </div>
+                    </button>
+                    <div class="dropdown-menu dropdown-menu-right shadow-lg p-2" aria-labelledby="userNavDropdown" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); min-width: 210px;">
+                        <div class="px-3 py-2 border-bottom" style="border-color: var(--border-color) !important;">
+                            <div class="font-weight-bold text-main" style="font-size: 0.84rem;">{{ current_user.display_name or current_user.username }}</div>
+                            <div class="small text-muted font-monospace mt-1" style="font-size: 0.68rem;">
+                                @{{ current_user.username }} &bull; 
+                                {% if current_user.role == 'admin' %}
+                                <span class="badge badge-primary font-monospace" style="font-size: 0.6rem;">ADMIN</span>
+                                {% elif current_user.role == 'reviewer' %}
+                                <span class="badge badge-info font-monospace" style="font-size: 0.6rem;">REVIEWER</span>
+                                {% else %}
+                                <span class="badge badge-secondary font-monospace" style="font-size: 0.6rem;">ANNOTATOR</span>
+                                {% endif %}
+                            </div>
+                        </div>
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/#qa-review" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-clipboard-check mr-2 text-info"></i> QA Review Hub
+                        </a>
+                        {% if current_user.role == 'admin' %}
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/#team" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-people mr-2 text-primary"></i> Team Management
+                        </a>
+                        {% endif %}
+                        <div class="dropdown-divider my-1" style="border-color: var(--border-color) !important;"></div>
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="javascript:void(0)" onclick="openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
+                        </a>
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/login" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User / 切换用户
+                        </a>
+                        <a class="dropdown-item py-2 d-flex align-items-center text-danger" href="/api/auth/logout" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
+                        </a>
+                    </div>
+                </div>
+                {% elif request.path != '/login' %}
+                <a href="/login" class="btn btn-sm btn-outline-primary mr-3 font-monospace d-flex align-items-center" style="border-radius: var(--radius-sm); font-size: 0.78rem;">
+                    <i class="bi bi-box-arrow-in-right mr-1"></i> Sign In / 登录
+                </a>
+                {% endif %}
 
                 <div class="d-none d-md-block mr-3 text-right">
                     <div class="small text-muted font-monospace" style="font-size: 0.7rem;">BE BASED ON FMLTC</div>
@@ -759,6 +813,73 @@
         </div>
     </div>
 
+    <!-- Modal: User Self-Service Change Password (修改密码) -->
+    <div class="modal fade" id="selfChangePasswordModal" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered" style="max-width: 420px;" role="document">
+            <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
+                <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--border-color) !important;">
+                    <div class="d-flex align-items-center">
+                        <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 34px; height: 34px; border-radius: var(--radius-xs); background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.35); color: #f59e0b;">
+                            <i class="bi bi-key-fill" style="font-size: 1.1rem;"></i>
+                        </div>
+                        <div>
+                            <h6 class="modal-title font-weight-bold text-main mb-0" style="font-size: 0.95rem;">Change Password (修改密码)</h6>
+                            <span class="text-muted font-monospace" style="font-size: 0.65rem;">UPDATE ACCOUNT SECURITY CREDENTIALS</span>
+                        </div>
+                    </div>
+                    <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close" style="outline: none;">
+                        <span aria-hidden="true">&times;</span>
+                    </button>
+                </div>
+                <form id="self-change-pw-form" onsubmit="handleSelfChangePasswordSubmit(event)">
+                    <div class="modal-body p-4">
+                        <div id="self-change-pw-alert" class="alert alert-danger py-2 px-3 small font-monospace" style="display: none; border-radius: var(--radius-xs); border-left: 3px solid var(--color-danger); background: var(--color-danger-bg); color: var(--color-danger-text);"></div>
+
+                        <!-- Current Password -->
+                        <div class="form-group mb-3">
+                            <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-old-pw">CURRENT PASSWORD</label>
+                            <div class="position-relative d-flex align-items-center">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-old-pw" required placeholder="Enter current password" autocomplete="current-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-old-pw', this)" aria-label="Toggle password view">
+                                    <i class="bi bi-eye"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- New Password -->
+                        <div class="form-group mb-3">
+                            <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-new-pw">NEW PASSWORD</label>
+                            <div class="position-relative d-flex align-items-center">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-new-pw" required minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-new-pw', this)" aria-label="Toggle password view">
+                                    <i class="bi bi-eye"></i>
+                                </button>
+                            </div>
+                            <small class="form-text text-muted font-monospace mt-1" style="font-size: 0.65rem;">Must be at least 6 characters long.</small>
+                        </div>
+
+                        <!-- Confirm New Password -->
+                        <div class="form-group mb-2">
+                            <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-confirm-pw">CONFIRM NEW PASSWORD</label>
+                            <div class="position-relative d-flex align-items-center">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-confirm-pw" required minlength="6" placeholder="Re-type new password" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-confirm-pw', this)" aria-label="Toggle password view">
+                                    <i class="bi bi-eye"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer border-top py-2 px-4 justify-content-between" style="border-color: var(--border-color) !important;">
+                        <button type="button" class="btn btn-sm btn-outline-secondary font-monospace" data-dismiss="modal">Cancel</button>
+                        <button type="submit" id="btn-self-change-pw-submit" class="btn btn-sm btn-warning font-weight-bold font-monospace d-flex align-items-center">
+                            <i class="bi bi-shield-lock-fill mr-1"></i> Update Password
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
     <div id="sys-toast-container" aria-live="polite" aria-atomic="true"></div>
 
     <script>
@@ -843,6 +964,88 @@
                     $('#sysPromptBtn').click();
                 }
             });
+        };
+
+        // ==================== SELF-SERVICE CHANGE PASSWORD ====================
+        window.openSelfChangePasswordModal = function() {
+            $('#self-old-pw').val('').attr('type', 'password');
+            $('#self-new-pw').val('').attr('type', 'password');
+            $('#self-confirm-pw').val('').attr('type', 'password');
+            $('#selfChangePasswordModal .bi-eye-slash').removeClass('bi-eye-slash').addClass('bi-eye');
+            $('#self-change-pw-alert').hide().text('');
+            $('#selfChangePasswordModal').modal('show');
+            $('#selfChangePasswordModal').one('shown.bs.modal', function() {
+                $('#self-old-pw').focus();
+            });
+        };
+
+        window.toggleSelfPasswordVisibility = function(inputId, btn) {
+            const input = document.getElementById(inputId);
+            const icon = btn.querySelector('i');
+            if (!input) return;
+            if (input.type === 'password') {
+                input.type = 'text';
+                if (icon) icon.className = 'bi bi-eye-slash';
+            } else {
+                input.type = 'password';
+                if (icon) icon.className = 'bi bi-eye';
+            }
+        };
+
+        window.handleSelfChangePasswordSubmit = async function(e) {
+            e.preventDefault();
+            const oldPassword = $('#self-old-pw').val();
+            const newPassword = $('#self-new-pw').val();
+            const confirmPassword = $('#self-confirm-pw').val();
+            const alertBox = $('#self-change-pw-alert');
+            const submitBtn = $('#btn-self-change-pw-submit');
+
+            alertBox.hide().text('');
+
+            if (!oldPassword) {
+                alertBox.text('Current password is required.').show();
+                $('#self-old-pw').focus();
+                return;
+            }
+            if (!newPassword || !newPassword.trim() || newPassword.length < 6) {
+                alertBox.text('New password must be at least 6 characters long.').show();
+                $('#self-new-pw').focus();
+                return;
+            }
+            if (newPassword !== confirmPassword) {
+                alertBox.text('New passwords do not match.').show();
+                $('#self-confirm-pw').focus();
+                return;
+            }
+
+            submitBtn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> Updating...');
+
+            try {
+                const resp = await fetch('/api/auth/change_password', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        old_password: oldPassword,
+                        new_password: newPassword,
+                        confirm_password: confirmPassword
+                    })
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    $('#selfChangePasswordModal').modal('hide');
+                    if (window.sysAlert) {
+                        window.sysAlert('Password updated successfully.', 'success');
+                    }
+                } else if (resp.status === 401) {
+                    alertBox.html('Authentication required. Please <a href="/login" class="alert-link text-warning font-weight-bold">sign in</a>.').show();
+                } else {
+                    alertBox.text(data.message || 'Failed to update password.').show();
+                }
+            } catch (err) {
+                alertBox.text('Network error. Failed to communicate with server.').show();
+            } finally {
+                submitBtn.prop('disabled', false).html('<i class="bi bi-shield-lock-fill mr-1"></i> Update Password');
+            }
         };
 
         $(document).on('show.bs.modal', '.modal', function () {

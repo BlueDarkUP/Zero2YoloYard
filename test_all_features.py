@@ -212,6 +212,42 @@ def run_comprehensive_audit():
     print("=" * 70)
     return failed == 0
 
+def ensure_test_server(base_url="http://127.0.0.1:5000"):
+    import subprocess
+    import sys
+    try:
+        r = requests.get(f"{base_url}/api/settings", timeout=1)
+        if r.status_code == 200:
+            return None
+    except Exception:
+        pass
+
+    print("[SETUP] Test server offline on 127.0.0.1:5000. Spawning background server...")
+    proc = subprocess.Popen([sys.executable, "app.py", "--no-gui"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    start_t = time.time()
+    while time.time() - start_t < 35:
+        try:
+            r = requests.get(f"{base_url}/api/settings", timeout=1)
+            if r.status_code == 200:
+                print(f"[SETUP] Test server ready in {time.time() - start_t:.1f}s.")
+                return proc
+        except Exception:
+            time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError("Failed to start background test server within 35 seconds.")
+
+
 if __name__ == "__main__":
-    success = run_comprehensive_audit()
-    exit(0 if success else 1)
+    server_proc = None
+    try:
+        server_proc = ensure_test_server(BASE_URL)
+        success = run_comprehensive_audit()
+        exit(0 if success else 1)
+    finally:
+        if server_proc:
+            print("[TEARDOWN] Shutting down spawned test server...")
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except Exception:
+                server_proc.kill()

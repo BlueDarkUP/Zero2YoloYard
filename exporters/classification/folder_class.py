@@ -2,10 +2,11 @@ import os
 import re
 import shutil
 import random
-from ..base import BaseExporter
+from ..base import BaseExporter, partition_dataset_frames
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
+import settings_manager
 
 
 def _sanitize_class_name(name: str) -> str:
@@ -36,16 +37,11 @@ class FolderClassificationExporter(BaseExporter):
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
-        shuffled_data = list(frames_data)
-        random.shuffle(shuffled_data)
-
-        total_count = len(shuffled_data)
-        val_count = int(total_count * eval_percent / 100.0)
-        test_count = int(total_count * test_percent / 100.0)
-
-        val_data = shuffled_data[:val_count]
-        test_data = shuffled_data[val_count:val_count + test_count]
-        train_data = shuffled_data[val_count + test_count:]
+        settings = settings_manager.load_settings()
+        split_strategy = settings.get("dataset_split_strategy", "group_by_video")
+        train_data, val_data, test_data = partition_dataset_frames(
+            frames_data, eval_percent=eval_percent, test_percent=test_percent, split_strategy=split_strategy
+        )
 
         splits = [('train', train_data), ('val', val_data), ('test', test_data)]
 

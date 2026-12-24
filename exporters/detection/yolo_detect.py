@@ -14,7 +14,7 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter
+from ..base import BaseExporter, partition_dataset_frames
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -312,15 +312,11 @@ class YoloDetectionExporter(BaseExporter):
         is_aug_enabled = A is not None and augmentation_options.get("enabled", False)
         multiplication_factor = int(augmentation_options.get("multiply_factor", 1)) if is_aug_enabled else 1
         
-        shuffled_frames = list(frames_data)
-        random.shuffle(shuffled_frames)
-        total_count = len(shuffled_frames)
-        val_count = int(total_count * eval_percent / 100.0)
-        test_count = int(total_count * test_percent / 100.0)
-
-        raw_val = shuffled_frames[:val_count]
-        raw_test = shuffled_frames[val_count:val_count + test_count]
-        raw_train = shuffled_frames[val_count + test_count:]
+        settings = settings_manager.load_settings()
+        split_strategy = settings.get("dataset_split_strategy", "group_by_video")
+        raw_train, raw_val, raw_test = partition_dataset_frames(
+            frames_data, eval_percent=eval_percent, test_percent=test_percent, split_strategy=split_strategy
+        )
 
         val_data = [{"type": "original", **f} for f in raw_val]
         test_data = [{"type": "original", **f} for f in raw_test]

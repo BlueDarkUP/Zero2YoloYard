@@ -8,7 +8,9 @@
     main {
         padding: 0 !important;
         overflow: hidden;
+        flex-grow: 0 !important;
         height: calc(100vh - 84px) !important;
+        max-height: calc(100vh - 84px) !important;
         background-color: var(--bg-body);
     }
     .ide-layout {
@@ -78,6 +80,7 @@
     }
     .ide-canvas-wrapper {
         flex: 1;
+        min-height: 0;
         position: relative;
         overflow: auto;
         display: flex;
@@ -91,9 +94,11 @@
         display: inline-block;
         border: 1px solid var(--border-color);
         background: #000;
-        margin: 20px;
+        margin: 15px;
         border-radius: var(--radius-sm);
         overflow: hidden;
+        image-rendering: -webkit-optimize-contrast;
+        image-rendering: crisp-edges;
     }
     #canvas-container::before, #canvas-container::after { display: none !important; }
     #canvas-container.sam-active,
@@ -109,12 +114,20 @@
         position: absolute;
         top: 0; left: 0;
         pointer-events: none;
+        image-rendering: -webkit-optimize-contrast;
+        image-rendering: crisp-edges;
     }
     #static-canvas { z-index: 5; }
     #dynamic-canvas { pointer-events: auto; z-index: 10; }
-    #frame-image { display: block; user-select: none; }
+    #frame-image {
+        display: block;
+        user-select: none;
+        image-rendering: -webkit-optimize-contrast;
+        image-rendering: crisp-edges;
+    }
     .ide-timeline {
-        padding: 15px 20px;
+        flex-shrink: 0;
+        padding: 5px 20px 4px 20px;
         background-color: var(--bg-surface);
         border-top: 1px solid var(--border-color);
         z-index: 30;
@@ -148,17 +161,17 @@
     }
     .shortcut-keys-container {
         display: flex;
-        gap: 0.8rem;
+        gap: 0.4rem;
         flex-wrap: wrap;
-        margin-top: 0.8rem;
+        margin-top: 0.25rem;
         justify-content: center;
     }
     .shortcut-key {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.7rem;
+        font-size: 0.62rem;
         color: var(--text-secondary);
         background: var(--bg-surface-secondary);
-        padding: 4px 10px;
+        padding: 2px 6px;
         border: 1px solid var(--border-color);
         text-transform: uppercase;
         letter-spacing: 0.03em;
@@ -524,8 +537,18 @@
                     <i class="bi bi-chevron-left"></i> Return
                 </a>
                 <div class="pl-3 border-left" style="overflow: hidden; white-space: nowrap; border-color: var(--border-color) !important;">
-                    <h6 class="mb-0 font-weight-bold text-main" style="font-family: 'Inter', sans-serif;">{{ video_entity.description }}</h6>
-                    <small class="text-muted text-monospace">TASK: <span class="text-primary">{{ task_entity.assigned_to }}</span> // FRAMES: {{ task_entity.start_frame }}-{{ task_entity.end_frame }}</small>
+                    <div class="d-flex align-items-center">
+                        <h6 class="mb-0 font-weight-bold text-main mr-2" style="font-family: 'Inter', sans-serif;">{{ video_entity.description }}</h6>
+                        <span class="badge badge-secondary font-monospace" style="font-size: 0.62rem;">{{ task_entity.priority or 'MEDIUM' }}</span>
+                        {% if task_entity.review_status == 'APPROVED' %}
+                        <span class="badge badge-success font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-check-circle-fill mr-1"></i>QA APPROVED</span>
+                        {% elif task_entity.review_status == 'REJECTED' %}
+                        <span class="badge badge-danger font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-x-circle-fill mr-1"></i>QA REJECTED</span>
+                        {% elif task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED' %}
+                        <span class="badge badge-warning font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-hourglass-split mr-1"></i>AWAITING QA</span>
+                        {% endif %}
+                    </div>
+                    <small class="text-muted text-monospace">TASK: <span class="text-primary">@{{ task_entity.assigned_to }}</span> // FRAMES: {{ task_entity.start_frame }}-{{ task_entity.end_frame }}</small>
                 </div>
             </div>
             <div class="d-flex align-items-center border px-3 py-1 mx-2" style="background: var(--bg-input); border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
@@ -536,11 +559,31 @@
                 <button class="btn btn-sm btn-link text-secondary p-0 ml-2" onclick="document.getElementById('frame-slider').stepUp(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="transition: color 0.2s;"><i class="bi bi-caret-right-fill"></i></button>
             </div>
             <div class="d-flex align-items-center">
-                <button id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-4">
+                <button id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-3 mr-2">
                     Save Changes
                 </button>
-                <button id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-2 px-3 font-monospace" title="Toggle Speedrun Auto-Advance Mode (Global Setting)">
+
+                <!-- QA Workflow Buttons -->
+                <button id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" title="Submit completed frames for QA Review">
+                    <i class="bi bi-send-check mr-1"></i> SUBMIT QA
+                </button>
+                {% if current_user and current_user.role in ['admin', 'reviewer'] %}
+                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" title="Certify and approve this task">
+                    <i class="bi bi-check2"></i> APPROVE
+                </button>
+                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" title="Reject and return with feedback">
+                    <i class="bi bi-x"></i> REJECT
+                </button>
+                {% endif %}
+
+                <button id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-1 px-3 font-monospace" title="Toggle Speedrun Auto-Advance Mode (Global Setting)">
                     <i class="bi bi-lightning-charge-fill"></i> <span id="speedrun-status-text">SPEEDRUN: ON</span>
+                </button>
+                <button id="btn-toggle-canvas-filters" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" title="Live Visual Image Filters (Brightness, Contrast, Saturation, Invert)">
+                    <i class="bi bi-brightness-high"></i> FILTERS
+                </button>
+                <button id="btn-toggle-crosshair" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" title="Toggle Full-Screen Crosshair Guidelines [H]">
+                    <i class="bi bi-crosshair"></i> CROSSHAIR
                 </button>
                 {% if video_entity.annotation_type == 'classification' %}
                 <button id="btn-open-clip-zeroshot" class="btn btn-sm btn-outline-primary font-weight-bold ml-2 px-3 font-monospace" title="Run CLIP Zero-Shot Pre-Annotation">
@@ -555,6 +598,52 @@
                 {% endif %}
             </div>
         </div>
+
+        <!-- Live Canvas Visual Adjustment Floating Bar (AnyLabeling benchmark) -->
+        <div id="canvas-filters-panel" class="border-bottom px-3 py-2 bg-surface-secondary align-items-center flex-wrap" style="display: none; gap: 15px; border-color: var(--border-color) !important; font-size: 0.75rem;">
+            <span class="text-uppercase font-weight-bold font-monospace text-primary"><i class="bi bi-sliders mr-1"></i> CANVAS TUNE:</span>
+            <div class="d-flex align-items-center">
+                <label class="mr-2 mb-0 font-monospace text-muted">BRIGHTNESS: <span id="val-filter-brightness" class="text-primary font-weight-bold">100%</span></label>
+                <input type="range" class="custom-range" id="slider-filter-brightness" min="50" max="250" value="100" style="width: 100px;">
+            </div>
+            <div class="d-flex align-items-center">
+                <label class="mr-2 mb-0 font-monospace text-muted">CONTRAST: <span id="val-filter-contrast" class="text-primary font-weight-bold">100%</span></label>
+                <input type="range" class="custom-range" id="slider-filter-contrast" min="50" max="250" value="100" style="width: 100px;">
+            </div>
+            <div class="d-flex align-items-center">
+                <label class="mr-2 mb-0 font-monospace text-muted">SATURATION: <span id="val-filter-saturation" class="text-primary font-weight-bold">100%</span></label>
+                <input type="range" class="custom-range" id="slider-filter-saturation" min="0" max="250" value="100" style="width: 100px;">
+            </div>
+            <div class="custom-control custom-switch mb-0">
+                <input type="checkbox" class="custom-control-input" id="check-filter-invert">
+                <label class="custom-control-label font-monospace text-muted" for="check-filter-invert">INVERT</label>
+            </div>
+            <button id="btn-reset-canvas-filters" class="btn btn-xs btn-outline-warning font-monospace py-0 px-2">
+                <i class="bi bi-arrow-counterclockwise"></i> RESET
+            </button>
+        </div>
+
+        {% if task_entity.review_status == 'REJECTED' %}
+        <div class="alert alert-danger mx-3 my-2 d-flex align-items-center justify-content-between p-2 font-monospace" style="border-radius: var(--radius-sm); font-size: 0.8rem; background: var(--color-danger-bg); border: 1px solid var(--color-danger); color: var(--color-danger-text);">
+            <div>
+                <i class="bi bi-exclamation-octagon-fill mr-2"></i>
+                <strong>[QA REJECTION NOTE from @{{ task_entity.reviewer or 'Reviewer' }}]:</strong>
+                <span>{{ task_entity.review_notes or 'Please revise bounding boxes and class labels to match dataset guidelines.' }}</span>
+            </div>
+            <span class="badge badge-danger">NEEDS REVISION</span>
+        </div>
+        {% elif task_entity.review_status == 'APPROVED' %}
+        <div class="alert alert-success mx-3 my-2 d-flex align-items-center justify-content-between p-2 font-monospace" style="border-radius: var(--radius-sm); font-size: 0.8rem; background: var(--color-success-bg); border: 1px solid var(--color-success); color: var(--color-success-text);">
+            <div>
+                <i class="bi bi-patch-check-fill mr-2"></i>
+                <strong>[QA CERTIFIED]:</strong> This task has been audited and approved by @{{ task_entity.reviewer or 'QA Lead' }}.
+                {% if task_entity.review_notes %}
+                <span class="ml-2 text-muted">Notes: {{ task_entity.review_notes }}</span>
+                {% endif %}
+            </div>
+            <span class="badge badge-success">CERTIFIED</span>
+        </div>
+        {% endif %}
         <div class="ide-canvas-wrapper custom-scrollbar">
             <div id="interpolation-banner" class="position-absolute" style="top: 20px; z-index: 100; min-width: 320px; display: none;">
                 <div class="d-flex align-items-center">
@@ -572,22 +661,43 @@
             </div>
         </div>
         <div class="ide-timeline">
+            <!-- Keyframe Progress Bar & CVAT Track Controls -->
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <div class="d-flex align-items-center" style="gap: 5px;">
+                    <button id="btn-prev-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Previous Keyframe [Hotkeys: [ or Shift+A]">
+                        <i class="bi bi-chevron-bar-left"></i> PREV KF
+                    </button>
+                    <button id="btn-next-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Next Keyframe [Hotkeys: ] or Shift+D]">
+                        NEXT KF <i class="bi bi-chevron-bar-right"></i>
+                    </button>
+                    <button id="btn-auto-interpolate-track" class="btn btn-xs btn-outline-info font-monospace py-0 px-2 ml-2" title="CVAT Track Gap Fill: Automatically linearly interpolate intermediate frames between keyframes">
+                        <i class="bi bi-bezier2 mr-1"></i> INTERPOLATE TRACK
+                    </button>
+                </div>
+                <div class="small font-monospace text-muted">
+                    <span id="keyframe-count-badge" class="badge badge-secondary">0 KEYFRAMES</span>
+                    {% if video_entity.storage_mode == 'video' %}
+                    <span id="gop-cache-badge" class="badge badge-dark ml-1" title="Browser GOP chunk cache">CHUNKS 0</span>
+                    {% endif %}
+                </div>
+            </div>
+            <div id="keyframe-timeline-track" class="position-relative w-100" style="height: 7px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 3px; overflow: hidden; cursor: pointer;" title="Keyframe Map: Click any marker to jump directly">
+                <div id="keyframe-markers-container" class="position-absolute w-100 h-100" style="top: 0; left: 0;"></div>
+                <div id="timeline-current-playhead" class="position-absolute" style="top: 0; bottom: 0; width: 3px; background: var(--color-primary); transition: left 0.05s ease;"></div>
+            </div>
             <input type="range" class="custom-range" id="frame-slider" min="{{ task_entity.start_frame }}" max="{{ task_entity.end_frame }}" value="{{ task_entity.start_frame }}">
             <div class="shortcut-keys-container">
                 <span class="shortcut-key">[S] SAVE</span>
                 <span class="shortcut-key">[A/D] PREV/NEXT</span>
+                <span class="shortcut-key">[[ / ]] PREV/NEXT KF</span>
+                <span class="shortcut-key">[1-9] SELECT CLASS</span>
+                <span class="shortcut-key">[H] CROSSHAIR</span>
                 {% if video_entity.annotation_type == 'pose' %}
-                <span class="shortcut-key">[CLICK] PLACE / SELECT POINT</span>
-                <span class="shortcut-key">[DRAG] MOVE POINT</span>
-                <span class="shortcut-key">[0/1/2] ABSENT/OCCLUDED/VISIBLE</span>
-                <span class="shortcut-key">[RIGHT-CLICK] DELETE POINT</span>
-                <span class="shortcut-key">[ENTER] FINISH SKELETON</span>
-                <span class="shortcut-key">[ESC] CANCEL</span>
+                <span class="shortcut-key">[0/1/2] KPT VISIBILITY</span>
                 <span class="shortcut-key">[CTRL+Z] UNDO</span>
-                <span class="shortcut-key">[DEL] DELETE SELECTED</span>
+                <span class="shortcut-key">[DEL] DELETE</span>
                 {% else %}
                 <span class="shortcut-key">[C] CYCLE OVERLAP</span>
-                <span class="shortcut-key">[ESC] CANCEL</span>
                 <span class="shortcut-key">[CTRL+Z] UNDO</span>
                 <span class="shortcut-key">[DEL] DELETE</span>
                 {% endif %}
@@ -603,6 +713,10 @@
             {% include '_label_classification.html' %}
         {% elif video_entity.annotation_type == 'pose' %}
             {% include '_label_pose.html' %}
+        {% elif video_entity.annotation_type == 'obb' %}
+            {% include '_label_obb.html' %}
+        {% elif video_entity.annotation_type in ['mixed', 'polyline', 'points', 'ellipse', 'cuboid'] %}
+            {% include '_label_mixed.html' %}
         {% else %}
             {% include '_label_detection.html' %}
         {% endif %}
@@ -714,30 +828,6 @@
 <!-- CLIP Zero-Shot Pre-Annotation Modal for labelVideo.html -->
 <div class="modal fade" id="labelVideoClipModal" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title font-monospace text-primary font-weight-bold"><i class="bi bi-robot mr-2"></i> CLIP ZERO-SHOT AUTOMATIC PRE-ANNOTATION</h5>
-                <button type="button" class="close text-secondary" data-dismiss="modal"><span>&times;</span></button>
-            </div>
-            <div class="modal-body">
-                <div class="form-group">
-                    <label class="font-monospace small text-muted font-weight-bold">CLIP MODEL VARIANT:</label>
-                    <select id="clip-model-select" class="form-control form-control-sm font-monospace">
-                        <option value="clip-vit-base-patch32" selected>clip-vit-base-patch32 (Fastest, ~350MB)</option>
-                        <option value="clip-vit-base-patch16">clip-vit-base-patch16 (Balanced, ~600MB)</option>
-                        <option value="clip-vit-large-patch14">clip-vit-large-patch14 (Highest Precision, ~1.7GB)</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label class="font-monospace small text-muted font-weight-bold">CANDIDATE CLASSES FOR PRE-ANNOTATION:</label>
-                    <div id="clip-classes-container" class="p-3 bg-surface-secondary border rounded custom-scrollbar" style="max-height: 150px; overflow-y: auto; border-color: var(--border-color) !important;"></div>
-                    <div class="input-group input-group-sm mt-2">
-                        <input type="text" id="clip-custom-class-input" class="form-control font-monospace" placeholder="Add extra candidate class name...">
-                        <div class="input-group-append">
-                            <button id="clip-add-class-btn" class="btn btn-outline-primary font-monospace" type="button"><i class="bi bi-plus-lg"></i> ADD</button>
-                        </div>
-                    </div>
         <div class="modal-content border-info" style="background-color: var(--bg-surface);">
             <div class="modal-header bg-info-subtle border-info">
                 <h5 class="modal-title font-monospace font-weight-bold text-info"><i class="bi bi-magic mr-2"></i>CLIP ZERO-SHOT AUTOMATIC ANNOTATOR</h5>
@@ -1497,8 +1587,9 @@
         });
 
         window.reloadClassifications = function() {
-            $.get('/listClasses', function(response) {
+            $.get('/listClasses', { video_uuid: videoUuid }, function(response) {
                 if (response.success && Array.isArray(response.labels)) {
+                    availableClasses = [];
                     response.labels.forEach(label => {
                         const trimmed = (label || '').trim();
                         if (trimmed && !availableClasses.includes(trimmed)) {
@@ -1510,11 +1601,14 @@
                 }
             });
 
-            $.get('/api/getClassKeypointSchemas', function(res) {
+            $.get('/api/getClassKeypointSchemas', { video_uuid: videoUuid }, function(res) {
                 if (res.success && res.schemas) {
                     window.classKeypointSchemas = res.schemas;
                 }
             });
+            if (typeof window.loadAttributeSchemas === 'function') {
+                window.loadAttributeSchemas(videoUuid);
+            }
 
             const currentFrame = parseInt($('#frame-slider').val());
             if (window.annotationCore) {
@@ -1524,7 +1618,7 @@
             }
         };
 
-        $.get('/api/getClassKeypointSchemas', function(res) {
+        $.get('/api/getClassKeypointSchemas', { video_uuid: videoUuid }, function(res) {
             if (res.success && res.schemas) {
                 window.classKeypointSchemas = res.schemas;
             }
@@ -1557,19 +1651,19 @@
                 url: '/api/checkClassUsage',
                 type: 'POST',
                 contentType: 'application/json',
-                data: JSON.stringify({ label_name: className }),
+                data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                 success: function(res) {
                     btn.html('<i class="bi bi-trash"></i>');
-                    let msg = `CONFIRM DELETE: Remove class [ ${className} ] from the registry?`;
+                    let msg = `CONFIRM DELETE: Remove class [ ${className} ] from this project's registry?`;
                     if (res.usage_count > 0) {
-                        msg = `DANGER: Class [ ${className} ] is used in ${res.usage_count} frames globally!\n\nDeleting it will remove it from the sidebar registry, but WILL NOT delete existing bounding boxes in your images. Proceed anyway?`;
+                        msg = `DANGER: Class [ ${className} ] is used in ${res.usage_count} frames in this project!\n\nDeleting it will remove it from the sidebar registry, but WILL NOT delete existing bounding boxes in your images. Proceed anyway?`;
                     }
                     window.sysConfirm(msg, function() {
                         $.ajax({
                             url: '/deleteClass',
                             type: 'POST',
                             contentType: 'application/json',
-                            data: JSON.stringify({ label_name: className }),
+                            data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                             success: function() {
                                 availableClasses = availableClasses.filter(c => c !== className);
                                 if (activeClass === className) activeClass = null;
@@ -1664,6 +1758,8 @@
                 dynamicCtx.scale(dpr, dpr);
             } else {
                 if (frameImage.naturalWidth) {
+                    staticCanvas.width = frameImage.naturalWidth;
+                    staticCanvas.height = frameImage.naturalHeight;
                     dynamicCanvas.width = frameImage.naturalWidth;
                     dynamicCanvas.height = frameImage.naturalHeight;
                 }
@@ -2052,36 +2148,60 @@
 
         function getMousePos(canvas, event) {
             const rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return { x: 0, y: 0 };
             return {
-                x: event.clientX - rect.left,
-                y: event.clientY - rect.top
+                x: ((event.clientX - rect.left) / rect.width) * frameImage.clientWidth,
+                y: ((event.clientY - rect.top) / rect.height) * frameImage.clientHeight
             };
         }
 
-        function getHandleAtPos(x, y) {
-            if (selectedBboxIndex === -1) return null;
+        function getHandleAtPos(x, y, specificIdx = null) {
+            if (!frameImage || !frameImage.naturalWidth || !frameImage.clientWidth) return null;
+            const checkIndices = (specificIdx !== null)
+                ? [specificIdx]
+                : (selectedBboxIndex !== -1 ? [selectedBboxIndex, ...bboxes.map((_, i) => i).filter(i => i !== selectedBboxIndex)] : bboxes.map((_, i) => i));
+
             const scaleX = frameImage.clientWidth / frameImage.naturalWidth;
             const scaleY = frameImage.clientHeight / frameImage.naturalHeight;
-            const box = bboxes[selectedBboxIndex];
-            const bx = box.x1 * scaleX, by = box.y1 * scaleY, bw = (box.x2 - box.x1) * scaleX, bh = (box.y2 - box.y1) * scaleY;
-            const handleSize = 10;
-            const handles = {
-                'top-left': { x: bx, y: by }, 'top-middle': { x: bx + bw / 2, y: by }, 'top-right': { x: bx + bw, y: by },
-                'middle-left': { x: bx, y: by + bh / 2 }, 'middle-right': { x: bx + bw, y: by + bh / 2 },
-                'bottom-left': { x: bx, y: by + bh }, 'bottom-middle': { x: bx + bw / 2, y: by + bh }, 'bottom-right': { x: bx + bw, y: by + bh }
-            };
-            for (const key in handles) {
-                const pos = handles[key];
-                if (x >= pos.x - handleSize && x <= pos.x + handleSize && y >= pos.y - handleSize && y <= pos.y + handleSize) return key;
+            const handleSize = 12;
+
+            for (const idx of checkIndices) {
+                const box = bboxes[idx];
+                if (!box) continue;
+                const minX = Math.min(box.x1, box.x2) * scaleX;
+                const maxX = Math.max(box.x1, box.x2) * scaleX;
+                const minY = Math.min(box.y1, box.y2) * scaleY;
+                const maxY = Math.max(box.y1, box.y2) * scaleY;
+                const bw = maxX - minX, bh = maxY - minY;
+                const handles = {
+                    'top-left': { x: minX, y: minY },
+                    'top-middle': { x: minX + bw / 2, y: minY },
+                    'top-right': { x: maxX, y: minY },
+                    'middle-left': { x: minX, y: minY + bh / 2 },
+                    'middle-right': { x: maxX, y: minY + bh / 2 },
+                    'bottom-left': { x: minX, y: maxY },
+                    'bottom-middle': { x: minX + bw / 2, y: maxY },
+                    'bottom-right': { x: maxX, y: maxY }
+                };
+                for (const key in handles) {
+                    const pos = handles[key];
+                    if (Math.abs(x - pos.x) <= handleSize && Math.abs(y - pos.y) <= handleSize) {
+                        return { key: key, index: idx };
+                    }
+                }
             }
             return null;
+        }
+
+        function generateUUID() {
+            return (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : 'box_' + Math.random().toString(36).substring(2, 9);
         }
 
         function formatBboxesToString() {
             return bboxes
                 .filter(b => b.x1 != null && b.y1 != null && b.x2 != null && b.y2 != null && !isNaN(b.x1) && !isNaN(b.y1) && !isNaN(b.x2) && !isNaN(b.y2))
                 .map(b => {
-                    const objectId = b.id || self.crypto.randomUUID();
+                    const objectId = b.id || generateUUID();
                     b.id = objectId;
                     return `${b.x1},${b.y1},${b.x2},${b.y2},${b.label},${objectId}`;
                 }).join("\n");
@@ -2092,12 +2212,33 @@
             return text.split("\n")
                 .filter(line => line.trim() !== "")
                 .map(line => {
-                    const parts = line.split(",");
+                    let parts = line.split(",");
+                    if (parts.length < 5) {
+                        const sp = line.trim().split(/\s+/);
+                        if (sp.length >= 5) {
+                            if (isNaN(parseFloat(sp[0])) && !isNaN(parseFloat(sp[1]))) {
+                                parts = [sp[1], sp[2], sp[3], sp[4], sp[0]];
+                                if (sp.length > 5) parts.push(sp[5]);
+                            } else {
+                                parts = [sp[0], sp[1], sp[2], sp[3], sp[4]];
+                                if (sp.length > 5) parts.push(sp[5]);
+                            }
+                        }
+                    }
                     if (parts.length < 5) return null;
-                    const hasId = parts.length > 5 && (parts[parts.length - 1].length === 36 || parts[parts.length - 1].length === 32);
-                    const label = parts.slice(4, parts.length - (hasId ? 1 : 0)).join(',');
-                    const id = hasId ? parts[parts.length - 1] : null;
-                    return { x1: parseInt(parts[0]), y1: parseInt(parts[1]), x2: parseInt(parts[2]), y2: parseInt(parts[3]), label: label, id: id };
+                    const x1 = parseInt(parts[0]);
+                    const y1 = parseInt(parts[1]);
+                    const x2 = parseInt(parts[2]);
+                    const y2 = parseInt(parts[3]);
+                    if (isNaN(x1) || isNaN(y1) || isNaN(x2) || isNaN(y2)) return null;
+
+                    let label = parts[4];
+                    let id = generateUUID();
+                    if (parts.length >= 6) {
+                        id = parts[parts.length - 1];
+                        label = parts.slice(4, parts.length - 1).join(',');
+                    }
+                    return { x1: x1, y1: y1, x2: x2, y2: y2, label: label, id: id };
                 }).filter(b => b !== null);
         }
 
@@ -2112,6 +2253,7 @@
                     const label = parts[4];
                     const score = parseFloat(parts[5]);
                     let polygon = null;
+                    let holes = [];
 
                     if (parts.length >= 7 && parts[6].trim() !== "") {
                         polygon = parts[6].split("|").map(pt => {
@@ -2119,10 +2261,22 @@
                             return [coords[0], coords[1]];
                         });
                     }
+                    if (parts.length >= 8 && parts[7].trim() !== "") {
+                        try {
+                            holes = parts[7].split("#").map(hStr => {
+                                return hStr.split("|").map(pt => {
+                                    const coords = pt.split(";").map(Number);
+                                    return [coords[0], coords[1]];
+                                }).filter(pt => pt.length === 2 && !isNaN(pt[0]) && !isNaN(pt[1]));
+                            }).filter(h => h.length >= 3);
+                        } catch (e) {
+                            holes = [];
+                        }
+                    }
                     if (!polygon || polygon.length < 3) {
                         polygon = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
                     }
-                    return { box: box, polygon: polygon, label: label, score: score };
+                    return { box: box, polygon: polygon, holes: holes, label: label, score: score };
                 }).filter(b => b !== null);
         }
 
@@ -2163,6 +2317,7 @@
                     const label = sug.label || 'object';
                     bboxes.push({
                         id: generateUUID(),
+                        x1: b[0], y1: b[1], x2: b[2], y2: b[3],
                         xmin: b[0], ymin: b[1], xmax: b[2], ymax: b[3],
                         label: label,
                         polygon: sug.polygon && sug.polygon.length >= 3 ? sug.polygon : null
@@ -2203,7 +2358,7 @@
         function addClass(className) {
             if (className && !availableClasses.includes(className)) {
                 $.ajax({
-                    url: "/addClass", type: "POST", contentType: "application/json", data: JSON.stringify({ label_name: className }),
+                    url: "/addClass", type: "POST", contentType: "application/json", data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                     success: function() { availableClasses.push(className); renderClassList(); },
                     error: function() { window.sysAlert("Error: Failed to add new class.", 'error'); }
                 });
@@ -2253,8 +2408,7 @@
                         frameSlider.val(frameNumber);
                         currentEditingFrame = frameNumber;
                         $("#frame-number-display").text(frameNumber);
-                        const imageUrl = `/media/frames/${videoUuid}/frame_${String(frameNumber).padStart(5, "0")}.jpg`;
-                        if (!frameImage.src.endsWith(imageUrl)) frameImage.src = imageUrl;
+                        window.setFrameImage(frameNumber);
                         loadBboxesForFrame(frameNumber);
                     }
                     break;
@@ -2418,6 +2572,7 @@
         function showLamSuggestions(bbox, suggestions, clickX, clickY) {
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 window.tempLamPolygon = bbox.polygon;
+                window.tempLamHoles = bbox.holes || [];
                 if (!window.tempLamPolygon || window.tempLamPolygon.length < 3) {
                     window.tempLamPolygon = [[bbox.x1, bbox.y1], [bbox.x2, bbox.y1], [bbox.x2, bbox.y2], [bbox.x1, bbox.y2]];
                 }
@@ -2460,7 +2615,8 @@
                             id: 'poly_' + Date.now(),
                             type: 'polygon',
                             label: selectedLabel,
-                            polygon: polyPoints
+                            polygon: polyPoints,
+                            holes: bbox.holes || []
                         });
                         window.annotationCore.saveAnnotations();
                         window.annotationCore.render();
@@ -2470,16 +2626,17 @@
                     }
                 }
                 window.tempLamPolygon = null;
+                window.tempLamHoles = null;
                 popup.remove(); redrawStaticCanvas();
             });
 
-            setTimeout(() => { $(document).one('mousedown', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) { window.tempLamPolygon = null; popup.remove(); redrawStaticCanvas(); } }); }, 100);
+            setTimeout(() => { $(document).one('mousedown', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) { window.tempLamPolygon = null; window.tempLamHoles = null; popup.remove(); redrawStaticCanvas(); } }); }, 100);
         }
 
         frameImage.onload = function() {
             bboxes = []; selectedBboxIndex = -1; resizeCanvas();
             const frameNumber = frameSlider.val();
-            loadBboxesForFrame(frameNumber);
+            if (!window.annotationCore) loadBboxesForFrame(frameNumber);
             smartTriggerPreprocess(frameNumber);
             const currentFrameThreshold = frameConfidence[frameNumber] ?? 0.50;
             $('#result-threshold').val(currentFrameThreshold).trigger('input');
@@ -2493,7 +2650,7 @@
             if (newFrameNumber === currentEditingFrame) return;
 
             if (settings.autosave_enabled) { 
-                if ("{{ video_entity.annotation_type }}" === 'segmentation' && window.annotationCore) {
+                if (window.annotationCore) {
                     window.annotationCore.saveAnnotations();
                 } else {
                     performSave(currentEditingFrame, formatBboxesToString(), true); 
@@ -2509,10 +2666,8 @@
                 endInput.val(parseInt(frameSlider.attr("max")));
             }
 
-            const imageUrl = `/media/frames/${videoUuid}/frame_${String(newFrameNumber).padStart(5, "0")}.jpg`;
-
-            if (frameImage.src.endsWith(imageUrl) === false) { frameImage.src = imageUrl; }
-            else if (frameImage.complete) { loadBboxesForFrame(newFrameNumber); smartTriggerPreprocess(newFrameNumber); }
+            window.setFrameImage(newFrameNumber);
+            if (frameImage.complete) { loadBboxesForFrame(newFrameNumber); smartTriggerPreprocess(newFrameNumber); }
 
             const currentFrameThreshold = frameConfidence[newFrameNumber] ?? 0.50;
             $('#result-threshold').val(currentFrameThreshold);
@@ -2520,6 +2675,7 @@
         });
 
         canvasContainer.on('mousedown', function(e) {
+            if (e.button === 1 || (e.button === 0 && window.annotationCore && window.annotationCore.isSpacePressed)) return;
             if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode && !isSamModeActive && !isLamModeActive) return;
             if (repeatMode.isActive) {
                 e.preventDefault();
@@ -2557,18 +2713,126 @@
                 e.preventDefault();
                 const pos = getMousePos(dynamicCanvas, e);
                 const scaleX = frameImage.naturalWidth / frameImage.clientWidth, scaleY = frameImage.naturalHeight / frameImage.clientHeight;
-                canvasContainer.addClass('sam-loading'); $('body').css('cursor', 'wait'); showToast('SAM processing...', 5000);
+                const imgX = Math.round(pos.x * scaleX);
+                const imgY = Math.round(pos.y * scaleY);
+
+                const isSeg = ("{{ video_entity.annotation_type }}" === "segmentation") && !isInteractiveMode;
+                const isNegRefine = isSeg && (e.button === 2 || (e.button === 0 && e.altKey));
+                const isPosRefine = isSeg && (e.button === 0 && e.shiftKey);
+
+                let targetObj = null;
+                let promptList = [{ x: imgX, y: imgY, label: 1 }];
+
+                if ((isNegRefine || isPosRefine) && window.annotationCore && window.annotationCore.annotations) {
+                    const objs = window.annotationCore.annotations.objects || [];
+                    if (window.annotationCore.selectedObjectId) {
+                        targetObj = objs.find(o => o.id === window.annotationCore.selectedObjectId && o.type === 'polygon');
+                    }
+                    if (!targetObj && window.annotationCore.annotator && typeof window.annotationCore.annotator.isPointInPolygon === 'function') {
+                        for (let i = objs.length - 1; i >= 0; i--) {
+                            const o = objs[i];
+                            if (o.type === 'polygon' && o.polygon && o.polygon.length >= 3 && window.annotationCore.annotator.isPointInPolygon([imgX, imgY], o.polygon)) {
+                                targetObj = o;
+                                window.annotationCore.selectedObjectId = o.id;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!targetObj) {
+                        if (e.button === 2) {
+                            showToast('Select a polygon first, then Right-Click / Alt+Click to carve a hole.', 2500);
+                            return;
+                        }
+                    } else {
+                        if (!Array.isArray(targetObj._samPrompts) || targetObj._samPrompts.length === 0) {
+                            // Seed with a safe interior foreground point from existing polygon
+                            let seedX = imgX, seedY = imgY;
+                            if (targetObj.polygon && targetObj.polygon.length >= 3) {
+                                let sx = 0, sy = 0;
+                                targetObj.polygon.forEach(p => { sx += p[0]; sy += p[1]; });
+                                const cx = Math.round(sx / targetObj.polygon.length);
+                                const cy = Math.round(sy / targetObj.polygon.length);
+                                const annot = window.annotationCore.annotator;
+                                if (annot && typeof annot.isPointInHollowPolygon === 'function' && annot.isPointInHollowPolygon([cx, cy], targetObj.polygon, targetObj.holes) && Math.hypot(cx - imgX, cy - imgY) > 6) {
+                                    seedX = cx; seedY = cy;
+                                } else {
+                                    // Pick a solid vertex slightly pulled toward centroid
+                                    for (let p of targetObj.polygon) {
+                                        const tx = Math.round(p[0] * 0.85 + cx * 0.15);
+                                        const ty = Math.round(p[1] * 0.85 + cy * 0.15);
+                                        if (Math.hypot(tx - imgX, ty - imgY) > 5) {
+                                            seedX = tx; seedY = ty; break;
+                                        }
+                                    }
+                                }
+                            }
+                            targetObj._samPrompts = [{ x: seedX, y: seedY, label: 1 }];
+                        }
+                        targetObj._samPrompts.push({ x: imgX, y: imgY, label: isNegRefine ? 0 : 1 });
+                        promptList = targetObj._samPrompts.map(p => ({ x: p.x, y: p.y, label: p.label }));
+                    }
+                } else if (e.button !== 0) {
+                    return;
+                }
+
+                canvasContainer.addClass('sam-loading'); $('body').css('cursor', 'wait');
+                showToast(targetObj ? (isNegRefine ? 'SAM carving hole & matching cavities...' : 'SAM adding foreground region...') : 'SAM processing...', 5000);
 
                 $.ajax({
                     url: "/samPredict", type: "POST", contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameSlider.val(), point: { x: Math.round(pos.x * scaleX), y: Math.round(pos.y * scaleY) } }),
+                    data: JSON.stringify({
+                        video_uuid: videoUuid,
+                        frame_number: frameSlider.val(),
+                        point: { x: imgX, y: imgY },
+                        points: promptList
+                    }),
                     success: function(res) {
-                        if (!res.success) { window.sysAlert(res.message || "SAM failed.", 'error'); return; }
-                        
-                        const currentClass = activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
+                        if (!res.success) {
+                            if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                            window.sysAlert(res.message || "SAM failed.", 'error');
+                            return;
+                        }
+
+                        const currentClass = (targetObj && targetObj.label) || activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
                         if (!currentClass) { window.sysAlert('Select class first.', 'error'); return; }
 
-                        if ("{{ video_entity.annotation_type }}" !== "detection") {
+                        if ("{{ video_entity.annotation_type }}" === "obb") {
+                            let obbData = res.obb;
+                            let corners = obbData ? obbData.corners : null;
+                            if (!corners || corners.length < 4) {
+                                const b = res.bbox;
+                                corners = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
+                                obbData = {
+                                    corners: corners,
+                                    cx: (b.x1 + b.x2) / 2.0,
+                                    cy: (b.y1 + b.y2) / 2.0,
+                                    w: b.x2 - b.x1,
+                                    h: b.y2 - b.y1,
+                                    angle_deg: 0.0,
+                                    method_used: 'BBOX_FALLBACK'
+                                };
+                            }
+                            const newObbId = 'obb_' + Date.now();
+                            window.annotationCore.annotations.objects.push({
+                                id: newObbId,
+                                type: 'obb',
+                                label: currentClass,
+                                points: corners,
+                                angle_deg: obbData.angle_deg || 0.0,
+                                obb: obbData
+                            });
+                            window.annotationCore.selectedObjectId = newObbId;
+                            if (window.annotationCore.annotator && window.annotationCore.annotator.syncControlsWithSelected) {
+                                window.annotationCore.annotator.syncControlsWithSelected();
+                            }
+                            window.annotationCore.saveAnnotations();
+                            if (window.annotationCore.annotator && window.annotationCore.annotator.updateSidebarList) {
+                                window.annotationCore.annotator.updateSidebarList();
+                            }
+                            window.annotationCore.render();
+                            showToast(`AI OBB Generated! (θ=${(obbData.angle_deg || 0).toFixed(1)}° via ${obbData.method_used || 'AI'})`, 3000);
+                        } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                             if (isInteractiveMode) {
                                 positiveExampleBboxes = [res.bbox];
                                 if (window.annotationCore) window.annotationCore.render();
@@ -2580,17 +2844,30 @@
                                     const b = res.bbox;
                                     polyPoints = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
                                 }
-                                const newPolyId = 'poly_' + Date.now();
-                                window.annotationCore.annotations.objects.push({
-                                    id: newPolyId,
-                                    type: 'polygon',
-                                    label: currentClass,
-                                    polygon: polyPoints
-                                });
-                                window.annotationCore.selectedObjectId = newPolyId;
-                                window.annotationCore.saveAnnotations();
-                                window.annotationCore.render();
-                                showToast('SAM polygon added!', 2000);
+                                const polyHoles = res.holes || (res.bbox ? res.bbox.holes : null) || [];
+
+                                if (targetObj) {
+                                    targetObj.polygon = polyPoints;
+                                    targetObj.points = polyPoints;
+                                    targetObj.holes = polyHoles;
+                                    window.annotationCore.saveAnnotations();
+                                    window.annotationCore.render();
+                                    showToast(`Mask updated (${polyHoles.length} hole${polyHoles.length === 1 ? '' : 's'}). Shift+Click: +Add | Alt/Right-Click: -Hole`, 2800);
+                                } else {
+                                    const newPolyId = 'poly_' + Date.now();
+                                    window.annotationCore.annotations.objects.push({
+                                        id: newPolyId,
+                                        type: 'polygon',
+                                        label: currentClass,
+                                        polygon: polyPoints,
+                                        holes: polyHoles,
+                                        _samPrompts: promptList
+                                    });
+                                    window.annotationCore.selectedObjectId = newPolyId;
+                                    window.annotationCore.saveAnnotations();
+                                    window.annotationCore.render();
+                                    showToast(`SAM polygon added (${polyHoles.length} hole${polyHoles.length === 1 ? '' : 's'})! Alt/Right-Click: -Hole | Shift+Click: +Add`, 3000);
+                                }
                             }
                         } else {
                             if (isInteractiveMode) {
@@ -2601,7 +2878,10 @@
                             }
                         }
                     },
-                    error: function(xhr) { window.sysAlert('SAM Error: ' + (xhr.responseJSON ? xhr.responseJSON.message : 'Unknown'), 'error'); },
+                    error: function(xhr) {
+                        if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                        window.sysAlert('SAM Error: ' + (xhr.responseJSON ? xhr.responseJSON.message : 'Unknown'), 'error');
+                    },
                     complete: function() { canvasContainer.removeClass('sam-loading'); $('body').css('cursor', 'default'); }
                 });
                 return;
@@ -2640,7 +2920,8 @@
                             id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                             type: 'polygon',
                             label: acc.label,
-                            polygon: polyPoints
+                            polygon: polyPoints,
+                            holes: acc.holes || []
                         });
                         window.annotationCore.saveAnnotations();
                         window.annotationCore.render();
@@ -2687,11 +2968,12 @@
                             id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                             type: 'polygon',
                             label: res.label || activeClass,
-                            polygon: polyPoints
+                            polygon: polyPoints,
+                            holes: res.holes || []
                         });
                         window.annotationCore.saveAnnotations();
                     } else {
-                        bboxes.push({ x1: b[0], y1: b[1], x2: b[2], y2: b[3], label: res.label || activeClass });
+                        bboxes.push({ x1: b[0], y1: b[1], x2: b[2], y2: b[3], label: res.label || activeClass, id: generateUUID() });
                         saveStateToHistory(); renderBboxList(); renderClassList();
                     }
 
@@ -2708,10 +2990,14 @@
                 return;
             }
 
-            draggedHandle = getHandleAtPos(pos.x, pos.y);
-            if (draggedHandle) {
-                isDraggingBbox = true; editMode = 'resize';
+            const foundHandle = getHandleAtPos(pos.x, pos.y);
+            if (foundHandle) {
+                selectedBboxIndex = foundHandle.index;
+                draggedHandle = foundHandle.key;
+                isDraggingBbox = true;
+                editMode = 'resize';
                 draggedBboxInitialState = JSON.parse(JSON.stringify(bboxes[selectedBboxIndex]));
+                renderBboxList();
                 redrawStaticCanvas();
                 return;
             }
@@ -2773,10 +3059,21 @@
                     } else if (editMode === 'resize') {
                         const newX = pos.x * scaleX, newY = pos.y * scaleY;
                         const initialState = draggedBboxInitialState;
-                        if (draggedHandle.includes('left')) currentBox.x1 = Math.min(newX, initialState.x2 - 1);
-                        if (draggedHandle.includes('right')) currentBox.x2 = Math.max(newX, initialState.x1 + 1);
-                        if (draggedHandle.includes('top')) currentBox.y1 = Math.min(newY, initialState.y2 - 1);
-                        if (draggedHandle.includes('bottom')) currentBox.y2 = Math.max(newY, initialState.y1 + 1);
+                        const origMinX = Math.min(initialState.x1, initialState.x2);
+                        const origMaxX = Math.max(initialState.x1, initialState.x2);
+                        const origMinY = Math.min(initialState.y1, initialState.y2);
+                        const origMaxY = Math.max(initialState.y1, initialState.y2);
+
+                        let x1 = origMinX, y1 = origMinY, x2 = origMaxX, y2 = origMaxY;
+                        if (draggedHandle.includes('left')) x1 = newX;
+                        if (draggedHandle.includes('right')) x2 = newX;
+                        if (draggedHandle.includes('top')) y1 = newY;
+                        if (draggedHandle.includes('bottom')) y2 = newY;
+
+                        currentBox.x1 = Math.round(Math.min(x1, x2));
+                        currentBox.y1 = Math.round(Math.min(y1, y2));
+                        currentBox.x2 = Math.round(Math.max(x1, x2));
+                        currentBox.y2 = Math.round(Math.max(y1, y2));
                     }
                     redrawDynamicCanvas(pos);
                 } else {
@@ -2803,13 +3100,14 @@
 
                     redrawDynamicCanvas(pos);
 
-                    const handle = getHandleAtPos(pos.x, pos.y);
+                    const hoverHandle = getHandleAtPos(pos.x, pos.y);
                     $(dynamicCanvas).removeClass((index, className) => (className.match(/\bcursor-\S+/g) || []).join(' '));
-                    if (handle) {
-                        if (handle.includes('top-left') || handle.includes('bottom-right')) $(dynamicCanvas).addClass('cursor-nwse-resize');
-                        else if (handle.includes('top-right') || handle.includes('bottom-left')) $(dynamicCanvas).addClass('cursor-nesw-resize');
-                        else if (handle.includes('top') || handle.includes('bottom')) $(dynamicCanvas).addClass('cursor-ns-resize');
-                        else if (handle.includes('left') || handle.includes('right')) $(dynamicCanvas).addClass('cursor-ew-resize');
+                    if (hoverHandle) {
+                        const hKey = hoverHandle.key;
+                        if (hKey.includes('top-left') || hKey.includes('bottom-right')) $(dynamicCanvas).addClass('cursor-nwse-resize');
+                        else if (hKey.includes('top-right') || hKey.includes('bottom-left')) $(dynamicCanvas).addClass('cursor-nesw-resize');
+                        else if (hKey.includes('top') || hKey.includes('bottom')) $(dynamicCanvas).addClass('cursor-ns-resize');
+                        else if (hKey.includes('left') || hKey.includes('right')) $(dynamicCanvas).addClass('cursor-ew-resize');
                     } else {
                         const scaleX = frameImage.clientWidth / frameImage.naturalWidth, scaleY = frameImage.clientHeight / frameImage.naturalHeight;
                         let onBox = false;
@@ -2884,7 +3182,7 @@
         });
 
         $("#save-bboxes").on("click", function() {
-            if ("{{ video_entity.annotation_type }}" === 'segmentation' && window.annotationCore) {
+            if (window.annotationCore) {
                 window.annotationCore.saveAnnotations();
             } else {
                 performSave(parseInt(frameSlider.val()), formatBboxesToString(), false);
@@ -2897,7 +3195,7 @@
             $btn.prop('disabled', true);
             $.ajax({
                 url: '/api/setClassSam3Prompt', type: 'POST', contentType: 'application/json',
-                data: JSON.stringify({ class_name: activeClass }),
+                data: JSON.stringify({ class_name: activeClass, video_uuid: videoUuid }),
                 success: function(res) {
                     $btn.prop('disabled', false);
                     if (!res.success) { window.sysAlert('Error: ' + res.message, 'error'); return; }
@@ -2910,7 +3208,7 @@
                     if (next === null) return;
                     $.ajax({
                         url: '/api/setClassSam3Prompt', type: 'POST', contentType: 'application/json',
-                        data: JSON.stringify({ class_name: activeClass, sam3_prompt: next }),
+                        data: JSON.stringify({ class_name: activeClass, sam3_prompt: next, video_uuid: videoUuid }),
                         success: function(res2) {
                             if (res2.success) {
                                 showToast(`Retrieval text for '${activeClass}' updated.`, 3000);
@@ -3019,7 +3317,40 @@
                             if (!availableClasses.includes(safeClassName)) {
                                 addClass(safeClassName);
                             }
-                            if ("{{ video_entity.annotation_type }}" !== "detection") {
+                            if ("{{ video_entity.annotation_type }}" === "obb") {
+                                res.results.forEach(item => {
+                                    let obbData = item.obb;
+                                    let corners = obbData ? obbData.corners : null;
+                                    if (!corners || corners.length < 4) {
+                                        const b = item.box;
+                                        corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+                                        obbData = {
+                                            corners: corners,
+                                            cx: (b[0] + b[2]) / 2.0,
+                                            cy: (b[1] + b[3]) / 2.0,
+                                            w: b[2] - b[0],
+                                            h: b[3] - b[1],
+                                            angle_deg: 0.0,
+                                            method_used: 'BOX_FALLBACK'
+                                        };
+                                    }
+                                    const newObbId = 'obb_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
+                                    window.annotationCore.annotations.objects.push({
+                                        id: newObbId,
+                                        type: 'obb',
+                                        label: safeClassName,
+                                        points: corners,
+                                        angle_deg: obbData.angle_deg || 0.0,
+                                        obb: obbData
+                                    });
+                                });
+                                window.annotationCore.saveAnnotations();
+                                if (window.annotationCore.annotator && window.annotationCore.annotator.updateSidebarList) {
+                                    window.annotationCore.annotator.updateSidebarList();
+                                }
+                                window.annotationCore.render();
+                                showToast(`TrueLAM detected ${res.results.length} OBB instance(s)!`, 3000);
+                            } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                                 res.results.forEach(item => {
                                     let polyPoints = item.polygon;
                                     if (!polyPoints || polyPoints.length < 3) {
@@ -3030,7 +3361,8 @@
                                         id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                                         type: 'polygon',
                                         label: safeClassName,
-                                        polygon: polyPoints
+                                        polygon: polyPoints,
+                                        holes: item.holes || []
                                     });
                                 });
                                 window.annotationCore.saveAnnotations();
@@ -3068,7 +3400,33 @@
         });
 
         $('#sam2-track-btn').on('click', function() {
-            if (bboxes.length === 0) { window.sysAlert("Label at least one object first.", 'error'); return; }
+            let currentBboxes = "";
+            if ("{{ video_entity.annotation_type }}" === "detection") {
+                if (bboxes.length === 0) { window.sysAlert("Label at least one object first.", 'error'); return; }
+                currentBboxes = formatBboxesToString();
+            } else {
+                const objs = (window.annotationCore && window.annotationCore.annotations && window.annotationCore.annotations.objects) ? window.annotationCore.annotations.objects : [];
+                if (objs.length === 0) { window.sysAlert("Label at least one object on this keyframe first.", 'error'); return; }
+                const lines = [];
+                objs.forEach((o, idx) => {
+                    let b = null;
+                    if (o.type === 'obb' && o.points && o.points.length >= 4) {
+                        const xs = o.points.map(p => p[0]);
+                        const ys = o.points.map(p => p[1]);
+                        b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                    } else if (o.type === 'polygon' && o.points) {
+                        const xs = o.points.map(p => p[0]);
+                        const ys = o.points.map(p => p[1]);
+                        b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                    } else if (o.bbox) {
+                        b = o.bbox;
+                    }
+                    if (b) {
+                        lines.push(`${Math.round(b[0])},${Math.round(b[1])},${Math.round(b[2])},${Math.round(b[3])},${o.label || 'object'},${o.id || ('obj_' + idx)}`);
+                    }
+                });
+                currentBboxes = lines.join("\n");
+            }
 
             const startFrame = parseInt(frameSlider.val());
             const userEndFrame = parseInt($('#sam2-end-frame-input').val());
@@ -3078,8 +3436,6 @@
                 window.sysAlert(`Invalid end frame. Please select a frame between ${startFrame + 1} and ${maxTaskFrame}.`, 'error');
                 return;
             }
-
-            const currentBboxes = formatBboxesToString();
 
             $.ajax({
                 url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json", async: false,
@@ -3123,14 +3479,67 @@
         $('#save-all-tracked-btn').on('click', function() {
             const frameCount = Object.keys(trackedBboxCache).length;
             window.sysConfirm(`Save ${frameCount} reviewed frames?`, function() {
-                const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) =>
-                    $.ajax({
-                        url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
-                        data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frame_number), bboxes_text: bboxes_text })
-                    })
-                );
-                showToast(`Saving ${savePromises.length} frames...`, 5000);
-                Promise.all(savePromises).then(() => { showToast("Tracking saved!", 3000); window.cachedFrames = null; exitReviewMode(); }).catch(err => { window.sysAlert("Save error.", 'error'); });
+                if ("{{ video_entity.annotation_type }}" === "obb") {
+                    const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
+                        const lines = (bboxes_text || "").split('\n').filter(l => l.trim());
+                        const annObjects = lines.map((line, idx) => {
+                            const parts = line.split(',');
+                            const x1 = parseFloat(parts[0]), y1 = parseFloat(parts[1]), x2 = parseFloat(parts[2]), y2 = parseFloat(parts[3]);
+                            const label = parts[4] || 'object';
+                            const target_oid = parts[5] || ('obb_' + idx);
+                            let corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+                            let angle_deg = 0.0;
+                            if (parts.length >= 7 && parts[6].includes('|')) {
+                                const tokens = parts[6].split('|');
+                                const pts = tokens.filter(t => t.includes(';')).map(t => [parseFloat(t.split(';')[0]), parseFloat(t.split(';')[1])]);
+                                if (pts.length >= 4) corners = pts.slice(0, 4);
+                                if (tokens.length > pts.length) {
+                                    try { angle_deg = parseFloat(tokens[tokens.length - 1]); } catch(e){}
+                                }
+                            }
+                            return {
+                                id: target_oid,
+                                type: 'obb',
+                                label: label,
+                                points: corners,
+                                angle_deg: angle_deg,
+                                obb: {
+                                    corners: corners,
+                                    angle_deg: angle_deg,
+                                    cx: (x1 + x2) / 2.0,
+                                    cy: (y1 + y2) / 2.0,
+                                    w: x2 - x1,
+                                    h: y2 - y1,
+                                    method_used: 'TRUELAM_TRACK'
+                                }
+                            };
+                        });
+                        return $.ajax({
+                            url: "/saveFrameAnnotations", type: "POST", contentType: "application/json",
+                            data: JSON.stringify({
+                                video_uuid: videoUuid,
+                                frame_number: parseInt(frame_number),
+                                annotations_json: JSON.stringify({ version: 1, objects: annObjects, classifications: [] })
+                            })
+                        });
+                    });
+                    showToast(`Saving ${savePromises.length} OBB tracked frames...`, 5000);
+                    Promise.all(savePromises).then(() => {
+                        showToast("OBB Tracking saved!", 3000);
+                        window.cachedFrames = null;
+                        if (window.annotationCore) window.annotationCore.fetchAnnotations();
+                        exitReviewMode();
+                    }).catch(err => { window.sysAlert("Save error.", 'error'); });
+                } else {
+                    const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) =>
+                        $.ajax({
+                            url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
+                            data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frame_number), bboxes_text: bboxes_text })
+                        })
+                    );
+                    showToast(`Saving ${savePromises.length} frames...`, 5000);
+                    Promise.all(savePromises).then(() => { showToast("Tracking saved!", 3000); window.cachedFrames = null; exitReviewMode(); }).catch(err => { window.sysAlert("Save error.", 'error'); });
+                }
             });
         });
 
@@ -3267,7 +3676,8 @@
                             id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                             type: 'polygon',
                             label: sug.label,
-                            polygon: polyPoints
+                            polygon: polyPoints,
+                            holes: sug.holes || []
                         });
                         acceptedCount++;
                     } else {
@@ -3318,7 +3728,8 @@
                             id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                             type: 'polygon',
                             label: currentClass,
-                            polygon: polyPoints
+                            polygon: polyPoints,
+                            holes: res.holes || []
                         });
                         addedCount++;
                     } else { remainingPreviews.push(res); }
@@ -3334,7 +3745,7 @@
             }
 
             interactivePreviewBboxes.forEach(res => {
-                if (res.score >= threshold) { bboxes.push({ x1: res.box[0], y1: res.box[1], x2: res.box[2], y2: res.box[3], label: res.label || activeClass }); addedCount++; }
+                if (res.score >= threshold) { bboxes.push({ x1: res.box[0], y1: res.box[1], x2: res.box[2], y2: res.box[3], label: res.label || activeClass, id: generateUUID() }); addedCount++; }
                 else { remainingPreviews.push(res); }
             });
             if (addedCount > 0) {
@@ -3454,8 +3865,9 @@
         }).on("keyup", function(e) { if (e.key.toLowerCase() === 'c') isCKeyPressed = false; });
 
         function performInitialLoad() {
-            $.get('/listClasses', function(response) {
+            $.get('/listClasses', { video_uuid: videoUuid }, function(response) {
                 if (response.success) {
+                    availableClasses = [];
                     response.labels.forEach(label => { if (!availableClasses.includes(label)) availableClasses.push(label); });
                     window.availableClasses = availableClasses;
                     renderClassList();
@@ -3469,7 +3881,7 @@
                     resizeCanvas();
                     frameSlider.trigger('input');
                     const initialFrame = parseInt(frameSlider.val());
-                    loadBboxesForFrame(initialFrame);
+                    if (!window.annotationCore) loadBboxesForFrame(initialFrame);
                     smartTriggerPreprocess(initialFrame);
                     const currentFrameThreshold = frameConfidence[initialFrame] ?? 0.50;
                     $('#result-threshold').val(currentFrameThreshold).trigger('input');
@@ -3481,11 +3893,53 @@
         if (frameImage.complete && frameImage.naturalWidth > 0) { performInitialLoad(); } else { $(frameImage).one('load', performInitialLoad); }
     });
 </script>
-<script src="{{ url_for('static', filename='js/annotation/annotation_core.js') }}"></script>
-<script src="{{ url_for('static', filename='js/annotation/annotator_detection.js') }}"></script>
-<script src="{{ url_for('static', filename='js/annotation/annotator_segmentation.js') }}"></script>
-<script src="{{ url_for('static', filename='js/annotation/annotator_classification.js') }}"></script>
-<script src="{{ url_for('static', filename='js/annotation/annotator_pose.js') }}"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotation_core.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_detection.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_segmentation.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_classification.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_pose.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_obb.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/annotation/annotator_multishape.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/annotation/attribute_panel.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/video/video_chunk_client.js') }}?v=3"></script>
+
+<script>
+    window.Z2YY_VIDEO_UUID = "{{ video_entity.video_uuid }}";
+    window.Z2YY_STORAGE_MODE = "{{ video_entity.storage_mode or 'frames' }}";
+    window.Z2YY_CHUNK_SIZE = {{ video_entity.chunk_size or 16 }};
+    window.Z2YY_FRAME_COUNT = {{ video_entity.frame_count or (task_entity.end_frame + 1) }};
+    window.frameImageUrl = function(frameNumber) {
+        if (window.Z2YY_STORAGE_MODE === 'video') {
+            return `/api/frame/${window.Z2YY_VIDEO_UUID}/${frameNumber}.jpg`;
+        }
+        return `/media/frames/${window.Z2YY_VIDEO_UUID}/frame_${String(frameNumber).padStart(5, '0')}.jpg`;
+    };
+    window.setFrameImage = function(frameNumber, force) {
+        const img = document.getElementById('frame-image');
+        if (!img) return;
+        const n = parseInt(frameNumber);
+        if (!force && window.__z2yyLastFrame === n) return;
+        window.__z2yyLastFrame = n;
+        if (window.videoChunkClient) {
+            window.videoChunkClient.getFrameUrl(n).then(function (url) {
+                if (url && window.__z2yyLastFrame === n) {
+                    if (!img.src.endsWith(url)) img.src = url;
+                }
+            }).catch(function () {
+                const fallback = window.frameImageUrl(n);
+                if (!img.src.endsWith(fallback)) img.src = fallback;
+            });
+            const prefetch = (window.currentSettings || {}).video_prefetch_chunks;
+            window.videoChunkClient.prefetchAround(n, 1, Number.isFinite(prefetch) ? prefetch : 2);
+        } else {
+            const url = window.frameImageUrl(n);
+            if (!img.src.endsWith(url)) img.src = url;
+        }
+    };
+    if (window.Z2YY_STORAGE_MODE === 'video') {
+        window.videoChunkClient = new VideoChunkClient(window.Z2YY_VIDEO_UUID, window.Z2YY_CHUNK_SIZE);
+    }
+</script>
 
 <script>
     $(document).ready(function() {
@@ -3502,12 +3956,29 @@
                 window.annotationCore.setAnnotator(new ClassificationAnnotator(window.annotationCore));
             } else if ("{{ video_entity.annotation_type }}" === "pose") {
                 window.annotationCore.setAnnotator(new PoseAnnotator(window.annotationCore));
+            } else if ("{{ video_entity.annotation_type }}" === "obb") {
+                window.annotationCore.setAnnotator(new ObbAnnotator(window.annotationCore));
+            } else if ("{{ video_entity.annotation_type }}" === "polyline") {
+                window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['polyline', 'select'], defaultTool: 'polyline' }));
+                if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('polyline');
+            } else if ("{{ video_entity.annotation_type }}" === "points") {
+                window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['points', 'select'], defaultTool: 'points' }));
+                if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('points');
+            } else if ("{{ video_entity.annotation_type }}" === "ellipse") {
+                window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['ellipse', 'select'], defaultTool: 'ellipse' }));
+                if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('ellipse');
+            } else if ("{{ video_entity.annotation_type }}" === "cuboid") {
+                window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['cuboid', 'select'], defaultTool: 'cuboid' }));
+                if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('cuboid');
+            } else if ("{{ video_entity.annotation_type }}" === "mixed") {
+                window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore));
+                if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('bbox');
             }
 
             $('#frame-slider').on('input', function() {
                 const newFrameNumber = parseInt($(this).val());
-                const imageUrl = `/media/frames/{{ video_entity.video_uuid }}/frame_${String(newFrameNumber).padStart(5, "0")}.jpg`;
-                window.annotationCore.loadFrame(newFrameNumber, imageUrl);
+                window.setFrameImage(newFrameNumber);
+                window.annotationCore.loadFrame(newFrameNumber, window.frameImageUrl(newFrameNumber));
             });
 
             const initialImageUrl = document.getElementById('frame-image').src;
@@ -3517,7 +3988,338 @@
                 window.annotationCore.saveAnnotations();
             });
         }
+
+        window.loadAttributeSchemas("{{ video_entity.video_uuid }}");
+        if (window.videoChunkClient) {
+            window.videoChunkClient.prefetchAround(parseInt($('#frame-slider').val()), 0, 2);
+        }
+
+        // --- CVAT & X-ANYLABELING WORKFLOW INITIALIZATION ---
+        refreshKeyframesTimeline();
+        updateTimelinePlayhead(parseInt($('#frame-slider').val()));
+
+        $('#frame-slider').on('input', function() {
+            updateTimelinePlayhead(parseInt($(this).val()));
+        });
+
+        $('#btn-prev-keyframe').on('click', jumpToPrevKeyframe);
+        $('#btn-next-keyframe').on('click', jumpToNextKeyframe);
+        $('#btn-auto-interpolate-track').on('click', executeAutoTrackInterpolation);
+
+        $('#btn-toggle-canvas-filters').on('click', function() {
+            $('#canvas-filters-panel').slideToggle(120);
+        });
+
+        $('#slider-filter-brightness, #slider-filter-contrast, #slider-filter-saturation, #check-filter-invert').on('input change', applyCanvasVisualFilters);
+        $('#btn-reset-canvas-filters').on('click', function() {
+            $('#slider-filter-brightness, #slider-filter-contrast, #slider-filter-saturation').val(100);
+            $('#check-filter-invert').prop('checked', false);
+            applyCanvasVisualFilters();
+        });
+
+        $('#btn-toggle-crosshair').on('click', function() {
+            window.isCrosshairEnabled = !window.isCrosshairEnabled;
+            $(this).toggleClass('btn-info text-white', window.isCrosshairEnabled);
+            if (window.annotationCore) window.annotationCore.render();
+        });
+
+        $('#keyframe-timeline-track').on('click', function(e) {
+            const rect = this.getBoundingClientRect();
+            const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            const minF = parseInt($('#frame-slider').attr('min') || 0);
+            const maxF = parseInt($('#frame-slider').attr('max') || 100);
+            const target = Math.round(minF + pct * (maxF - minF));
+            $('#frame-slider').val(target).trigger('input');
+        });
+
+        $('#btn-simplify-selected-polygon').on('click', simplifySelectedPolygon);
+        $('#btn-convert-shape-seg').on('click', () => convertSelectedShape('bbox'));
+        $('#btn-convert-shape-det').on('click', () => convertSelectedShape('polygon'));
+
+        // Global hotkeys for Keyframes [ / ], Crosshair H, and Quick Category 1-9
+        window.addEventListener('keydown', function(e) {
+            if ($(e.target).is('input, textarea')) return;
+
+            if (e.key === '[' || (e.shiftKey && (e.key === 'A' || e.key === 'a'))) {
+                e.preventDefault();
+                jumpToPrevKeyframe();
+            } else if (e.key === ']' || (e.shiftKey && (e.key === 'D' || e.key === 'd'))) {
+                e.preventDefault();
+                jumpToNextKeyframe();
+            } else if (e.key === 'h' || e.key === 'H') {
+                e.preventDefault();
+                $('#btn-toggle-crosshair').click();
+            } else if (e.key >= '1' && e.key <= '9') {
+                const classIdx = parseInt(e.key) - 1;
+                const items = $('#class-list li');
+                if (items.length > classIdx) {
+                    e.preventDefault();
+                    items.eq(classIdx).find('.class-item-clickable').click();
+                    const clsName = items.eq(classIdx).data('class-name') || items.eq(classIdx).text().trim();
+                    if (typeof window.showToast === 'function') {
+                        window.showToast(`🏷️ Switched to Class [${classIdx + 1}]: ${clsName}`, 1000);
+                    }
+                }
+            }
+        });
     });
+
+    // --- WORKFLOW IMPLEMENTATION FUNCTIONS ---
+    window.videoKeyframes = [];
+
+    function updateTimelinePlayhead(currentFrame) {
+        const slider = $('#frame-slider');
+        const minF = parseInt(slider.attr('min') || 0);
+        const maxF = parseInt(slider.attr('max') || 100);
+        const range = maxF - minF;
+        if (range > 0) {
+            const pct = Math.max(0, Math.min(100, ((currentFrame - minF) / range) * 100));
+            $('#timeline-current-playhead').css('left', pct + '%');
+        }
+    }
+
+    async function refreshKeyframesTimeline() {
+        const videoUuid = "{{ video_entity.video_uuid }}";
+        const slider = $('#frame-slider');
+        const minF = parseInt(slider.attr('min') || 0);
+        const maxF = parseInt(slider.attr('max') || 100);
+        const range = maxF - minF;
+
+        try {
+            const resp = await fetch(`/api/videos/${videoUuid}/keyframes`);
+            const data = await resp.json();
+            if (data.success && Array.isArray(data.keyframes)) {
+                window.videoKeyframes = data.keyframes;
+                $('#keyframe-count-badge').text(`${data.keyframes.length} KEYFRAMES`);
+
+                const container = $('#keyframe-markers-container');
+                container.empty();
+                data.keyframes.forEach(fn => {
+                    if (fn >= minF && fn <= maxF && range > 0) {
+                        const pct = Math.min(99.4, Math.max(0.2, ((fn - minF) / range) * 100));
+                        const notch = $(`<div class="position-absolute" style="left: ${pct}%; top: 0; bottom: 0; width: 3px; background: #38bdf8; border-radius: 1px;" title="Keyframe #${fn}" data-frame="${fn}"></div>`);
+                        container.append(notch);
+                    }
+                });
+            }
+        } catch (e) {
+            console.warn('[Timeline] Failed to load keyframe markers:', e);
+        }
+    }
+
+    function jumpToPrevKeyframe() {
+        const currentFrame = parseInt($('#frame-slider').val());
+        const kfs = (window.videoKeyframes || []).filter(f => f < currentFrame);
+        if (kfs.length > 0) {
+            const target = Math.max(...kfs);
+            $('#frame-slider').val(target).trigger('input');
+            if (typeof window.showToast === 'function') window.showToast(`⏮️ Jumped to Keyframe #${target}`, 1200);
+        } else {
+            if (typeof window.showToast === 'function') window.showToast('No earlier keyframes found in range.', 1500);
+        }
+    }
+
+    function jumpToNextKeyframe() {
+        const currentFrame = parseInt($('#frame-slider').val());
+        const kfs = (window.videoKeyframes || []).filter(f => f > currentFrame);
+        if (kfs.length > 0) {
+            const target = Math.min(...kfs);
+            $('#frame-slider').val(target).trigger('input');
+            if (typeof window.showToast === 'function') window.showToast(`⏭️ Jumped to Keyframe #${target}`, 1200);
+        } else {
+            if (typeof window.showToast === 'function') window.showToast('No later keyframes found in range.', 1500);
+        }
+    }
+
+    function applyCanvasVisualFilters() {
+        const b = $('#slider-filter-brightness').val() || 100;
+        const c = $('#slider-filter-contrast').val() || 100;
+        const s = $('#slider-filter-saturation').val() || 100;
+        const inv = $('#check-filter-invert').is(':checked') ? 1 : 0;
+
+        $('#val-filter-brightness').text(b + '%');
+        $('#val-filter-contrast').text(c + '%');
+        $('#val-filter-saturation').text(s + '%');
+
+        const filterCss = `brightness(${b}%) contrast(${c}%) saturate(${s}%) invert(${inv})`;
+        $('#frame-image, #static-canvas, #dynamic-canvas').css('filter', filterCss);
+    }
+
+    async function simplifySelectedPolygon() {
+        const currentFrame = parseInt($('#frame-slider').val());
+        const videoUuid = "{{ video_entity.video_uuid }}";
+
+        let selectedId = null;
+        if (window.annotationCore && window.annotationCore.selectedObjectId) {
+            selectedId = window.annotationCore.selectedObjectId;
+        }
+
+        if (!selectedId) {
+            alert('Please click and select a polygon object in the sidebar list first.');
+            return;
+        }
+
+        try {
+            const resp = await fetch('/api/simplifyPolygon', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    video_uuid: videoUuid,
+                    frame_number: currentFrame,
+                    object_id: selectedId,
+                    tolerance: 2.0
+                })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`✨ Simplified polygon: ${data.original_points_count} -> ${data.simplified_points_count} pts (${data.reduction_percent}% reduction)`, 2500);
+                }
+                if (window.annotationCore) {
+                    window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src);
+                }
+            } else {
+                alert(data.message || 'Simplification failed.');
+            }
+        } catch (e) {
+            alert('Network error during polygon simplification.');
+        }
+    }
+
+    async function convertSelectedShape(targetShape) {
+        const currentFrame = parseInt($('#frame-slider').val());
+        const videoUuid = "{{ video_entity.video_uuid }}";
+
+        let selectedId = null;
+        if (window.annotationCore && window.annotationCore.selectedObjectId) {
+            selectedId = window.annotationCore.selectedObjectId;
+        } else if (typeof selectedBboxIndex !== 'undefined' && selectedBboxIndex >= 0 && typeof bboxes !== 'undefined' && bboxes[selectedBboxIndex]) {
+            selectedId = bboxes[selectedBboxIndex].id;
+        }
+
+        if (!selectedId) {
+            alert('Please select an object from the list first before converting shape.');
+            return;
+        }
+
+        try {
+            const resp = await fetch('/api/convertAnnotationShape', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    video_uuid: videoUuid,
+                    frame_number: currentFrame,
+                    object_id: selectedId,
+                    target_shape: targetShape
+                })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`🔄 Converted shape to ${targetShape.toUpperCase()}`, 2000);
+                }
+                setTimeout(() => window.location.reload(), 400);
+            } else {
+                alert(data.message || 'Shape conversion failed.');
+            }
+        } catch (e) {
+            alert('Network error during shape conversion.');
+        }
+    }
+
+    async function executeAutoTrackInterpolation() {
+        const currentFrame = parseInt($('#frame-slider').val());
+        const videoUuid = "{{ video_entity.video_uuid }}";
+        const slider = $('#frame-slider');
+        const minF = parseInt(slider.attr('min') || 0);
+        const maxF = parseInt(slider.attr('max') || 100);
+
+        if (!confirm(`Auto-fill track gaps between all annotated keyframes across frames ${minF}-${maxF}?`)) {
+            return;
+        }
+
+        try {
+            const resp = await fetch('/api/interpolateTrackGaps', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    video_uuid: videoUuid,
+                    start_frame: minF,
+                    end_frame: maxF
+                })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`🚀 ${data.message}`, 3000);
+                } else {
+                    alert(data.message);
+                }
+                refreshKeyframesTimeline();
+                if (window.annotationCore) {
+                    window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src);
+                }
+            } else {
+                alert(data.message || 'Track interpolation failed.');
+            }
+        } catch (e) {
+            alert('Network error during track interpolation.');
+        }
+    }
+
+    async function submitCurrentTaskForQa() {
+        const taskUuid = "{{ task_entity.task_uuid }}";
+        const notes = prompt("Enter optional submission notes for reviewer:", "All requested frames annotated.");
+        if (notes === null) return;
+
+        try {
+            const resp = await fetch(`/api/tasks/${taskUuid}/submit`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ notes })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (window.showToast) window.showToast('Task submitted for QA Review!', 'success');
+                else alert('Task submitted for QA Review!');
+                setTimeout(() => window.location.reload(), 800);
+            } else {
+                alert(data.message || 'Submission failed.');
+            }
+        } catch (e) {
+            alert('Network error submitting task.');
+        }
+    }
+
+    async function qaDecisionCurrentTask(decision) {
+        const taskUuid = "{{ task_entity.task_uuid }}";
+        let notes = "";
+        if (decision === 'REJECTED') {
+            notes = prompt("Enter rejection reason / feedback notes for annotator:", "Loose bounds or missing class label on frame...");
+            if (notes === null) return;
+        } else {
+            notes = prompt("Enter optional approval notes:", "High quality annotation pass certified.");
+            if (notes === null) return;
+        }
+
+        try {
+            const resp = await fetch(`/api/tasks/${taskUuid}/review`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ decision, notes })
+            });
+            const data = await resp.json();
+            if (data.success) {
+                if (window.showToast) window.showToast(`Task ${decision.toLowerCase()}!`, decision === 'APPROVED' ? 'success' : 'danger');
+                else alert(`Task ${decision.toLowerCase()}!`);
+                setTimeout(() => window.location.reload(), 800);
+            } else {
+                alert(data.message || 'Action failed.');
+            }
+        } catch (e) {
+            alert('Network error.');
+        }
+    }
 </script>
 
 {% endblock %}

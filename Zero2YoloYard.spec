@@ -99,7 +99,7 @@ extra_binaries = []
 extra_hiddenimports = []
 
 # 桌面 WebView 与 .NET CLR 桥接、视频解码库
-for pkg in ['pythonnet', 'clr_loader', 'webview', 'decord']:
+for pkg in ['pythonnet', 'clr_loader', 'webview', 'decord', 'av', 'datumaro']:
     try:
         d, b, h = collect_all(pkg)
         extra_datas.extend(d)

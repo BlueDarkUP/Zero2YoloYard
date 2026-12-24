@@ -54,6 +54,8 @@ Name: "{app}\gkdt_engine\test_real_world\object_detector_lib\weights"; Permissio
 
 [Files]
 Source: "..\dist\Zero2YoloYard\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\AGENT_INSTRUCTIONS.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\AGENT_TOOLS.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\settings.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist; Permissions: users-full
 Source: "app_icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme

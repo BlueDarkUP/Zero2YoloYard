@@ -52,6 +52,9 @@ h5py>=3.9.0
 addict>=2.4.0
 yacs>=0.1.8
 
+# 数据集与工业标注格式（CVAT 使用的同一格式层）
+datumaro>=1.10,<1.14
+
 # 打包构建工具
 pyinstaller>=6.10.0
 pyinstaller-hooks-contrib>=2024.0

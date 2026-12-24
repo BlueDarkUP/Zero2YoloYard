@@ -365,9 +365,11 @@
                     <div class="card-body p-0">
                         <div id="gallery" class="custom-scrollbar border-0"></div>
                     </div>
-                 </div>
-    </div>
-</div>
+                 </div>
+            </div>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -728,14 +730,86 @@ $(document).ready(function() {
         return { labels, counts };
     }
 
-    function renderSummaryAndWarnings(summary, warnings) {
+    function renderSummaryAndWarnings(summary, warnings, health) {
         const container = $('#summary-container');
         container.empty();
         if (summary) {
             container.append(`<div class="summary-alert">${summary}</div>`);
         }
+
+        if (health && health.health_score !== undefined) {
+            const scoreColor = health.health_score >= 90 ? 'var(--color-success)' : (health.health_score >= 75 ? 'var(--color-primary-accent)' : (health.health_score >= 60 ? 'var(--color-warning)' : 'var(--color-danger)'));
+            const badgeBg = health.health_score >= 90 ? 'rgba(74, 222, 128, 0.15)' : (health.health_score >= 75 ? 'rgba(56, 189, 248, 0.15)' : (health.health_score >= 60 ? 'rgba(251, 191, 36, 0.15)' : 'rgba(239, 68, 68, 0.15)'));
+            
+            let checklistHtml = '';
+            if (health.checklist && health.checklist.length > 0) {
+                checklistHtml = '<div class="row mt-3">';
+                health.checklist.forEach(item => {
+                    const statusBadge = item.status === 'PASS' 
+                        ? '<span class="badge badge-success font-monospace" style="font-size: 0.7rem;"><i class="bi bi-check-circle-fill mr-1"></i>PASS</span>'
+                        : (item.status === 'WARN' 
+                            ? '<span class="badge badge-warning font-monospace" style="font-size: 0.7rem;"><i class="bi bi-exclamation-triangle-fill mr-1"></i>WARN</span>'
+                            : '<span class="badge badge-danger font-monospace" style="font-size: 0.7rem;"><i class="bi bi-x-circle-fill mr-1"></i>FAIL</span>');
+                    checklistHtml += `
+                        <div class="col-md-6 col-lg-4 mb-2">
+                            <div class="p-2 border rounded bg-surface" style="border-color: var(--border-color) !important; font-size: 0.75rem;">
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <strong class="text-main font-monospace">${item.item}</strong>
+                                    ${statusBadge}
+                                </div>
+                                <div class="text-muted font-monospace small">${item.detail}</div>
+                            </div>
+                        </div>
+                    `;
+                });
+                checklistHtml += '</div>';
+            }
+
+            let recommendationsHtml = '';
+            if (health.recommendations && health.recommendations.length > 0) {
+                recommendationsHtml = '<div class="mt-3 pt-2 border-top border-secondary"><strong class="font-monospace small text-primary text-uppercase"><i class="bi bi-lightbulb-fill mr-1 text-warning"></i> Actionable Readiness Recommendations:</strong><ul class="mb-0 mt-1 pl-3 font-monospace small text-muted">';
+                health.recommendations.forEach(rec => {
+                    recommendationsHtml += `<li>${rec}</li>`;
+                });
+                recommendationsHtml += '</ul></div>';
+            }
+
+            const healthCard = $(`
+                <div class="p-3 mb-3 border rounded" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important;">
+                    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center pb-2 border-bottom" style="border-color: var(--border-color) !important; gap: 15px;">
+                        <div class="d-flex align-items-center" style="gap: 15px;">
+                            <div class="text-center p-2 rounded" style="background: ${badgeBg}; border: 1px solid ${scoreColor}; min-width: 90px;">
+                                <div style="font-family: 'JetBrains Mono', monospace; font-size: 2.2rem; font-weight: 800; color: ${scoreColor}; line-height: 1;">${health.health_score}</div>
+                                <div class="small font-monospace font-weight-bold" style="color: ${scoreColor}; font-size: 0.7rem;">GRADE ${health.grade}</div>
+                            </div>
+                            <div>
+                                <h6 class="font-weight-bold text-main mb-1 font-monospace" style="letter-spacing: -0.01em;">
+                                    <i class="bi bi-shield-check mr-1 text-success"></i> DATASET READINESS SCORE: <span style="color: ${scoreColor};">${health.grade_label}</span>
+                                </h6>
+                                <p class="text-muted font-monospace small mb-0">
+                                    Roboflow Benchmark: Shannon Entropy <strong>${health.entropy ? health.entropy.normalized_entropy : '1.00'}</strong> // Gini Index <strong>${health.gini_index}</strong> // Imbalance Ratio <strong>${health.imbalance_ratio}x</strong>
+                                </p>
+                            </div>
+                        </div>
+                        <div class="d-flex align-items-center flex-wrap" style="gap: 8px;">
+                            <span class="badge ${health.is_split_leakage_safe ? 'badge-success' : 'badge-warning'} font-monospace p-2">
+                                <i class="bi ${health.is_split_leakage_safe ? 'bi-shield-lock-fill' : 'bi-exclamation-triangle-fill'} mr-1"></i>
+                                ${health.is_split_leakage_safe ? 'SPLIT LEAKAGE SAFE' : 'SPLIT CONTAMINATION RISK'}
+                            </span>
+                            <span class="badge badge-secondary font-monospace p-2">
+                                <i class="bi bi-camera-fill mr-1"></i> FOCUS: ${health.avg_sharpness} VAR
+                            </span>
+                        </div>
+                    </div>
+                    ${checklistHtml}
+                    ${recommendationsHtml}
+                </div>
+            `);
+            container.append(healthCard);
+        }
+
         if (warnings && warnings.length > 0) {
-            const warningsList = $('<div class="list-group"></div>');
+            const warningsList = $('<div class="list-group mt-2"></div>');
             warnings.forEach(warning => {
                 warningsList.append(`<div class="warning-item"><i class="bi bi-exclamation-triangle-fill mr-2 text-warning"></i>${warning}</div>`);
             });
@@ -1006,7 +1080,7 @@ $(document).ready(function() {
                 suspiciousPairsData = response.suspicious_pairs;
                 imageClassMap = response.image_class_map;
 
-                renderSummaryAndWarnings(response.summary_text, response.warnings);
+                renderSummaryAndWarnings(response.summary_text, response.warnings, response.health);
                 renderClassCounts(response.class_counts);
 
                 if (response.is_pose) {

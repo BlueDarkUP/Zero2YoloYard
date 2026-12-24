@@ -31,13 +31,23 @@ def assert_true(cond, msg):
 def test_registry_integrity():
     print_step("Agent Tool Registry & Schema Verification")
     tools = agent_hub.TOOL_REGISTRY
-    assert_true(len(tools) >= 65, f"Registered tool count: {len(tools)} >= 65")
+    assert_true(len(tools) >= 70, f"Registered tool count: {len(tools)} >= 70")
 
-    # Verify absence of datasetAnalysis / QC review tools per explicit requirement
-    for tool_name in tools.keys():
-        assert_true("dataset_analysis" not in tool_name.lower(), f"No dataset analysis in {tool_name}")
-        assert_true("consistency_check" not in tool_name.lower(), f"No consistency check in {tool_name}")
-        assert_true("qc_review" not in tool_name.lower(), f"No QC review in {tool_name}")
+    # Verify presence of auth & QA tools
+    assert_true("z2yy_login" in tools, "z2yy_login is registered")
+    assert_true("z2yy_get_current_user" in tools, "z2yy_get_current_user is registered")
+    assert_true("z2yy_logout" in tools, "z2yy_logout is registered")
+    assert_true("z2yy_list_users" in tools, "z2yy_list_users is registered")
+    assert_true("z2yy_create_user" in tools, "z2yy_create_user is registered")
+    assert_true("z2yy_change_password" in tools, "z2yy_change_password is registered")
+    assert_true("z2yy_submit_task_review" in tools, "z2yy_submit_task_review is registered")
+    assert_true("z2yy_review_task" in tools, "z2yy_review_task is registered")
+    assert_true("z2yy_get_task_review_history" in tools, "z2yy_get_task_review_history is registered")
+    assert_true("z2yy_get_qa_statistics" in tools, "z2yy_get_qa_statistics is registered")
+
+    # Verify presence of dataset analysis tools strictly for det and seg
+    assert_true("z2yy_get_dataset_analysis" in tools, "z2yy_get_dataset_analysis is registered")
+    assert_true("z2yy_check_dataset_consistency" in tools, "z2yy_check_dataset_consistency is registered")
 
     # Verify all tools have required schema metadata
     for name, tool in tools.items():
@@ -107,6 +117,29 @@ def test_agent_rest_endpoints():
     except urllib.error.HTTPError as he:
         assert_true(he.code == 400, "HTTP 400 returned for unknown tool")
 
+    # 7. POST /api/agent/execute - AI Agent Login & Auth Context
+    payload = json.dumps({"tool": "z2yy_login", "arguments": {"username": "admin", "password": "admin123"}}).encode()
+    req = urllib.request.Request(f"{BASE_URL}/api/agent/execute", data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert_true(resp.status == 200, "POST /api/agent/execute (login) returns HTTP 200")
+        res = json.loads(resp.read().decode())
+        assert_true(res.get("success") is True, "Login success is True")
+        assert_true(res["result"]["role"] == "admin", "Admin role confirmed")
+
+    # 8. POST /api/agent/execute - QA Statistics Query
+    payload = json.dumps({"tool": "z2yy_get_qa_statistics"}).encode()
+    req = urllib.request.Request(f"{BASE_URL}/api/agent/execute", data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert_true(resp.status == 200, "POST /api/agent/execute (qa_stats) returns HTTP 200")
+        res = json.loads(resp.read().decode())
+        assert_true("statistics" in res["result"], "QA statistics present in response")
+
+    # 9. POST /api/agent/execute - Logout
+    payload = json.dumps({"tool": "z2yy_logout"}).encode()
+    req = urllib.request.Request(f"{BASE_URL}/api/agent/execute", data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        assert_true(resp.status == 200, "POST /api/agent/execute (logout) returns HTTP 200")
+
 
 def test_agent_cli_dispatcher():
     print_step("Agent CLI Dispatcher (Standalone & EXE compatibility)")
@@ -124,19 +157,37 @@ def test_agent_cli_dispatcher():
     desc_data = json.loads(p.stdout[p.stdout.find("{"):])
     assert_true(desc_data.get("name") == "z2yy_upload_video", "CLI describe matched tool name")
 
-    # 3. execute command
+    # 3. execute command (hardware)
     p = subprocess.run([python_exe, "app.py", "agent", "execute", "z2yy_detect_hardware"], capture_output=True, text=True)
     assert_true(p.returncode == 0, "CLI: app.py agent execute z2yy_detect_hardware returns 0")
     exec_data = json.loads(p.stdout[p.stdout.find("{"):])
     assert_true(exec_data.get("success") is True, "CLI execution returned success: true")
     assert_true(exec_data.get("tool") == "z2yy_detect_hardware", "CLI execution returned correct tool")
 
-    # 4. dump-prompt command
+    # 4. execute login command via CLI
+    p = subprocess.run([python_exe, "app.py", "agent", "execute", "z2yy_login", "--username", "admin", "--password", "admin123"], capture_output=True, text=True)
+    assert_true(p.returncode == 0, "CLI: app.py agent execute z2yy_login returns 0")
+    login_data = json.loads(p.stdout[p.stdout.find("{"):])
+    assert_true(login_data.get("success") is True, "CLI login returned success: true")
+    assert_true(login_data["result"]["role"] == "admin", "CLI login confirmed admin role")
+
+    # 5. execute get_current_user command via CLI (session continuity)
+    p = subprocess.run([python_exe, "app.py", "agent", "execute", "z2yy_get_current_user"], capture_output=True, text=True)
+    assert_true(p.returncode == 0, "CLI: app.py agent execute z2yy_get_current_user returns 0")
+    me_data = json.loads(p.stdout[p.stdout.find("{"):])
+    assert_true(me_data.get("success") is True, "CLI get_current_user returned success: true")
+    assert_true(me_data["result"]["authenticated"] is True, "CLI session continuity authenticated")
+
+    # 6. execute logout command via CLI
+    p = subprocess.run([python_exe, "app.py", "agent", "execute", "z2yy_logout"], capture_output=True, text=True)
+    assert_true(p.returncode == 0, "CLI: app.py agent execute z2yy_logout returns 0")
+
+    # 7. dump-prompt command
     p = subprocess.run([python_exe, "app.py", "agent", "dump-prompt"], capture_output=True, text=True)
     assert_true(p.returncode == 0, "CLI: app.py agent dump-prompt returns 0")
     assert_true("ZERO2YOLOYARD" in p.stdout, "CLI dump-prompt outputs Markdown documentation")
 
-    # 5. dump-schema command
+    # 8. dump-schema command
     p = subprocess.run([python_exe, "app.py", "agent", "dump-schema"], capture_output=True, text=True)
     assert_true(p.returncode == 0, "CLI: app.py agent dump-schema returns 0")
     schemas = json.loads(p.stdout[p.stdout.find("["):])
@@ -215,16 +266,109 @@ def test_autonomous_workflow_lifecycle():
     assert_true(r8.get("success") is True, f"z2yy_delete_class removed {renamed_class}")
 
 
+def test_dataset_analysis_task_constraints():
+    print_step("Dataset Analysis Constraints (Strict det/seg only)")
+    import database
+    
+    ts = int(time.time())
+    
+    # 1. Non-existent dataset
+    r_none = agent_hub.execute_tool("z2yy_get_dataset_analysis", {"dataset_uuid": "non-existent-uuid-12345"})
+    assert_true(r_none.get("success") is False, "Non-existent dataset returns error")
+    assert_true("not found" in r_none.get("error", "").lower(), "Error mentions not found")
+    
+    # 2. Classification dataset -> REJECTED
+    ds_cls = database.create_dataset_entry(f"test_cls_{ts}", [], time.time(), export_format="yolo_cls")
+    try:
+        r_cls = agent_hub.execute_tool("z2yy_get_dataset_analysis", {"dataset_uuid": ds_cls})
+        assert_true(r_cls.get("success") is False, "Classification analysis rejected")
+        assert_true("only supported for Object Detection" in r_cls.get("error", ""), "Clear error on classification analysis")
+        
+        r_cls_qc = agent_hub.execute_tool("z2yy_check_dataset_consistency", {"dataset_uuid": ds_cls})
+        assert_true(r_cls_qc.get("success") is False, "Classification consistency check rejected")
+        assert_true("only supported for Object Detection" in r_cls_qc.get("error", ""), "Clear error on classification consistency")
+    finally:
+        database.delete_dataset(ds_cls)
+        
+    # 3. Pose dataset -> REJECTED
+    ds_pose = database.create_dataset_entry(f"test_pose_{ts}", [], time.time(), export_format="coco_pose")
+    try:
+        r_pose = agent_hub.execute_tool("z2yy_get_dataset_analysis", {"dataset_uuid": ds_pose})
+        assert_true(r_pose.get("success") is False, "Pose analysis rejected")
+        assert_true("only supported for Object Detection" in r_pose.get("error", ""), "Clear error on pose analysis")
+        
+        r_pose_qc = agent_hub.execute_tool("z2yy_check_dataset_consistency", {"dataset_uuid": ds_pose})
+        assert_true(r_pose_qc.get("success") is False, "Pose consistency check rejected")
+        assert_true("only supported for Object Detection" in r_pose_qc.get("error", ""), "Clear error on pose consistency")
+    finally:
+        database.delete_dataset(ds_pose)
+        
+    # 4. Detection dataset -> ACCEPTED
+    ds_det = database.create_dataset_entry(f"test_det_{ts}", [], time.time(), export_format="yolo_v8_detect")
+    try:
+        r_det = agent_hub.execute_tool("z2yy_get_dataset_analysis", {"dataset_uuid": ds_det})
+        assert_true(r_det.get("success") is True, "Detection analysis accepted")
+        assert_true(r_det.get("result", {}).get("task_type") == "detection", "task_type is detection")
+    finally:
+        database.delete_dataset(ds_det)
+        
+    # 5. Segmentation dataset -> ACCEPTED
+    ds_seg = database.create_dataset_entry(f"test_seg_{ts}", [], time.time(), export_format="yolo_v8_seg")
+    try:
+        r_seg = agent_hub.execute_tool("z2yy_get_dataset_analysis", {"dataset_uuid": ds_seg})
+        assert_true(r_seg.get("success") is True, "Segmentation analysis accepted")
+        assert_true(r_seg.get("result", {}).get("task_type") == "segmentation", "task_type is segmentation")
+    finally:
+        database.delete_dataset(ds_seg)
+
+
+def ensure_test_server(base_url="http://127.0.0.1:5000"):
+    try:
+        req = urllib.request.Request(f"{base_url}/api/agent/tools")
+        with urllib.request.urlopen(req, timeout=1) as resp:
+            if resp.status == 200:
+                return None
+    except Exception:
+        pass
+
+    print("[SETUP] Test server offline on 127.0.0.1:5000. Spawning background server...")
+    proc = subprocess.Popen([sys.executable, "app.py", "--no-gui"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    start_t = time.time()
+    while time.time() - start_t < 35:
+        try:
+            req = urllib.request.Request(f"{base_url}/api/agent/tools")
+            with urllib.request.urlopen(req, timeout=1) as resp:
+                if resp.status == 200:
+                    print(f"[SETUP] Test server ready in {time.time() - start_t:.1f}s.")
+                    return proc
+        except Exception:
+            time.sleep(0.5)
+    proc.terminate()
+    raise RuntimeError("Failed to start background test server within 35 seconds.")
+
+
 if __name__ == "__main__":
     print("\n" + "#"*70)
     print("STARTING ZERO2YOLOYARD AGENT SUBSYSTEM TEST SUITE")
     print("#"*70)
 
-    test_registry_integrity()
-    test_agent_rest_endpoints()
-    test_agent_cli_dispatcher()
-    test_autonomous_workflow_lifecycle()
+    server_proc = None
+    try:
+        server_proc = ensure_test_server(BASE_URL)
+        test_registry_integrity()
+        test_agent_rest_endpoints()
+        test_agent_cli_dispatcher()
+        test_autonomous_workflow_lifecycle()
+        test_dataset_analysis_task_constraints()
 
-    print("\n" + "#"*70)
-    print("ALL AGENT SUBSYSTEM AUDITS PASSED PERFECTLY (100% GREEN)")
-    print("#"*70 + "\n")
+        print("\n" + "#"*70)
+        print("ALL AGENT SUBSYSTEM AUDITS PASSED PERFECTLY (100% GREEN)")
+        print("#"*70 + "\n")
+    finally:
+        if server_proc:
+            print("[TEARDOWN] Shutting down spawned test server...")
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=5)
+            except Exception:
+                server_proc.kill()

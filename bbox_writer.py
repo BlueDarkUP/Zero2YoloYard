@@ -51,18 +51,18 @@ def validate_bboxes_text(s):
         return ""
     lines = s.split("\n")
     for line in lines:
-        if len(line.strip()) > 0:
+        line_s = line.strip()
+        if len(line_s) > 0:
             try:
-                parts = line.strip().split(',', 4)
-                if len(parts) != 5:
-                    raise ValueError("Line does not have enough parts for rect and label.")
-                rect_str = parts[:4]
-                np.array(rect_str, dtype=float).astype(int)
+                rects, labels, _ = convert_text_to_rects_and_labels(line_s)
+                if not rects or not labels:
+                    raise ValueError("Line does not have valid rect coordinates and label.")
             except Exception as e:
                 message = f"Error: Line '{line}' is not a valid bbox format. Details: {e}"
                 logging.critical(message)
                 raise ValueError(message)
     return s
+
 
 def convert_text_to_rects_and_labels(bboxes_text):
     rects = []
@@ -75,6 +75,18 @@ def convert_text_to_rects_and_labels(bboxes_text):
     for line in lines:
         try:
             parts = line.strip().split(',', 5)
+            if len(parts) < 5:
+                sp = line.strip().split()
+                if len(sp) >= 5:
+                    try:
+                        float(sp[0])
+                        parts = [sp[0], sp[1], sp[2], sp[3], sp[4]]
+                        if len(sp) > 5:
+                            parts.append(sp[5])
+                    except ValueError:
+                        parts = [sp[1], sp[2], sp[3], sp[4], sp[0]]
+                        if len(sp) > 5:
+                            parts.append(sp[5])
             if len(parts) < 5:
                 logging.warning(f"Skipping malformed bbox line (not enough parts): '{line}'")
                 continue

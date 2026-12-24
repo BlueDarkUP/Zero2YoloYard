@@ -65,6 +65,13 @@ DEFAULT_SETTINGS = {
     "video_max_resolution": 1080,  # 抽帧图片最大边限制 (0 为不缩放, 720, 1080, 1440, 2160)
     "frame_extraction_jpeg_quality": 85,  # 抽帧保存 JPEG 压缩画质 (10 ~ 100)
     "auto_cleanup_frames": False,  # 导出后是否自动清理未标注孤儿帧
+    # --- 9b. 视频 GOP 索引 / 按需分块解码 ---
+    "video_ingest_mode": "indexed",  # "indexed" (raw video + GOP index) or "frames"
+    "video_chunk_size": 16,  # frames per browser chunk
+    "video_jpeg_quality": 88,  # on-demand frame/chunk JPEG quality
+    "video_chunk_cache_mb": 256,  # hot memory chunk cache budget
+    "video_disk_cache_mb": 4096,  # disk chunk cache budget
+    "video_prefetch_chunks": 2,  # chunks to prefetch around the playhead
 
     # --- 10. 标注画板交互与人机工程 (Canvas Ergonomics) ---
     "default_annotation_mode": "manual",  # "manual", "sam", "lam", "smart_select"

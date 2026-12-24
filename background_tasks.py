@@ -140,6 +140,7 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
 
                                 for j, p in enumerate(predictions):
                                     poly = p.get('polygon', [])
+                                    holes = p.get('holes', [])
                                     if poly and len(poly) >= 3:
                                         pts = [[float(pt[0]), float(pt[1])] for pt in poly]
                                     else:
@@ -148,7 +149,13 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                                         pts = [[float(x1), float(y1)], [float(x2), float(y1)], [float(x2), float(y2)], [float(x1), float(y2)]]
 
                                     obj_id = f"poly_{int(time.time()*1000)}_{j}"
-                                    ann_data.objects.append(AnnotationObject(id=obj_id, type='polygon', label=class_name, points=pts))
+                                    ann_data.objects.append(AnnotationObject(
+                                        id=obj_id,
+                                        type='polygon',
+                                        label=class_name,
+                                        points=pts,
+                                        holes=holes
+                                    ))
 
                                 database.save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
                             elif annotation_type == 'classification':
@@ -339,6 +346,63 @@ def start_sam2_batch_tracking_task(video_uuid, tracker_uuid, start_frame, end_fr
             del active_tasks[video_uuid]
         logging.info(f"Batch tracking task for {tracker_uuid} cleaned up.")
 
+def import_indexed_video_task(video_uuid, chunk_size=16):
+    """Fast import for large videos: raw video + GOP index, no frame extraction."""
+    from video_index import get_video_index_service
+
+    if active_tasks.get(video_uuid):
+        logging.warning(f"Import/index for {video_uuid} is already running.")
+        return
+    active_tasks[video_uuid] = 'INDEXING'
+    video_path = file_storage.get_video_path(video_uuid)
+    try:
+        database.update_video_status(video_uuid, 'INDEXING', 'Building GOP index...')
+        database.set_video_index_status(video_uuid, 'BUILDING', chunk_size=int(chunk_size or 16))
+        service = get_video_index_service()
+        summary = service.finalize_indexed_video(video_uuid, video_path=video_path)
+        logging.info(
+            f"Indexed video {video_uuid}: {summary['frame_count']} frames, "
+            f"{summary.get('keyframe_count')} keyframes in {summary.get('build_seconds')}s"
+        )
+    except Exception as e:
+        logging.error(f"Error building GOP index for {video_uuid}: {e}", exc_info=True)
+        database.set_video_index_status(video_uuid, 'FAILED')
+        database.update_video_status(video_uuid, 'FAILED', f"Indexing failed: {e}")
+    finally:
+        if active_tasks.get(video_uuid) == 'INDEXING':
+            del active_tasks[video_uuid]
+
+
+def import_annotations_task(job_uuid, format_key, source_path, options=None):
+    """Run an industrial-format import in the background and record its job."""
+    options = dict(options or {})
+    cleanup_path = options.pop("_cleanup_path", None)
+    try:
+        database.update_import_job(job_uuid, status="RUNNING", message="Parsing annotations...")
+        import formats.service as import_service
+        result = import_service.import_from_source(format_key, source_path, options)
+        database.update_import_job(
+            job_uuid, status="COMPLETED", message="Import completed",
+            result=result, warnings=result.get("warnings", []))
+        logging.info(
+            f"Annotation import {job_uuid} completed: format={result.get('resolved_format')} "
+            f"videos={result.get('video_count')} frames={result.get('frames_imported')}"
+        )
+    except Exception as exc:
+        logging.error(f"Annotation import {job_uuid} failed: {exc}", exc_info=True)
+        database.update_import_job(job_uuid, status="FAILED", message=str(exc))
+    finally:
+        if cleanup_path and os.path.exists(cleanup_path):
+            try:
+                if os.path.isdir(cleanup_path):
+                    shutil.rmtree(cleanup_path, ignore_errors=True)
+                else:
+                    os.remove(cleanup_path)
+            except OSError:
+                pass
+        active_tasks.pop(f"import:{job_uuid}", None)
+
+
 def extract_frames_task(video_uuid, frame_interval=1):
     if active_tasks.get(video_uuid) == 'EXTRACTING':
         logging.warning(f"Extraction for {video_uuid} is already running.")
@@ -427,12 +491,21 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
     logging.info(f"Starting pre-annotation for video {video_uuid} with options: {options}")
 
     try:
-        confidence_threshold = options['confidence']
-        start_frame = options['start_frame']
-        end_frame = options['end_frame']
-        merge_strategy = options['merge_strategy']
+        if isinstance(options, (int, float)):
+            options = {'confidence': float(options)}
+        elif not isinstance(options, dict):
+            options = {}
 
+        confidence_threshold = float(options.get('confidence', 0.5))
         video = database.get_video_entity(video_uuid)
+        if not video:
+            logging.error(f"Pre-annotation failed: Video {video_uuid} not found.")
+            return
+
+        start_frame = int(options.get('start_frame', 0))
+        end_frame = int(options.get('end_frame', max(0, (video.get('frame_count') or 1) - 1)))
+        merge_strategy = options.get('merge_strategy', 'overwrite')
+
         model_info = database.get_model_entity(model_uuid)
         model_type = model_info['model_type']  # float32, float16, int8, uint8 等
 
@@ -547,7 +620,7 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
             bboxes_text_lines = []
             ann_data = AnnotationData()
             has_masks = False
-
+            has_obb = False
             has_probs = False
             if is_pt:
                 results = yolo_model(frame_rgb, conf=confidence_threshold, verbose=False)
@@ -557,10 +630,12 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                     masks_data = getattr(res0, 'masks', None)
                     kpts_data = getattr(res0, 'keypoints', None)
                     probs_data = getattr(res0, 'probs', None)
+                    obb_data = getattr(res0, 'obb', None)
 
                     has_masks = masks_data is not None and getattr(masks_data, 'xy', None) is not None and len(masks_data.xy) > 0
                     has_kpts = kpts_data is not None and getattr(kpts_data, 'xy', None) is not None and len(kpts_data.xy) > 0
                     has_probs = probs_data is not None and getattr(probs_data, 'top1', None) is not None
+                    has_obb = obb_data is not None and getattr(obb_data, 'xyxyxyxy', None) is not None and len(obb_data.xyxyxyxy) > 0
 
                     if has_probs and (boxes_data is None or len(boxes_data) == 0):
                         # YOLO Classification (.pt) Model
@@ -570,6 +645,55 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                             c_name = labels[top1_idx] if top1_idx < len(labels) else f"class_{top1_idx}"
                             if c_name not in ann_data.classifications:
                                 ann_data.classifications.append(c_name)
+                    elif has_obb:
+                        # Ultralytics YOLO-OBB (.pt) Model
+                        xyxyxyxy = obb_data.xyxyxyxy.cpu().numpy()
+                        xywhr = getattr(obb_data, 'xywhr', None)
+                        xywhr_np = xywhr.cpu().numpy() if xywhr is not None and hasattr(xywhr, 'cpu') else None
+                        conf = obb_data.conf.cpu().numpy()
+                        cls = obb_data.cls.cpu().numpy()
+
+                        for j in range(len(xyxyxyxy)):
+                            corners = xyxyxyxy[j].tolist()
+                            score = float(conf[j])
+                            class_id = int(cls[j])
+                            object_name = labels[class_id] if class_id < len(labels) else f"class_{class_id}"
+
+                            xs = [pt[0] for pt in corners]
+                            ys = [pt[1] for pt in corners]
+                            xmin = int(max(0, min(xs)))
+                            ymin = int(max(0, min(ys)))
+                            xmax = int(min(imW, max(xs)))
+                            ymax = int(min(imH, max(ys)))
+
+                            if xywhr_np is not None and j < len(xywhr_np):
+                                cx, cy, w, h, r = xywhr_np[j].tolist()
+                                angle_deg = float(np.degrees(r)) % 180.0
+                            else:
+                                cx, cy = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax)
+                                w, h = float(xmax - xmin), float(ymax - ymin)
+                                angle_deg = 0.0
+
+                            obb_info_dict = {
+                                'corners': corners,
+                                'cx': round(cx, 2),
+                                'cy': round(cy, 2),
+                                'w': round(w, 2),
+                                'h': round(h, 2),
+                                'angle_deg': round(angle_deg, 2)
+                            }
+
+                            c_str = "|".join(f"{pt[0]:.1f};{pt[1]:.1f}" for pt in corners) + f"|{angle_deg:.1f}"
+                            bboxes_text_lines.append(f"{xmin},{ymin},{xmax},{ymax},{object_name},obb_{j},{c_str}")
+
+                            ann_data.objects.append(AnnotationObject(
+                                id=f"obb_{int(time.time()*1000)}_{j}",
+                                type='obb',
+                                label=object_name,
+                                points=corners,
+                                angle_deg=angle_deg,
+                                obb=obb_info_dict
+                            ))
                     elif boxes_data is not None and len(boxes_data) > 0:
                         xyxy = boxes_data.xyxy.cpu().numpy()
                         conf = boxes_data.conf.cpu().numpy()
@@ -618,18 +742,42 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                                     bbox=[xmin, ymin, xmax, ymax],
                                     keypoints=kpt_objects
                                 ))
-                            elif has_masks and j < len(masks_data.xy):
-                                pts = masks_data.xy[j]
-                                poly_pts = []
-                                if len(pts) >= 3:
-                                    poly_pts = [[float(max(0, min(imW, pt[0]))), float(max(0, min(imH, pt[1])))] for pt in pts]
-                                else:
+                            elif has_masks:
+                                poly_pts, holes_pts = [], []
+                                if hasattr(masks_data, 'data') and masks_data.data is not None and j < len(masks_data.data):
+                                    try:
+                                        from annotation_model import mask_to_polygon_and_holes
+                                        mask_u8 = (masks_data.data[j].cpu().numpy() > 0.5).astype(np.uint8)
+                                        if mask_u8.shape[0] != imH or mask_u8.shape[1] != imW:
+                                            mask_u8 = cv2.resize(mask_u8, (imW, imH), interpolation=cv2.INTER_NEAREST)
+                                        poly_pts, holes_pts = mask_to_polygon_and_holes(mask_u8)
+                                    except Exception:
+                                        poly_pts, holes_pts = [], []
+
+                                if not poly_pts and j < len(masks_data.xy):
+                                    pts = masks_data.xy[j]
+                                    if len(pts) >= 3:
+                                        poly_pts = [[float(max(0, min(imW, pt[0]))), float(max(0, min(imH, pt[1])))] for pt in pts]
+
+                                if not poly_pts or len(poly_pts) < 3:
                                     poly_pts = [[float(xmin), float(ymin)], [float(xmax), float(ymin)], [float(xmax), float(ymax)], [float(xmin), float(ymax)]]
+
                                 ann_data.objects.append(AnnotationObject(
                                     id=f"poly_{int(time.time()*1000)}_{j}",
                                     type='polygon',
                                     label=object_name,
-                                    points=poly_pts
+                                    points=poly_pts,
+                                    holes=holes_pts
+                                ))
+                            elif annotation_type == 'obb':
+                                corners = [[float(xmin), float(ymin)], [float(xmax), float(ymin)], [float(xmax), float(ymax)], [float(xmin), float(ymax)]]
+                                ann_data.objects.append(AnnotationObject(
+                                    id=f"obb_{int(time.time()*1000)}_{j}",
+                                    type='obb',
+                                    label=object_name,
+                                    points=corners,
+                                    angle_deg=0.0,
+                                    obb={'corners': corners, 'cx': round((xmin+xmax)/2.0, 2), 'cy': round((ymin+ymax)/2.0, 2), 'w': round(float(xmax-xmin), 2), 'h': round(float(ymax-ymin), 2), 'angle_deg': 0.0}
                                 ))
                             else:
                                 ann_data.objects.append(AnnotationObject(
@@ -683,15 +831,25 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                             bboxes_text_lines.append(f"{xmin},{ymin},{xmax},{ymax},{object_name}")
 
                             poly_pts = [[float(xmin), float(ymin)], [float(xmax), float(ymin)], [float(xmax), float(ymax)], [float(xmin), float(ymax)]]
-                            obj_id = f"poly_{int(time.time()*1000)}_{j}"
-                            ann_data.objects.append(AnnotationObject(
-                                id=obj_id,
-                                type='polygon',
-                                label=object_name,
-                                points=poly_pts
-                            ))
+                            if annotation_type == 'obb':
+                                ann_data.objects.append(AnnotationObject(
+                                    id=f"obb_{int(time.time()*1000)}_{j}",
+                                    type='obb',
+                                    label=object_name,
+                                    points=poly_pts,
+                                    angle_deg=0.0,
+                                    obb={'corners': poly_pts, 'cx': round((xmin+xmax)/2.0, 2), 'cy': round((ymin+ymax)/2.0, 2), 'w': round(float(xmax-xmin), 2), 'h': round(float(ymax-ymin), 2), 'angle_deg': 0.0}
+                                ))
+                            else:
+                                obj_id = f"poly_{int(time.time()*1000)}_{j}"
+                                ann_data.objects.append(AnnotationObject(
+                                    id=obj_id,
+                                    type='polygon',
+                                    label=object_name,
+                                    points=poly_pts
+                                ))
 
-            if annotation_type in ['classification', 'segmentation', 'pose'] or has_masks or has_kpts or has_probs or bool(ann_data.classifications):
+            if annotation_type in ['classification', 'segmentation', 'pose', 'obb'] or has_masks or has_kpts or has_probs or has_obb or bool(ann_data.classifications):
                 json_str = ann_data.to_json()
                 database.save_frame_annotations(video_uuid, frame_info['frame_number'], json_str)
             else:
@@ -861,23 +1019,64 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         if not frames_to_include:
             raise ValueError("No labeled frames were found in the selected videos.")
 
+        # Indexed videos store only the raw video + GOP index.  Materialize the
+        # requested annotated frames before any exporter reads frame_path.
+        from video_index import get_video_index_service
+        indexed_frames = {}
+        for frame_info in frames_to_include:
+            vu = frame_info["video_uuid"]
+            indexed_frames.setdefault(vu, []).append(int(frame_info["frame_number"]))
+        for vu, frame_numbers in indexed_frames.items():
+            video_meta = database.get_video_entity(vu) or {}
+            if video_meta.get("storage_mode") == 'video':
+                database.update_dataset_status(
+                    dataset_uuid, status="PROCESSING",
+                    message=f"Decoding {len(frame_numbers)} indexed frames...")
+                get_video_index_service().materialize_frames(vu, frame_numbers)
+
         sorted_labels = sorted(list(all_labels))
         logging.info(f"Dataset classes (sorted): {sorted_labels}")
 
         dataset_dir = file_storage.get_dataset_dir(dataset_uuid)
-        
-        exporter = ExporterRegistry.get(export_format)
-        exporter.export(
-            export_dir=dataset_dir,
-            frames_data=frames_to_include,
-            class_list=sorted_labels,
-            dataset_uuid=dataset_uuid,
-            eval_percent=eval_percent,
-            test_percent=test_percent,
-            augmentation_options=augmentation_options,
-            export_options=export_options,
-            multilabel_strategy=export_options.get('multilabel_strategy', 'first')
-        )
+
+        # Per-class custom attribute schemas are exported with CVAT/KITTI/etc.
+        attribute_schemas = {}
+        for vu in video_uuids:
+            attribute_schemas.update(database.get_all_class_attribute_schemas(video_uuid=vu))
+
+        try:
+            exporter = ExporterRegistry.get(export_format)
+        except ValueError:
+            exporter = None
+
+        if exporter is not None:
+            exporter.export(
+                export_dir=dataset_dir,
+                frames_data=frames_to_include,
+                class_list=sorted_labels,
+                dataset_uuid=dataset_uuid,
+                eval_percent=eval_percent,
+                test_percent=test_percent,
+                augmentation_options=augmentation_options,
+                export_options=export_options,
+                multilabel_strategy=export_options.get('multilabel_strategy', 'first')
+            )
+        else:
+            # Format is provided by the industrial importer/exporter registry.
+            import formats
+            formats.export_dataset(
+                export_format,
+                dataset_dir,
+                frames_to_include,
+                sorted_labels,
+                dataset_uuid=dataset_uuid,
+                eval_percent=eval_percent,
+                test_percent=test_percent,
+                augmentation_options=augmentation_options,
+                export_options=export_options,
+                attribute_schemas=attribute_schemas,
+                annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
+            )
 
         database.update_dataset_status(dataset_uuid, status="PROCESSING", message="Creating ZIP archive...")
         zip_path_base = os.path.join(config.STORAGE_DIR, 'datasets', dataset_uuid)
@@ -1013,4 +1212,18 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
     finally:
         for vu in video_uuids:
             if active_tasks.get(vu) == task_uuid:
-                del active_tasks[vu]
+                del active_tasks[vu]
+
+
+def stop_tracking(tracker_uuid):
+    if tracker_uuid in tracking_sessions:
+        tracking_sessions[tracker_uuid]['stop_requested'] = True
+        return True
+    return False
+
+
+# Compatibility aliases for AgentHub & submodules
+tracked_bboxes_results = tracking_sessions
+sam2_tracking_task = start_sam2_tracking_task
+pre_annotate_task = pre_annotate_video_task
+

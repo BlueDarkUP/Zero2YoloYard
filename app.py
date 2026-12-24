@@ -6,8 +6,9 @@ import os
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
 
+import functools
 import flask
-from flask import Response, request, jsonify, render_template, send_from_directory, send_file
+from flask import Response, request, jsonify, render_template, send_from_directory, send_file, session, redirect, url_for, g
 import os
 import time
 import json
@@ -18,6 +19,7 @@ import cv2
 import numpy as np
 import base64
 from collections import Counter, defaultdict
+from typing import Any, Dict, List, Optional
 from skimage import io as skio
 import itertools
 import random
@@ -31,7 +33,13 @@ import file_storage
 import background_tasks
 import ai_models
 import local_model_manager
+import video_index
+from annotation_model import (
+    AnnotationData, AnnotationObject, normalize_attribute_schema,
+    DEFAULT_ATTRIBUTE_SCHEMA, ellipse_to_polygon, polyline_length,
+)
 from bbox_writer import validate_bboxes_text, convert_text_to_rects_and_labels, extract_labels
+from dataset_health import evaluate_dataset_health
 from concurrent.futures import ThreadPoolExecutor
 from colorama import Fore, Style, init
 import webview
@@ -104,9 +112,70 @@ if getattr(sys, 'frozen', False):
     )
 else:
     app = flask.Flask(__name__)
-app.secret_key = os.urandom(24)
+app.secret_key = os.environ.get('Z2Y_SECRET_KEY', 'zero2yoloyard_commercial_pro_secret_key_2026')
 APP_BOOT_ID = uuid.uuid4().hex
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(threadName)s - %(message)s')
+
+
+# ==================== RBAC & AUTHENTICATION INFRASTRUCTURE ====================
+
+def get_current_user():
+    """
+    Resolves authenticated user from session or Bearer Authorization token.
+    """
+    # 1. Flask session
+    if 'user' in session:
+        u = database.get_user_by_username(session['user'].get('username', ''))
+        if u and u.get('is_active', 1):
+            return u
+        session.pop('user', None)
+
+    # 2. Authorization header (Bearer <token_or_username>)
+    auth = request.headers.get('Authorization', '')
+    if auth.startswith('Bearer '):
+        token = auth[7:].strip()
+        u = database.get_user_by_username(token)
+        if u and u.get('is_active', 1):
+            return u
+
+    return None
+
+
+def login_required(f):
+    @functools.wraps(f)
+    def decorated_function(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            if request.is_json or request.path.startswith('/api/'):
+                return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
+            return redirect(url_for('login_view', next=request.url))
+        g.user = user
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def roles_required(*roles):
+    def decorator(f):
+        @functools.wraps(f)
+        def decorated_function(*args, **kwargs):
+            user = get_current_user()
+            if not user:
+                if request.is_json or request.path.startswith('/api/'):
+                    return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
+                return redirect(url_for('login_view', next=request.url))
+            if user.get('role') not in roles and user.get('role') != 'admin':
+                return jsonify({'success': False, 'message': f'Access forbidden. Required role: {", ".join(roles)}.'}), 403
+            g.user = user
+            return f(*args, **kwargs)
+        return decorated_function
+    return decorator
+
+
+@app.context_processor
+def inject_user_context():
+    user = get_current_user()
+    return {'current_user': user}
+
 
 with app.app_context():
     try:
@@ -161,7 +230,7 @@ def calculate_iou(boxA, boxB):
 
 
 def generate_mosaic_previews(sample_pool, selected_video_uuid, selected_frame_number):
-    all_labels = database.get_all_class_labels()
+    all_labels = database.get_all_class_labels(video_uuid=selected_video_uuid)
     class_map = {name: i for i, name in enumerate(all_labels)}
 
     image_infos = []
@@ -413,7 +482,7 @@ def label_video():
     if not video_entity:
         return "Associated video not found.", 404
 
-    first_frame_url = f"/media/frames/{video_entity['video_uuid']}/frame_{task_entity['start_frame']:05d}.jpg"
+    first_frame_url = f"/api/frame/{video_entity['video_uuid']}/{task_entity['start_frame']}.jpg"
     settings = settings_manager.load_settings()
 
     return render_template('labelVideo.html',
@@ -430,7 +499,174 @@ def label_video():
 
 @app.route('/media/<path:path>')
 def send_media(path):
+    full_path = os.path.join(config.STORAGE_DIR, path)
+    if not os.path.exists(full_path):
+        # Indexed videos have no extracted JPEGs.  Decode the requested frame
+        # from the GOP manifest on demand.
+        normalized = path.replace('\\', '/')
+        if normalized.startswith('frames/'):
+            parts = normalized.split('/')
+            if len(parts) >= 3:
+                video_uuid = parts[1]
+                filename = parts[2]
+                import re
+                match = re.match(r'frame_(\d+)\.jpg$', filename)
+                if match:
+                    try:
+                        data = video_index.get_video_index_service().get_frame_jpeg(
+                            video_uuid, int(match.group(1)))
+                        return Response(data, mimetype='image/jpeg',
+                                        headers={'Cache-Control': 'private, max-age=3600'})
+                    except Exception as exc:
+                        logging.debug(f"On-demand frame decode failed for {path}: {exc}")
+        return "Media not found", 404
     return send_from_directory(config.STORAGE_DIR, path)
+
+
+@app.route('/api/frame/<video_uuid>/<int:frame_number>.jpg', methods=['GET'])
+def api_video_frame(video_uuid, frame_number):
+    """Serve a single frame for either extracted or indexed videos."""
+    video = database.get_video_entity(video_uuid)
+    if not video:
+        return "Video not found", 404
+    etag = f'"{video_uuid}-{frame_number}-{video.get("indexed_at_ms") or 0}"'
+    if request.headers.get('If-None-Match') == etag:
+        return Response(status=304)
+    if (video.get('storage_mode') or 'frames') == 'video':
+        try:
+            data = video_index.get_video_index_service().get_frame_jpeg(video_uuid, frame_number)
+        except Exception as exc:
+            logging.warning(f"Failed to serve indexed frame {video_uuid}/{frame_number}: {exc}")
+            return "Frame not available", 404
+        return Response(data, mimetype='image/jpeg', headers={
+            'Cache-Control': 'private, max-age=3600', 'ETag': etag,
+            'X-Z2YY-Storage-Mode': 'video',
+        })
+    frame_path = file_storage.get_frame_path(video_uuid, frame_number)
+    if not os.path.exists(frame_path):
+        return "Frame not found", 404
+    response = send_file(frame_path, mimetype='image/jpeg', conditional=True)
+    response.headers['ETag'] = etag
+    response.headers['X-Z2YY-Storage-Mode'] = 'frames'
+    return response
+
+
+@app.route('/api/videos/<video_uuid>/chunks/<int:chunk_index>', methods=['GET'])
+def api_video_chunk(video_uuid, chunk_index):
+    """Return a packed chunk (small binary bundle of JPEG frames)."""
+    video = database.get_video_entity(video_uuid)
+    if not video:
+        return jsonify({'success': False, 'message': 'Video not found'}), 404
+    try:
+        data = video_index.get_video_index_service().get_chunk_bytes(video_uuid, chunk_index)
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 404
+    etag = f'"{video_uuid}-chunk-{chunk_index}-{len(data)}"'
+    if request.headers.get('If-None-Match') == etag:
+        return Response(status=304)
+    return Response(data, mimetype='application/octet-stream', headers={
+        'Cache-Control': 'private, max-age=3600',
+        'ETag': etag,
+        'X-Z2YY-Chunk-Index': str(chunk_index),
+        'X-Z2YY-Chunk-Bytes': str(len(data)),
+        'X-Z2YY-Storage-Mode': video.get('storage_mode') or 'frames',
+    })
+
+
+@app.route('/api/videos/<video_uuid>/chunks/<int:chunk_index>/json', methods=['GET'])
+def api_video_chunk_json(video_uuid, chunk_index):
+    """Debug/inspection variant of the chunk endpoint (base64 frames)."""
+    try:
+        header, frames = video_index.get_video_index_service().get_chunk(video_uuid, chunk_index)
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 404
+    import base64
+    header = dict(header)
+    header['success'] = True
+    header['frames_b64'] = [base64.b64encode(f).decode('ascii') for f in frames]
+    return jsonify(header)
+
+
+@app.route('/api/videos/<video_uuid>/prefetch', methods=['POST'])
+def api_video_prefetch(video_uuid):
+    data = request.get_json(silent=True) or {}
+    try:
+        count = int(data.get('count', 32))
+        start = int(data.get('start_frame', 0))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid start_frame/count'}), 400
+    try:
+        result = video_index.get_video_index_service().warm_frames(video_uuid, start, count)
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 404
+    result['success'] = True
+    return jsonify(result)
+
+
+@app.route('/api/videos/<video_uuid>/index', methods=['GET'])
+def api_video_index_info(video_uuid):
+    video = database.get_video_entity(video_uuid)
+    if not video:
+        return jsonify({'success': False, 'message': 'Video not found'}), 404
+    db_index = database.get_video_index(video_uuid)
+    info = {
+        'success': True,
+        'video_uuid': video_uuid,
+        'storage_mode': video.get('storage_mode') or 'frames',
+        'index_status': video.get('index_status'),
+        'chunk_size': video.get('chunk_size') or 16,
+        'db_index': db_index,
+    }
+    try:
+        manifest = video_index.get_video_index_service().get_manifest(video_uuid, auto_build=False)
+        info['index'] = manifest.summary()
+        info['index']['chunk_count'] = video_index.get_video_index_service().chunk_count(video_uuid)
+    except Exception as exc:
+        info['index_error'] = str(exc)
+    return jsonify(info)
+
+
+@app.route('/api/videos/<video_uuid>/rebuild_index', methods=['POST'])
+def api_video_rebuild_index(video_uuid):
+    if not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found'}), 404
+    try:
+        summary = video_index.get_video_index_service().build_index(video_uuid, force=True)
+        return jsonify({'success': True, 'index': summary})
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 500
+
+
+@app.route('/api/videos/<video_uuid>/cache_stats', methods=['GET'])
+def api_video_cache_stats(video_uuid):
+    return jsonify({
+        'success': True,
+        **video_index.get_video_index_service().stats(video_uuid)
+    })
+
+
+@app.route('/api/frames/<video_uuid>/<int:frame_number>/pointcloud', methods=['POST', 'GET'])
+def api_frame_pointcloud(video_uuid, frame_number):
+    if not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found'}), 404
+    if request.method == 'GET':
+        path = database.get_frame_pointcloud_path(video_uuid, frame_number)
+        if not path or not os.path.exists(path):
+            return jsonify({'success': False, 'message': 'Point cloud not found'}), 404
+        return send_file(path, as_attachment=False)
+    upload = request.files.get('pointcloud') or request.files.get('file')
+    if not upload:
+        return jsonify({'success': False, 'message': 'No point cloud file provided'}), 400
+    ext = os.path.splitext(upload.filename or '')[1].lower()
+    if ext not in ('.pcd', '.ply', '.bin', '.xyz', '.las'):
+        return jsonify({'success': False, 'message': f'Unsupported point cloud extension: {ext}'}), 400
+    dest = file_storage.get_pointcloud_path(video_uuid, frame_number, ext)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    upload.save(dest)
+    database.set_frame_pointcloud_path(video_uuid, frame_number, dest)
+    return jsonify({'success': True, 'path': dest, 'frame_number': frame_number,
+                    'size': os.path.getsize(dest)})
+
 
 
 @app.route('/media/annotated_frame/<video_uuid>/<int:frame_number>.jpg')
@@ -438,43 +674,70 @@ def serve_annotated_frame(video_uuid, frame_number):
     try:
         frame_path = file_storage.get_frame_path(video_uuid, frame_number)
         if not os.path.exists(frame_path):
+            frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
+        if not os.path.exists(frame_path):
             return "Frame not found", 404
         image = cv2.imread(frame_path)
         if image is None:
             return "Could not read frame image", 500
 
-        frames = database.get_video_frames(video_uuid)
-        frame_item = next((f for f in frames if f['frame_number'] == frame_number), None)
+        frame_item = database.get_frame_row(video_uuid, frame_number)
 
         if frame_item:
             if frame_item.get('annotations_json') and frame_item['annotations_json'].strip():
                 from annotation_model import AnnotationData
                 ann_data = AnnotationData.from_json(frame_item['annotations_json'])
-                for obj in ann_data.objects:
+                for obj in ann_data.sorted_objects():
                     color = string_to_color_bgr(obj.label)
-
-                    if obj.type == 'polygon' and obj.polygon:
-                        pts = np.array(obj.polygon, np.int32).reshape((-1, 1, 2))
+                    label = obj.label
+                    if obj.occluded:
+                        label = f"{label} (occluded)"
+                    if obj.type == 'bbox' and obj.bbox:
+                        x1, y1, x2, y2 = map(int, obj.bbox)
+                        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+                    elif obj.type == 'polygon' and obj.polygon:
+                        pts = np.array(obj.get_effective_polygon(), np.int32).reshape((-1, 1, 2))
                         cv2.polylines(image, [pts], isClosed=True, color=color, thickness=2)
-
                         overlay = image.copy()
                         cv2.fillPoly(overlay, [pts], color)
                         cv2.addWeighted(overlay, 0.35, image, 0.65, 0, image)
+                    elif obj.type == 'polyline' and obj.points:
+                        pts = np.array(obj.points, np.int32).reshape((-1, 1, 2))
+                        cv2.polylines(image, [pts], isClosed=False, color=color, thickness=3)
+                    elif obj.type == 'points' and obj.points:
+                        for pt in obj.points:
+                            cv2.circle(image, (int(pt[0]), int(pt[1])), 4, color, -1)
+                            cv2.circle(image, (int(pt[0]), int(pt[1])), 6, (255, 255, 255), 1)
+                    elif obj.type == 'ellipse' and obj.ellipse:
+                        cx, cy = int(obj.ellipse.get('cx', 0)), int(obj.ellipse.get('cy', 0))
+                        rx, ry = int(obj.ellipse.get('rx', 0)), int(obj.ellipse.get('ry', 0))
+                        angle = float(obj.ellipse.get('rotation', 0) or 0)
+                        cv2.ellipse(image, (cx, cy), (max(1, rx), max(1, ry)), angle, 0, 360, color, 2)
+                    elif obj.type == 'obb' and obj.points:
+                        pts = np.array(obj.points[:4], np.int32).reshape((-1, 1, 2))
+                        cv2.polylines(image, [pts], isClosed=True, color=color, thickness=2)
+                    elif obj.type == 'cuboid' and obj.points and len(obj.points) >= 8:
+                        pts = np.array(obj.points[:8], np.int32).reshape((-1, 1, 2))
+                        edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4),
+                                 (0, 4), (1, 5), (2, 6), (3, 7)]
+                        for a, b in edges:
+                            cv2.line(image, tuple(pts[a][0]), tuple(pts[b][0]), color, 2)
+                    elif obj.type == 'keypoint' and obj.keypoints:
+                        for kp in obj.keypoints:
+                            if kp.get('v', 2) > 0:
+                                cv2.circle(image, (int(kp.get('x', 0)), int(kp.get('y', 0))), 4, color, -1)
 
-                        x_min = int(np.min(pts[:, 0, 0]))
-                        y_min = int(np.min(pts[:, 0, 1]))
-                        (text_w, text_h), _ = cv2.getTextSize(obj.label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                        cv2.rectangle(image, (x_min, max(0, y_min - text_h - 5)), (x_min + text_w, y_min), color, -1)
-                        cv2.putText(image, obj.label, (x_min, max(text_h, y_min - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                                     (255, 255, 255), 1)
-
-                    elif obj.type == 'bbox' and obj.bbox:
-                        x1, y1, x2, y2 = map(int, obj.bbox)
-                        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
-                        (text_w, text_h), _ = cv2.getTextSize(obj.label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                        cv2.rectangle(image, (x1, max(0, y1 - text_h - 5)), (x1 + text_w, y1), color, -1)
-                        cv2.putText(image, obj.label, (x1, max(text_h, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                                     (255, 255, 255), 1)
+                    bbox_for_label = obj.get_bbox()
+                    if bbox_for_label:
+                        x1, y1 = int(bbox_for_label[0]), int(bbox_for_label[1])
+                    elif obj.points:
+                        x1, y1 = int(obj.points[0][0]), int(obj.points[0][1])
+                    else:
+                        continue
+                    (text_w, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                    cv2.rectangle(image, (x1, max(0, y1 - text_h - 5)), (x1 + text_w, y1), color, -1)
+                    cv2.putText(image, label, (x1, max(text_h, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                                (255, 255, 255), 1)
 
             elif frame_item.get('bboxes_text') and frame_item['bboxes_text'].strip():
                 rects, labels, _ = convert_text_to_rects_and_labels(frame_item['bboxes_text'])
@@ -509,6 +772,19 @@ def list_videos():
     })
 
 
+@app.route('/api/videos/<video_uuid>/keyframes', methods=['GET'])
+def get_video_keyframes(video_uuid):
+    frames = database.get_annotated_video_frames(video_uuid)
+    keyframe_numbers = sorted(list(set(f['frame_number'] for f in frames)))
+    return jsonify({
+        'success': True,
+        'video_uuid': video_uuid,
+        'keyframes': keyframe_numbers,
+        'count': len(keyframe_numbers)
+    })
+
+
+
 @app.route('/uploadVideo', methods=['POST'])
 def upload_video():
     desc = request.form.get('description')
@@ -529,13 +805,32 @@ def upload_video():
 
     create_time_ms = int(time.time() * 1000)
     annotation_type = request.form.get('annotation_type', 'detection')
-    video_uuid = database.create_video_entry(desc, video_file.filename, 0, create_time_ms, annotation_type=annotation_type)
+    storage_mode = (request.form.get('storage_mode') or 'frames').strip().lower()
+    if storage_mode not in ('frames', 'video'):
+        storage_mode = 'frames'
+    chunk_size = request.form.get('chunk_size', '16')
+    try:
+        chunk_size = max(1, min(512, int(float(chunk_size))))
+    except (TypeError, ValueError):
+        chunk_size = 16
+    video_uuid = database.create_video_entry(
+        desc, video_file.filename, 0, create_time_ms,
+        annotation_type=annotation_type, storage_mode=storage_mode,
+        source_filename=video_file.filename
+    )
     file_storage.save_uploaded_video(video_file, video_uuid)
 
-    threading.Thread(target=background_tasks.extract_frames_task, args=(video_uuid, frame_interval),
-                     name=f"Extractor-{video_uuid[:6]}").start()
+    if storage_mode == 'video':
+        threading.Thread(
+            target=background_tasks.import_indexed_video_task,
+            args=(video_uuid, chunk_size),
+            name=f"Indexer-{video_uuid[:6]}"
+        ).start()
+    else:
+        threading.Thread(target=background_tasks.extract_frames_task, args=(video_uuid, frame_interval),
+                         name=f"Extractor-{video_uuid[:6]}").start()
 
-    return jsonify({'success': True, 'video_uuid': video_uuid})
+    return jsonify({'success': True, 'video_uuid': video_uuid, 'storage_mode': storage_mode})
 
 
 @app.route('/importFrames', methods=['POST'])
@@ -604,18 +899,37 @@ def delete_video():
     if video_uuid:
         background_tasks.active_tasks.pop(video_uuid, None)
         database.delete_video(video_uuid)
-        file_storage.delete_video_file(video_uuid)
-        file_storage.delete_frames_for_video(video_uuid)
+        file_storage.delete_video_files(video_uuid)
     return jsonify({'success': True})
 
 
 @app.route('/retrieveVideoFrames', methods=['POST'])
 def retrieve_video_frames():
-    video_uuid = (request.json or {}).get('video_uuid')
-    frames = database.get_video_frames(video_uuid)
+    data = request.json or {}
+    video_uuid = data.get('video_uuid')
+    include_all = bool(data.get('include_all', False))
+    video = database.get_video_entity(video_uuid)
+    if not video:
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
+    storage_mode = video.get('storage_mode') or 'frames'
+    if storage_mode == 'video' and not include_all:
+        # Never ship 100k lightweight rows to the browser.  Only annotated
+        # frames are needed by the labeler; unannotated frames are implied.
+        frames = database.get_annotated_video_frames(video_uuid)
+    else:
+        frames = database.get_video_frames(video_uuid)
     for frame in frames:
-        frame['image_url'] = f"/media/frames/{video_uuid}/frame_{frame['frame_number']:05d}.jpg"
-    return jsonify({'success': True, 'frames': [sanitize_dict(f) for f in frames]})
+        if storage_mode == 'video':
+            frame['image_url'] = f"/api/frame/{video_uuid}/{frame['frame_number']}.jpg"
+        else:
+            frame['image_url'] = f"/media/frames/{video_uuid}/frame_{frame['frame_number']:05d}.jpg"
+    return jsonify({
+        'success': True,
+        'frames': [sanitize_dict(f) for f in frames],
+        'storage_mode': storage_mode,
+        'indexed': storage_mode == 'video',
+        'frame_count': video.get('frame_count'),
+    })
 
 
 @app.route('/storeVideoFrameBboxesText', methods=['POST'])
@@ -625,9 +939,12 @@ def store_video_frame_bboxes_text():
     frame_number = int(data.get('frame_number'))
     bboxes_text = validate_bboxes_text(data.get('bboxes_text'))
 
-    database.save_frame_bboxes(video_uuid, frame_number, bboxes_text)
+    user = get_current_user()
+    username = user.get('username') if user else 'anonymous'
+    database.save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=username)
 
     return jsonify({'success': True})
+
 
 
 @app.route('/saveFrameAnnotations', methods=['POST'])
@@ -639,18 +956,38 @@ def save_frame_annotations():
         return jsonify({'success': False, 'message': 'Missing required parameters.'}), 400
     frame_number = int(frame_num_raw)
     annotations_json = data.get('annotations_json')
+    expected_version = data.get('expected_version')
+    if expected_version is None:
+        expected_version = data.get('version')
+
+    user = get_current_user()
+    username = user.get('username') if user else 'anonymous'
 
     if annotations_json:
         try:
             from annotation_model import AnnotationData
             ann = AnnotationData.from_json(annotations_json)
             ann.sanitize_classifications()
+            ann.assign_z_orders()
             annotations_json = ann.to_json()
         except Exception:
             pass
 
-    database.save_frame_annotations(video_uuid, frame_number, annotations_json)
-    return jsonify({'success': True})
+    res = database.save_frame_annotations(
+        video_uuid, frame_number, annotations_json,
+        expected_version=expected_version,
+        user=username
+    )
+
+    if isinstance(res, dict) and res.get('conflict'):
+        return jsonify(res), 409
+
+    new_version = res.get('version', 1) if isinstance(res, dict) else 1
+    return jsonify({
+        'success': True,
+        'version': new_version,
+        'last_modified_by': username
+    })
 
 
 @app.route('/getFrameAnnotations', methods=['GET'])
@@ -662,6 +999,7 @@ def get_frame_annotations():
         return jsonify({'success': False, 'message': 'Missing video_uuid or frame_number'}), 400
 
     frame_data = database.get_frame_annotations(video_uuid, frame_number)
+    meta = database.get_frame_annotations_meta(video_uuid, frame_number)
     ann_type = database.get_video_annotation_type(video_uuid)
 
     if ann_type == 'pose':
@@ -704,7 +1042,13 @@ def get_frame_annotations():
                 except Exception as e:
                     logging.warning(f"On-the-fly bbox to pose conversion error: {e}")
 
-    return jsonify({'success': True, 'annotations': frame_data})
+    return jsonify({
+        'success': True,
+        'annotations': frame_data,
+        'version': meta.get('version', 1),
+        'last_modified_by': meta.get('last_modified_by'),
+        'updated_at_ms': meta.get('updated_at_ms', 0)
+    })
 
 
 @app.route('/listTasks', methods=['GET'])
@@ -718,12 +1062,14 @@ def list_tasks():
 
 @app.route('/createTask', methods=['POST'])
 def create_task():
-    data = request.json
+    data = request.json or {}
     video_uuid = data.get('video_uuid')
     assigned_to = data.get('assigned_to')
     description = data.get('description', '')
     start_frame = data.get('start_frame')
     end_frame = data.get('end_frame')
+    reviewer = data.get('reviewer')
+    priority = data.get('priority', 'MEDIUM')
 
     if not all([video_uuid, assigned_to, start_frame is not None, end_frame is not None]):
         return jsonify({'success': False, 'message': 'Missing required fields.'}), 400
@@ -742,7 +1088,9 @@ def create_task():
                         'message': f'Invalid frame range. Must be within 0 and {video["frame_count"] - 1}.'}), 400
 
     try:
-        task_uuid = database.create_annotation_task(video_uuid, assigned_to, description, start_frame, end_frame)
+        task_uuid = database.create_annotation_task(
+            video_uuid, assigned_to, description, start_frame, end_frame, reviewer=reviewer, priority=priority
+        )
         return jsonify({'success': True, 'task_uuid': task_uuid})
     except ValueError as e:
         return jsonify({'success': False, 'message': str(e)}), 400
@@ -757,18 +1105,216 @@ def delete_task():
 
 @app.route('/updateTaskStatus', methods=['POST'])
 def update_task_status():
-    data = request.json
+    data = request.json or {}
     task_uuid = data.get('task_uuid')
     status = data.get('status')
-    if not task_uuid or status not in ['PENDING', 'IN_PROGRESS', 'COMPLETED']:
+    if not task_uuid or status not in ['PENDING', 'IN_PROGRESS', 'SUBMITTED', 'COMPLETED', 'REJECTED']:
         return jsonify({'success': False, 'message': 'Invalid task UUID or status.'}), 400
     database.update_task_status(task_uuid, status)
     return jsonify({'success': True})
 
 
+# ==================== AUTHENTICATION & LOGIN ROUTES ====================
+
+@app.route('/login')
+def login_view():
+    return render_template('login.html')
+
+
+@app.route('/api/auth/login', methods=['POST'])
+def api_auth_login():
+    data = request.json or {}
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+
+    user = database.authenticate_user(username, password)
+    if not user:
+        return jsonify({'success': False, 'message': 'Invalid username or password.'}), 401
+
+    session['user'] = user
+    return jsonify({
+        'success': True,
+        'message': 'Login successful.',
+        'user': user,
+        'token': user['username']
+    })
+
+
+@app.route('/api/auth/logout', methods=['POST', 'GET'])
+def api_auth_logout():
+    session.pop('user', None)
+    if request.method == 'POST' or request.is_json:
+        return jsonify({'success': True, 'message': 'Logged out.'})
+    return redirect(url_for('login_view'))
+
+
+@app.route('/api/auth/me', methods=['GET'])
+def api_auth_me():
+    user = get_current_user()
+    if not user:
+        return jsonify({'success': False, 'message': 'Not authenticated.'}), 401
+    return jsonify({'success': True, 'user': user})
+
+
+@app.route('/api/auth/change_password', methods=['POST'])
+@login_required
+def api_auth_change_password():
+    data = request.get_json(silent=True) or {}
+    old_password = data.get('old_password') or data.get('current_password') or ''
+    new_password = data.get('new_password') or ''
+    confirm_password = data.get('confirm_password')
+
+    if not old_password:
+        return jsonify({'success': False, 'message': 'Current password is required.'}), 400
+
+    if not new_password or not new_password.strip() or len(new_password) < 6:
+        return jsonify({'success': False, 'message': 'New password must be at least 6 characters long.'}), 400
+
+    if confirm_password is not None and new_password != confirm_password:
+        return jsonify({'success': False, 'message': 'New passwords do not match.'}), 400
+
+    try:
+        database.change_self_password(g.user['user_id'], old_password, new_password)
+        return jsonify({'success': True, 'message': 'Password changed successfully.'})
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+# ==================== USER MANAGEMENT (ADMIN ONLY) ====================
+
+@app.route('/api/users', methods=['GET'])
+@roles_required('admin')
+def api_list_users():
+    users = database.list_users()
+    return jsonify({'success': True, 'users': users})
+
+
+@app.route('/api/users', methods=['POST'])
+@roles_required('admin')
+def api_create_user():
+    data = request.json or {}
+    username = (data.get('username') or '').strip()
+    password = data.get('password') or ''
+    display_name = data.get('display_name')
+    role = data.get('role', 'annotator')
+    email = data.get('email', '')
+
+    try:
+        user_id = database.create_user(username, password, display_name, role, email)
+        return jsonify({'success': True, 'user_id': user_id, 'message': f"User '{username}' created."})
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+@app.route('/api/users/<int:user_id>', methods=['PUT'])
+@roles_required('admin')
+def api_update_user(user_id):
+    data = request.json or {}
+    try:
+        database.update_user(
+            user_id,
+            display_name=data.get('display_name'),
+            role=data.get('role'),
+            email=data.get('email'),
+            is_active=data.get('is_active')
+        )
+        return jsonify({'success': True, 'message': 'User updated.'})
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+@app.route('/api/users/<int:user_id>/password', methods=['POST'])
+@roles_required('admin')
+def api_change_user_password(user_id):
+    data = request.get_json(silent=True) or {}
+    new_password = data.get('password')
+    try:
+        database.change_user_password(user_id, new_password)
+        return jsonify({'success': True, 'message': 'Password changed successfully.'})
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+@app.route('/api/users/<int:user_id>', methods=['DELETE'])
+@roles_required('admin')
+def api_delete_user(user_id):
+    try:
+        database.delete_user(user_id)
+        return jsonify({'success': True, 'message': 'User deleted.'})
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+# ==================== COMMERCIAL QA REVIEW & TASKS ====================
+
+@app.route('/api/tasks', methods=['GET'])
+def api_list_tasks():
+    filters = {
+        'video_uuid': request.args.get('video_uuid'),
+        'assigned_to': request.args.get('assigned_to'),
+        'reviewer': request.args.get('reviewer'),
+        'status': request.args.get('status'),
+        'review_status': request.args.get('review_status')
+    }
+    # remove None filters
+    filters = {k: v for k, v in filters.items() if v}
+    tasks = database.get_all_tasks(filters)
+    return jsonify({'success': True, 'tasks': tasks})
+
+
+@app.route('/api/tasks/<task_uuid>/submit', methods=['POST'])
+@login_required
+def api_submit_task_review(task_uuid):
+    data = request.json or {}
+    operator = g.user['username']
+    notes = data.get('notes', 'Submitted for review.')
+    try:
+        database.submit_task_for_review(task_uuid, operator=operator, notes=notes)
+        return jsonify({'success': True, 'message': 'Task submitted for QA review.'})
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+@app.route('/api/tasks/<task_uuid>/review', methods=['POST'])
+@roles_required('admin', 'reviewer')
+def api_review_task_decision(task_uuid):
+    data = request.json or {}
+    decision = (data.get('decision') or '').upper()
+    notes = data.get('notes', '')
+    operator = g.user['username']
+
+    try:
+        database.review_task(task_uuid, operator=operator, decision=decision, notes=notes)
+        return jsonify({'success': True, 'message': f'Task {decision.lower()} successfully.'})
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
+
+
+@app.route('/api/tasks/<task_uuid>/history', methods=['GET'])
+@app.route('/api/tasks/<task_uuid>/review_history', methods=['GET'])
+def api_task_history(task_uuid):
+    logs = database.get_review_logs(task_uuid=task_uuid)
+    return jsonify({'success': True, 'history': logs})
+
+
+@app.route('/api/qa/statistics', methods=['GET'])
+def api_qa_statistics():
+    stats = database.get_qa_statistics()
+    return jsonify({'success': True, 'statistics': stats})
+
+
+@app.route('/api/qa/logs', methods=['GET'])
+def api_qa_logs():
+    limit = int(request.args.get('limit', 100))
+    logs = database.get_review_logs(limit=limit)
+    return jsonify({'success': True, 'logs': logs})
+
+
+
 @app.route('/listClasses', methods=['GET'])
 def list_classes():
-    labels = database.get_all_class_labels()
+    video_uuid = request.args.get('video_uuid')
+    labels = database.get_all_class_labels(video_uuid=video_uuid)
     return jsonify({'success': True, 'labels': labels})
 
 
@@ -781,23 +1327,25 @@ def set_class_sam3_prompt_route():
     """
     data = request.json
     class_name = data.get('class_name')
+    video_uuid = data.get('video_uuid')
     if not class_name:
         return jsonify({'success': False, 'message': 'class_name is required.'}), 400
 
     if 'sam3_prompt' in data:
-        database.set_class_sam3_prompt(class_name, data.get('sam3_prompt'))
+        database.set_class_sam3_prompt(class_name, data.get('sam3_prompt'), video_uuid=video_uuid)
 
     return jsonify({
         'success': True,
         'class_name': class_name,
-        'sam3_prompt': database.get_class_sam3_prompt(class_name),
-        'has_labeled_examples': ai_models.class_has_labeled_examples(class_name),
+        'sam3_prompt': database.get_class_sam3_prompt(class_name, video_uuid=video_uuid),
+        'has_labeled_examples': ai_models.class_has_labeled_examples(class_name, video_uuid=video_uuid),
     })
 
 
 @app.route('/api/listClassSam3Prompts', methods=['GET'])
 def list_class_sam3_prompts_route():
-    return jsonify({'success': True, 'classes': database.get_all_class_labels_with_prompts()})
+    video_uuid = request.args.get('video_uuid')
+    return jsonify({'success': True, 'classes': database.get_all_class_labels_with_prompts(video_uuid=video_uuid)})
 
 
 @app.route('/api/saveClassKeypointSchema', methods=['POST'])
@@ -805,17 +1353,128 @@ def save_class_keypoint_schema_route():
     data = request.json or {}
     label = data.get('label')
     schema = data.get('schema')
+    video_uuid = data.get('video_uuid')
     if not label or schema is None:
         return jsonify({'success': False, 'message': 'label and schema are required.'}), 400
 
-    database.set_class_keypoint_schema(label, schema)
+    database.set_class_keypoint_schema(label, schema, video_uuid=video_uuid)
     return jsonify({'success': True})
 
 
 @app.route('/api/getClassKeypointSchemas', methods=['GET'])
 def get_class_keypoint_schemas_route():
-    schemas = database.get_all_class_keypoint_schemas()
+    video_uuid = request.args.get('video_uuid')
+    schemas = database.get_all_class_keypoint_schemas(video_uuid=video_uuid)
     return jsonify({'success': True, 'schemas': schemas})
+
+
+# ==================== CUSTOM ATTRIBUTE SCHEMAS / Z-ORDER / SHAPE TYPES ====================
+
+@app.route('/api/classes/attributes', methods=['GET'])
+def api_get_class_attributes():
+    video_uuid = request.args.get('video_uuid')
+    return jsonify({
+        'success': True,
+        'schemas': database.get_all_class_attribute_schemas(video_uuid=video_uuid),
+        'default_schema': normalize_attribute_schema(DEFAULT_ATTRIBUTE_SCHEMA),
+        'builtin_attributes': [
+            {'name': 'occluded', 'label': 'Occluded', 'input_type': 'checkbox',
+             'default_value': False, 'builtin': True},
+            {'name': 'z_order', 'label': 'Z-Order', 'input_type': 'number',
+             'default_value': 0, 'builtin': True},
+        ],
+        'input_types': ['checkbox', 'radio', 'number', 'text', 'select'],
+    })
+
+
+@app.route('/api/classes/attributes', methods=['POST'])
+def api_set_class_attributes():
+    data = request.get_json(silent=True) or {}
+    label = data.get('label_name') or data.get('label')
+    schema = data.get('schema', data.get('attributes'))
+    video_uuid = data.get('video_uuid')
+    if not label or schema is None:
+        return jsonify({'success': False, 'message': 'label_name and schema are required.'}), 400
+    normalized = database.set_class_attribute_schema(label, schema, video_uuid=video_uuid)
+    return jsonify({'success': True, 'label_name': label, 'schema': normalized})
+
+
+@app.route('/api/annotationTypes', methods=['GET'])
+def api_annotation_types():
+    return jsonify({
+        'success': True,
+        'types': [
+            {'key': 'detection', 'name': 'Bounding Box (Detection)',
+             'shapes': ['bbox']},
+            {'key': 'obb', 'name': 'Oriented Bounding Box (OBB)', 'shapes': ['obb']},
+            {'key': 'segmentation', 'name': 'Polygon (Segmentation)', 'shapes': ['polygon']},
+            {'key': 'pose', 'name': 'Keypoints (Pose Estimation)', 'shapes': ['keypoint']},
+            {'key': 'classification', 'name': 'Classification', 'shapes': []},
+            {'key': 'mixed', 'name': 'Mixed Shapes (Polyline / Points / Ellipse / Cuboid3D)',
+             'shapes': ['bbox', 'polygon', 'polyline', 'points', 'ellipse', 'cuboid', 'obb']},
+        ],
+        'builtin_attributes': ['occluded', 'z_order'],
+    })
+
+
+def _apply_z_order_action(annotation_data, object_id, action, explicit_value=None):
+    ann = annotation_data
+    ann.assign_z_orders()
+    target = next((o for o in ann.objects if o.id == object_id), None)
+    if target is None:
+        return False, "Object not found"
+    ordered = sorted(ann.objects, key=lambda o: (o.z_order, ann.objects.index(o)))
+    idx = ordered.index(target)
+    if action == 'front':
+        ordered.remove(target); ordered.append(target)
+    elif action == 'back':
+        ordered.remove(target); ordered.insert(0, target)
+    elif action == 'forward':
+        if idx < len(ordered) - 1:
+            ordered[idx], ordered[idx + 1] = ordered[idx + 1], ordered[idx]
+    elif action == 'backward':
+        if idx > 0:
+            ordered[idx], ordered[idx - 1] = ordered[idx - 1], ordered[idx]
+    elif action == 'set':
+        try:
+            target.z_order = int(explicit_value)
+        except (TypeError, ValueError):
+            return False, "z_order must be an integer"
+        ordered = sorted(ann.objects, key=lambda o: (o.z_order, ann.objects.index(o)))
+    else:
+        return False, f"Unknown z-order action: {action}"
+    # Re-index 0..N-1 according to the new render order.
+    for i, obj in enumerate(ordered):
+        obj.z_order = i
+    ann.objects = ordered
+    return True, None
+
+
+@app.route('/api/annotations/zOrder', methods=['POST'])
+def api_annotations_z_order():
+    data = request.get_json(silent=True) or {}
+    video_uuid = data.get('video_uuid')
+    frame_number = data.get('frame_number')
+    object_id = data.get('object_id')
+    action = (data.get('action') or 'front').lower()
+    if not video_uuid or frame_number is None or not object_id:
+        return jsonify({'success': False, 'message': 'video_uuid, frame_number and object_id are required.'}), 400
+    frame = database.get_frame_row(video_uuid, int(frame_number))
+    if not frame:
+        return jsonify({'success': False, 'message': 'Frame not found.'}), 404
+    ann = AnnotationData.from_json(frame.get('annotations_json') or '{}')
+    ok, err = _apply_z_order_action(ann, object_id, action, data.get('z_order'))
+    if not ok:
+        return jsonify({'success': False, 'message': err}), 400
+    user = get_current_user()
+    username = user.get('username') if user else 'anonymous'
+    res = database.save_frame_annotations(video_uuid, int(frame_number), ann.to_json(), user=username)
+    if isinstance(res, dict) and res.get('conflict'):
+        return jsonify(res), 409
+    return jsonify({'success': True,
+                    'objects': [o.to_dict() for o in ann.objects],
+                    'annotations_json': ann.to_json()})
+
 
 
 @app.route('/api/interpolateBboxes', methods=['POST'])
@@ -1019,40 +1678,367 @@ def interpolate_pose_keypoints():
         return jsonify({'success': False, 'message': f'Keypoint linear interpolation failed: {e}'}), 500
 
 
+@app.route('/api/interpolateTrackGaps', methods=['POST'])
+def interpolate_track_gaps():
+    """
+    CVAT benchmark: Batch interpolate bounding box track positions across all
+    intermediate unannotated frames between keyframes for an object track.
+    """
+    data = request.json or {}
+    video_uuid = data.get('video_uuid')
+    object_id = data.get('object_id')
+    start_frame = data.get('start_frame')
+    end_frame = data.get('end_frame')
+
+    if not video_uuid:
+        return jsonify({'success': False, 'message': 'video_uuid is required.'}), 400
+
+    try:
+        from annotation_model import AnnotationData, AnnotationObject
+        frames = database.get_video_frames(video_uuid)
+        if not frames:
+            return jsonify({'success': False, 'message': 'No frames found for this video.'}), 404
+
+        if start_frame is not None or end_frame is not None:
+            min_f = int(start_frame) if start_frame is not None else 0
+            max_f = int(end_frame) if end_frame is not None else 999999999
+            frames = [f for f in frames if min_f <= f['frame_number'] <= max_f]
+
+        track_map = {}
+        for f in frames:
+            fn = f['frame_number']
+            if f.get('annotations_json') and f['annotations_json'].strip():
+                try:
+                    ann = AnnotationData.from_json(f['annotations_json'])
+                    for obj in ann.objects:
+                        b = obj.get_bbox()
+                        if b and len(b) == 4 and obj.id:
+                            if obj.id not in track_map:
+                                track_map[obj.id] = {}
+                            track_map[obj.id][fn] = {
+                                'bbox': b,
+                                'label': obj.label,
+                                'type': obj.type,
+                                'points': obj.points
+                            }
+                except Exception:
+                    pass
+
+            if f.get('bboxes_text'):
+                lines = f['bboxes_text'].strip().split('\n')
+                for line in lines:
+                    parts = line.split(',')
+                    if len(parts) >= 6:
+                        try:
+                            oid = parts[5].strip()
+                            b = [float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])]
+                            lbl = parts[4].strip()
+                            if oid:
+                                if oid not in track_map:
+                                    track_map[oid] = {}
+                                if fn not in track_map[oid]:
+                                    track_map[oid][fn] = {
+                                        'bbox': b,
+                                        'label': lbl,
+                                        'type': 'bbox',
+                                        'points': None
+                                    }
+                        except Exception:
+                            pass
+
+        if object_id:
+            if object_id not in track_map:
+                return jsonify({'success': False, 'message': f'Track object_id {object_id} not found in frames.'}), 404
+            target_tracks = {object_id: track_map[object_id]}
+        else:
+            target_tracks = track_map
+
+        total_interpolated = 0
+        tracks_interpolated = 0
+
+        for oid, keyframes_dict in target_tracks.items():
+            sorted_fns = sorted(keyframes_dict.keys())
+            if len(sorted_fns) < 2:
+                continue
+
+            track_changed = False
+            for i in range(len(sorted_fns) - 1):
+                f1 = sorted_fns[i]
+                f2 = sorted_fns[i + 1]
+                gap = f2 - f1
+                if gap <= 1 or gap > 200:
+                    continue
+
+                kf1 = keyframes_dict[f1]
+                kf2 = keyframes_dict[f2]
+                b1, l1 = kf1['bbox'], kf1['label']
+                b2, l2 = kf2['bbox'], kf2['label']
+                is_polygon = (kf1.get('type') == 'polygon')
+
+                for step in range(1, gap):
+                    curr_fn = f1 + step
+                    t = step / float(gap)
+                    ix1 = int(round(b1[0] + (b2[0] - b1[0]) * t))
+                    iy1 = int(round(b1[1] + (b2[1] - b1[1]) * t))
+                    ix2 = int(round(b1[2] + (b2[2] - b1[2]) * t))
+                    iy2 = int(round(b1[3] + (b2[3] - b1[3]) * t))
+
+                    curr_ann_dict = database.get_frame_annotations(video_uuid, curr_fn)
+                    curr_data = AnnotationData.from_dict(curr_ann_dict) if curr_ann_dict else AnnotationData()
+                    curr_data.objects = [o for o in curr_data.objects if o.id != oid]
+
+                    if is_polygon:
+                        pts1 = kf1.get('points')
+                        pts2 = kf2.get('points')
+                        if pts1 and pts2 and len(pts1) == len(pts2) and len(pts1) >= 3:
+                            interp_poly = [[round(p1[0] + (p2[0] - p1[0]) * t, 2), round(p1[1] + (p2[1] - p1[1]) * t, 2)] for p1, p2 in zip(pts1, pts2)]
+                        else:
+                            from annotation_model import bbox_to_polygon
+                            interp_poly = bbox_to_polygon([ix1, iy1, ix2, iy2])
+                        curr_data.objects.append(AnnotationObject(
+                            id=oid, type='polygon', label=l1, points=interp_poly, polygon=interp_poly
+                        ))
+                    else:
+                        curr_data.objects.append(AnnotationObject(
+                            id=oid, type='bbox', label=l1, bbox=[ix1, iy1, ix2, iy2]
+                        ))
+                    database.save_frame_annotations(video_uuid, curr_fn, curr_data.to_json())
+
+                    frame_db = database.get_frame_bboxes(video_uuid, curr_fn)
+                    existing_bboxes = frame_db['bboxes_text'] if frame_db else ''
+                    lines = existing_bboxes.split('\n') if existing_bboxes else []
+                    updated_lines = [l for l in lines if not (len(l.split(',')) >= 6 and l.split(',')[5] == oid)]
+                    updated_lines.append(f"{ix1},{iy1},{ix2},{iy2},{l1},{oid}")
+                    database.save_frame_bboxes(video_uuid, curr_fn, '\n'.join(filter(None, updated_lines)))
+
+                    total_interpolated += 1
+                    track_changed = True
+
+            if track_changed:
+                tracks_interpolated += 1
+
+        return jsonify({
+            'success': True,
+            'message': f'Interpolated {total_interpolated} frame(s) across {tracks_interpolated} track(s).',
+            'interpolated_frames_count': total_interpolated,
+            'tracks_count': tracks_interpolated
+        })
+
+    except Exception as e:
+        logging.error(f"Track interpolation failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/simplifyPolygon', methods=['POST'])
+def api_simplify_polygon():
+    """
+    X-AnyLabeling benchmark: Douglas-Peucker polygon reduction tool.
+    Simplifies high-density polygons down to essential vertices while preserving shape.
+    """
+    data = request.json or {}
+    video_uuid = data.get('video_uuid')
+    frame_number = data.get('frame_number')
+    object_id = data.get('object_id')
+    tolerance = float(data.get('tolerance', 2.0))
+
+    if not video_uuid or frame_number is None or not object_id:
+        return jsonify({'success': False, 'message': 'video_uuid, frame_number, and object_id are required.'}), 400
+
+    try:
+        from annotation_model import AnnotationData, simplify_polygon_with_holes
+        ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
+        if not ann_dict:
+            return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
+
+        ann_data = AnnotationData.from_dict(ann_dict)
+        target_obj = None
+        for obj in ann_data.objects:
+            if obj.id == object_id:
+                target_obj = obj
+                break
+
+        if not target_obj:
+            return jsonify({'success': False, 'message': f'Object {object_id} not found in frame.'}), 404
+
+        if target_obj.type != 'polygon' or not target_obj.points:
+            return jsonify({'success': False, 'message': 'Selected object is not a polygon.'}), 400
+
+        orig_len = len(target_obj.points)
+        simplified, simplified_holes = simplify_polygon_with_holes(
+            target_obj.points, getattr(target_obj, 'holes', None), tolerance=tolerance
+        )
+        target_obj.points = simplified
+        target_obj.polygon = simplified
+        target_obj.holes = simplified_holes
+
+        database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
+
+        return jsonify({
+            'success': True,
+            'original_points_count': orig_len,
+            'simplified_points_count': len(simplified),
+            'reduction_percent': round((1.0 - len(simplified) / max(1, orig_len)) * 100.0, 1),
+            'points': simplified,
+            'holes': getattr(target_obj, 'holes', []),
+            'object_id': object_id
+        })
+
+    except Exception as e:
+        logging.error(f"Polygon simplification failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
+@app.route('/api/convertAnnotationShape', methods=['POST'])
+def api_convert_annotation_shape():
+    """
+    X-AnyLabeling benchmark: Convert between Bounding Box and Polygon.
+    """
+    data = request.json or {}
+    video_uuid = data.get('video_uuid')
+    frame_number = data.get('frame_number')
+    object_id = data.get('object_id')
+    target_shape = data.get('target_shape')
+
+    if not video_uuid or frame_number is None or not object_id:
+        return jsonify({'success': False, 'message': 'video_uuid, frame_number, and object_id are required.'}), 400
+
+    try:
+        from annotation_model import AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox
+        ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
+        if not ann_dict or not ann_dict.get('objects'):
+            bbox_frame = database.get_frame_bboxes(video_uuid, int(frame_number))
+            if bbox_frame and bbox_frame.get('bboxes_text') and bbox_frame['bboxes_text'].strip():
+                from bbox_writer import convert_text_to_rects_and_labels
+                import uuid
+                rects, labels, object_ids = convert_text_to_rects_and_labels(bbox_frame['bboxes_text'])
+                ann_data = AnnotationData.from_dict(ann_dict) if ann_dict else AnnotationData()
+                for i, rect in enumerate(rects):
+                    oid = object_ids[i] if i < len(object_ids) and object_ids[i] else str(uuid.uuid4())
+                    lbl = labels[i] if i < len(labels) else ""
+                    ann_data.objects.append(AnnotationObject(
+                        id=oid,
+                        type="bbox",
+                        label=lbl,
+                        bbox=[float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])]
+                    ))
+                database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
+                ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
+
+        if not ann_dict:
+            return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
+
+        ann_data = AnnotationData.from_dict(ann_dict)
+        target_obj = None
+        for obj in ann_data.objects:
+            if obj.id == object_id:
+                target_obj = obj
+                break
+
+        if not target_obj:
+            if str(object_id).isdigit() and int(object_id) < len(ann_data.objects):
+                target_obj = ann_data.objects[int(object_id)]
+            elif len(ann_data.objects) == 1:
+                target_obj = ann_data.objects[0]
+
+        if not target_obj:
+            return jsonify({'success': False, 'message': f'Object {object_id} not found in frame.'}), 404
+
+        if not target_shape:
+            target_shape = 'polygon' if target_obj.type == 'bbox' else 'bbox'
+
+        if target_shape == 'polygon':
+            if target_obj.type == 'bbox' and target_obj.bbox:
+                poly = bbox_to_polygon(target_obj.bbox)
+                target_obj.type = 'polygon'
+                target_obj.points = poly
+                target_obj.polygon = poly
+                target_obj.bbox = None
+            else:
+                return jsonify({'success': False, 'message': 'Object is not a bounding box or already a polygon.'}), 400
+        elif target_shape == 'bbox':
+            if target_obj.type == 'polygon' and target_obj.points:
+                b = polygon_to_bbox(target_obj.points)
+                if not b:
+                    return jsonify({'success': False, 'message': 'Could not calculate bounding box from polygon points.'}), 400
+                target_obj.type = 'bbox'
+                target_obj.bbox = b
+                target_obj.points = None
+                target_obj.polygon = None
+                target_obj.holes = []
+            else:
+                return jsonify({'success': False, 'message': 'Object is not a polygon or already a bbox.'}), 400
+        else:
+            return jsonify({'success': False, 'message': "target_shape must be 'bbox' or 'polygon'."}), 400
+
+        database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
+
+        # Keep bboxes_text synchronized
+        box_lines = []
+        for obj in ann_data.objects:
+            if obj.type == 'bbox' and obj.bbox:
+                b = obj.bbox
+                box_lines.append(f"{int(round(b[0]))},{int(round(b[1]))},{int(round(b[2]))},{int(round(b[3]))},{obj.label},{obj.id}")
+        database.save_frame_bboxes(video_uuid, int(frame_number), "\n".join(box_lines))
+
+        return jsonify({
+            'success': True,
+            'message': f'Successfully converted object {object_id} to {target_shape}.',
+            'object': target_obj.to_dict()
+        })
+
+    except Exception as e:
+        logging.error(f"Shape conversion failed: {e}", exc_info=True)
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
 @app.route('/addClass', methods=['POST'])
 def add_class():
-    data = request.json
+    data = request.json or {}
     label_name = data.get('label_name', '').strip()
+    video_uuid = data.get('video_uuid')
     if not label_name:
         return jsonify({'success': False, 'message': 'Label name cannot be empty.'}), 400
-    database.add_class_label(label_name)
+    database.add_class_label(label_name, video_uuid=video_uuid)
     return jsonify({'success': True})
 
 
 @app.route('/deleteClass', methods=['POST'])
 def delete_class():
-    data = request.json
+    data = request.json or {}
     label_name = data.get('label_name')
+    video_uuid = data.get('video_uuid')
     if not label_name:
         return jsonify({'success': False, 'message': 'Label name is required.'}), 400
-    database.delete_class_label(label_name)
+    database.delete_class_label(label_name, video_uuid=video_uuid)
     return jsonify({'success': True})
 
 
 @app.route('/api/checkClassUsage', methods=['POST'])
-
-
 def check_class_usage():
-    label_name = (request.json or {}).get('label_name')
+    data = request.json or {}
+    label_name = data.get('label_name')
+    video_uuid = data.get('video_uuid')
     if not label_name:
         return jsonify({'success': False, 'usage_count': 0})
 
     try:
+        from sqlalchemy import text as sa_text
         with database.engine.connect() as conn:
-            count = conn.execute(
-                database.text('SELECT COUNT(DISTINCT frame_id) FROM frame_labels WHERE label_name = :ln'),
-                {"ln": label_name}
-            ).scalar()
+            if video_uuid:
+                count = conn.execute(
+                    sa_text('''
+                        SELECT COUNT(DISTINCT fl.frame_id)
+                        FROM frame_labels fl
+                        INNER JOIN video_frames vf ON fl.frame_id = vf.frame_id
+                        WHERE vf.video_uuid = :vu AND fl.label_name = :ln
+                    '''),
+                    {"vu": video_uuid, "ln": label_name}
+                ).scalar()
+            else:
+                count = conn.execute(
+                    sa_text('SELECT COUNT(DISTINCT frame_id) FROM frame_labels WHERE label_name = :ln'),
+                    {"ln": label_name}
+                ).scalar()
         return jsonify({'success': True, 'usage_count': count or 0})
     except Exception as e:
         logging.error(f"Failed to check class usage: {e}")
@@ -1237,21 +2223,57 @@ def sam_predict():
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     point_coords = data.get('point')
+    points_list = data.get('points')
 
-    if not all([video_uuid, frame_number is not None, point_coords]):
-        return jsonify({'success': False, 'message': 'Missing required data (video_uuid, frame_number, point).'}), 400
+    if not video_uuid or frame_number is None or (not point_coords and not points_list):
+        return jsonify({'success': False, 'message': 'Missing required data (video_uuid, frame_number, point/points).'}), 400
 
     try:
         image_path = file_storage.get_frame_path(video_uuid, int(frame_number))
         if not os.path.exists(image_path):
             return jsonify({'success': False, 'message': 'Frame image not found on server.'}), 404
 
-        coords_tuple = (int(point_coords['x']), int(point_coords['y']))
+        if points_list and isinstance(points_list, list) and len(points_list) > 0:
+            first_pt = points_list[0]
+            coords_tuple = (int(first_pt['x']), int(first_pt['y']))
+        else:
+            coords_tuple = (int(point_coords['x']), int(point_coords['y']))
+            points_list = [{'x': coords_tuple[0], 'y': coords_tuple[1], 'label': 1}]
 
-        bbox = predict_box_from_point_ultralytics(image_path, coords_tuple)
+        ann_type = database.get_video_annotation_type(video_uuid)
+
+        if ann_type == 'obb':
+            from obb_engine import predict_obb_from_point
+            obb = predict_obb_from_point(image_path, coords_tuple)
+            if obb:
+                xs = [pt[0] for pt in obb['corners']]
+                ys = [pt[1] for pt in obb['corners']]
+                bbox = {
+                    'x1': int(min(xs)), 'y1': int(min(ys)),
+                    'x2': int(max(xs)), 'y2': int(max(ys)),
+                    'polygon': obb.get('polygon', []),
+                    'holes': [],
+                    'obb': obb
+                }
+                return jsonify({
+                    'success': True,
+                    'bbox': bbox,
+                    'polygon': obb.get('polygon', []),
+                    'holes': [],
+                    'obb': obb
+                })
+            else:
+                return jsonify({'success': False, 'message': 'No object found at the specified point.'})
+
+        bbox = predict_box_from_point_ultralytics(image_path, coords_tuple, points=points_list)
 
         if bbox:
-            return jsonify({'success': True, 'bbox': bbox, 'polygon': bbox.get('polygon', [])})
+            return jsonify({
+                'success': True,
+                'bbox': bbox,
+                'polygon': bbox.get('polygon', []),
+                'holes': bbox.get('holes', [])
+            })
         else:
             return jsonify({'success': False, 'message': 'No object found at the specified point.'})
 
@@ -2299,7 +3321,343 @@ def update_dataset_augmentation(dataset_uuid):
 @app.route('/api/export_formats', methods=['GET'])
 def get_export_formats():
     from exporters import ExporterRegistry
-    return jsonify({'success': True, 'formats': ExporterRegistry.list_all()})
+    existing = ExporterRegistry.list_all()
+    import formats
+    known = {item['key'] for item in existing}
+    combined = list(existing)
+    for item in formats.get_export_formats():
+        if item['key'] in known:
+            continue
+        combined.append({
+            'key': item['key'],
+            'name': item['name'],
+            'types': ['detection', 'segmentation', 'pose', 'obb', 'classification', 'mixed'],
+            'group': item.get('group'),
+            'media': item.get('media'),
+            'native': item.get('native', False),
+            'description': item.get('description', ''),
+        })
+    return jsonify({'success': True, 'formats': combined})
+
+
+@app.route('/api/import_formats', methods=['GET'])
+def get_import_formats_route():
+    import formats
+    return jsonify({
+        'success': True,
+        'formats': formats.get_import_formats(),
+        'count': len(formats.get_import_formats()),
+        'total_registered': formats.format_count(),
+    })
+
+
+def _safe_extract_zip(zip_path, target_dir):
+    import zipfile
+    os.makedirs(target_dir, exist_ok=True)
+    root = os.path.abspath(target_dir)
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        for member in zf.infolist():
+            name = member.filename.replace('\\', '/')
+            if name.startswith('/') or '..' in name.split('/'):
+                raise ValueError(f"Unsafe path in archive: {member.filename}")
+            dest = os.path.abspath(os.path.join(root, name))
+            if not (dest == root or dest.startswith(root + os.sep)):
+                raise ValueError(f"Unsafe path in archive: {member.filename}")
+        zf.extractall(root)
+    return root
+
+
+def _run_import_job(job_uuid, format_key, source_path, options):
+    import formats.service as import_service
+    cleanup_path = options.pop('_cleanup_path', None)
+    try:
+        database.update_import_job(job_uuid, status="RUNNING", message="Parsing annotations...")
+        result = import_service.import_from_source(format_key, source_path, options)
+        database.update_import_job(
+            job_uuid, status="COMPLETED", message="Import completed",
+            result=result, warnings=result.get("warnings", []))
+        return result
+    except Exception as exc:
+        logging.error(f"Import job {job_uuid} failed: {exc}", exc_info=True)
+        database.update_import_job(job_uuid, status="FAILED", message=str(exc))
+        raise
+    finally:
+        if cleanup_path and os.path.exists(cleanup_path):
+            try:
+                if os.path.isdir(cleanup_path):
+                    shutil.rmtree(cleanup_path, ignore_errors=True)
+                else:
+                    os.remove(cleanup_path)
+            except OSError:
+                pass
+
+
+@app.route('/api/import_annotations', methods=['POST'])
+def api_import_annotations():
+    """Import annotations from 60+ industrial formats.
+
+    JSON body: {"format": "auto|cvat_xml|...", "path": "...", "target_video_uuid": "...",
+                "merge_mode": "replace|merge", "frame_offset": 0, "project_name": "...",
+                "max_frames": 0, "sync": false}
+    Multipart: file field ``archive`` (zip) plus the same form fields.
+    """
+    options: Dict[str, Any] = {}
+    cleanup_path = None
+    if request.files and request.files.get('archive'):
+        upload = request.files['archive']
+        temp_root = os.path.join(config.STORAGE_DIR, 'tmp_import', uuid.uuid4().hex)
+        os.makedirs(temp_root, exist_ok=True)
+        archive_path = os.path.join(temp_root, upload.filename or 'import.zip')
+        upload.save(archive_path)
+        try:
+            extracted = _safe_extract_zip(archive_path, os.path.join(temp_root, 'extracted'))
+        except Exception as exc:
+            shutil.rmtree(temp_root, ignore_errors=True)
+            return jsonify({'success': False, 'message': f'Invalid archive: {exc}'}), 400
+        source_path = extracted
+        cleanup_path = temp_root
+        format_key = request.form.get('format') or 'auto'
+        target_video_uuid = request.form.get('target_video_uuid') or None
+        merge_mode = request.form.get('merge_mode') or 'replace'
+        project_name = request.form.get('project_name') or ''
+        try:
+            frame_offset = int(request.form.get('frame_offset') or 0)
+            max_frames = int(request.form.get('max_frames') or 0)
+        except ValueError:
+            frame_offset, max_frames = 0, 0
+        sync = str(request.form.get('sync', '')).lower() in ('1', 'true', 'yes')
+        options = {
+            'target_video_uuid': target_video_uuid, 'merge_mode': merge_mode,
+            'frame_offset': frame_offset, 'max_frames': max_frames,
+            'project_name': project_name, 'dataset_name': project_name,
+        }
+    else:
+        data = request.get_json(silent=True) or {}
+        format_key = data.get('format') or 'auto'
+        source_path = data.get('path') or data.get('source_path')
+        sync = bool(data.get('sync', False))
+        options = {
+            'target_video_uuid': data.get('target_video_uuid'),
+            'merge_mode': data.get('merge_mode') or 'replace',
+            'frame_offset': int(data.get('frame_offset') or 0),
+            'max_frames': int(data.get('max_frames') or 0),
+            'project_name': data.get('project_name') or data.get('dataset_name') or '',
+            'dataset_name': data.get('project_name') or data.get('dataset_name') or '',
+            'datumaro_options': data.get('datumaro_options') or {},
+            'classes': data.get('classes'),
+        }
+    if not source_path:
+        return jsonify({'success': False, 'message': 'source path is required'}), 400
+    if not os.path.exists(source_path):
+        return jsonify({'success': False, 'message': f'Source path not found: {source_path}'}), 404
+    if options.get('target_video_uuid') and not database.get_video_entity(options['target_video_uuid']):
+        return jsonify({'success': False, 'message': 'Target video not found'}), 404
+    user = get_current_user()
+    username = user.get('username') if user else 'anonymous'
+    job_uuid = database.create_import_job(format_key, source_path,
+                                          options.get('target_video_uuid'), created_by=username)
+    options['_cleanup_path'] = cleanup_path
+    if sync:
+        try:
+            result = _run_import_job(job_uuid, format_key, source_path, options)
+        except Exception as exc:
+            return jsonify({'success': False, 'job_uuid': job_uuid, 'message': str(exc)}), 400
+        job = database.get_import_job(job_uuid)
+        return jsonify({'success': True, 'job_uuid': job_uuid, 'sync': True,
+                        'result': result, 'job': job})
+    threading.Thread(target=background_tasks.import_annotations_task,
+                     args=(job_uuid, format_key, source_path, options),
+                     name=f"Importer-{job_uuid[:6]}", daemon=True).start()
+    return jsonify({'success': True, 'job_uuid': job_uuid, 'status': 'PENDING'})
+
+
+@app.route('/api/import_jobs/<job_uuid>', methods=['GET'])
+def api_import_job_status(job_uuid):
+    job = database.get_import_job(job_uuid)
+    if not job:
+        return jsonify({'success': False, 'message': 'Import job not found'}), 404
+    return jsonify({'success': True, 'job': job})
+
+
+@app.route('/api/import_jobs', methods=['GET'])
+def api_import_jobs_list():
+    return jsonify({'success': True, 'jobs': database.list_import_jobs()})
+
+
+@app.route('/api/format/detect', methods=['POST'])
+def api_detect_format():
+    data = request.get_json(silent=True) or {}
+    path = data.get('path')
+    if not path:
+        return jsonify({'success': False, 'message': 'path is required'}), 400
+    import formats
+    return jsonify({'success': True, 'format': formats.detect_format(path)})
+
+
+# ==================== TASK / PROJECT BACKUP & RESTORE ====================
+
+def _backup_options(data):
+    return {
+        'media_mode': data.get('media_mode') or 'full',
+        'include_raw_videos': bool(data.get('include_raw_videos', True)),
+        'include_dataset_archives': bool(data.get('include_dataset_archives', False)),
+    }
+
+
+@app.route('/api/backup/create', methods=['POST'])
+def api_backup_create():
+    data = request.get_json(silent=True) or {}
+    scope = (data.get('scope') or 'project').lower()
+    if scope not in ('task', 'project', 'workspace'):
+        return jsonify({'success': False, 'message': 'scope must be task, project or workspace'}), 400
+    video_uuids = data.get('video_uuids') or None
+    task_uuids = data.get('task_uuids') or None
+    if scope == 'task' and not task_uuids:
+        return jsonify({'success': False, 'message': 'task_uuids is required for task backups'}), 400
+    description = data.get('description') or f"{scope}_backup"
+    user = get_current_user()
+    username = user.get('username') if user else 'system'
+    backup_uuid = database.create_backup_archive(scope, description, username)
+    import backup_restore
+    options = _backup_options(data)
+    if data.get('sync'):
+        try:
+            result = backup_restore.export_backup(
+                backup_uuid, scope=scope, video_uuids=video_uuids,
+                task_uuids=task_uuids, options=options, created_by=username)
+        except Exception as exc:
+            database.update_backup_archive(backup_uuid, status='FAILED', message=str(exc))
+            return jsonify({'success': False, 'backup_uuid': backup_uuid, 'message': str(exc)}), 500
+        return jsonify({'success': True, 'backup_uuid': backup_uuid, 'sync': True, 'result': result})
+    threading.Thread(
+        target=backup_restore.backup_worker,
+        args=(backup_uuid, scope, video_uuids, task_uuids, options, username),
+        name=f"Backup-{backup_uuid[:6]}", daemon=True
+    ).start()
+    return jsonify({'success': True, 'backup_uuid': backup_uuid, 'status': 'PENDING'})
+
+
+@app.route('/api/backups', methods=['GET'])
+def api_backups_list():
+    return jsonify({'success': True, 'backups': database.list_backup_archives()})
+
+
+@app.route('/api/backup/<backup_uuid>', methods=['GET'])
+def api_backup_status(backup_uuid):
+    archive = database.get_backup_archive(backup_uuid)
+    if not archive:
+        return jsonify({'success': False, 'message': 'Backup not found'}), 404
+    if archive.get('manifest_json'):
+        try:
+            archive['manifest'] = json.loads(archive['manifest_json'])
+        except Exception:
+            archive['manifest'] = None
+    return jsonify({'success': True, 'backup': archive})
+
+
+@app.route('/api/backup/<backup_uuid>/download', methods=['GET'])
+def api_backup_download(backup_uuid):
+    archive = database.get_backup_archive(backup_uuid)
+    if not archive or not archive.get('file_path') or not os.path.exists(archive['file_path']):
+        return "Backup not found", 404
+    return send_file(archive['file_path'], as_attachment=True,
+                     download_name=f"{backup_uuid}.zip", mimetype='application/zip')
+
+
+@app.route('/api/backup/<backup_uuid>', methods=['DELETE'])
+def api_backup_delete(backup_uuid):
+    archive = database.get_backup_archive(backup_uuid)
+    if archive and archive.get('file_path') and os.path.exists(archive['file_path']):
+        try:
+            os.remove(archive['file_path'])
+        except OSError:
+            pass
+    database.delete_backup_archive(backup_uuid)
+    return jsonify({'success': True})
+
+
+@app.route('/api/backup/<backup_uuid>/restore', methods=['POST'])
+def api_backup_restore(backup_uuid):
+    archive = database.get_backup_archive(backup_uuid)
+    if not archive:
+        return jsonify({'success': False, 'message': 'Backup not found'}), 404
+    if archive.get('status') not in ('READY', 'RESTORED', 'FAILED') and not archive.get('file_path'):
+        return jsonify({'success': False, 'message': f"Backup is not ready ({archive.get('status')})"}), 409
+    data = request.get_json(silent=True) or {}
+    options = {
+        'conflict_policy': data.get('conflict_policy') or 'duplicate',
+        'verify_checksums': bool(data.get('verify_checksums', True)),
+        'restore_media': bool(data.get('restore_media', True)),
+    }
+    import backup_restore
+    if data.get('sync'):
+        try:
+            result = backup_restore.restore_backup(backup_uuid, zip_path=archive['file_path'], options=options)
+        except Exception as exc:
+            database.update_backup_archive(backup_uuid, status='FAILED', message=str(exc))
+            return jsonify({'success': False, 'backup_uuid': backup_uuid, 'message': str(exc)}), 500
+        return jsonify({'success': True, 'backup_uuid': backup_uuid, 'sync': True, 'result': result})
+    threading.Thread(target=backup_restore.restore_worker,
+                     args=(backup_uuid, archive['file_path'], options),
+                     name=f"Restore-{backup_uuid[:6]}", daemon=True).start()
+    return jsonify({'success': True, 'backup_uuid': backup_uuid, 'status': 'RESTORING'})
+
+
+@app.route('/api/backup/inspect', methods=['POST'])
+def api_backup_inspect():
+    data = request.get_json(silent=True) or {}
+    path = data.get('path')
+    if not path or not os.path.exists(path):
+        return jsonify({'success': False, 'message': 'Backup path not found'}), 404
+    import backup_restore
+    try:
+        info = backup_restore.inspect_backup(path)
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 400
+    return jsonify({'success': True, **info})
+
+
+@app.route('/api/backup/upload_restore', methods=['POST'])
+def api_backup_upload_restore():
+    upload = request.files.get('archive') or request.files.get('file')
+    if not upload:
+        return jsonify({'success': False, 'message': 'archive file is required'}), 400
+    temp_root = os.path.join(config.STORAGE_DIR, 'backups', 'uploads')
+    os.makedirs(temp_root, exist_ok=True)
+    temp_path = os.path.join(temp_root, f"upload_{uuid.uuid4().hex}.zip")
+    upload.save(temp_path)
+    import backup_restore
+    try:
+        info = backup_restore.inspect_backup(temp_path)
+    except Exception as exc:
+        os.remove(temp_path)
+        return jsonify({'success': False, 'message': str(exc)}), 400
+    user = get_current_user()
+    username = user.get('username') if user else 'system'
+    backup_uuid = database.create_backup_archive(
+        'uploaded_restore', upload.filename or 'uploaded_backup.zip', username,
+        file_path=temp_path)
+    database.update_backup_archive(
+        backup_uuid, status='READY', message='Uploaded backup validated',
+        file_size=os.path.getsize(temp_path),
+        manifest_json=json.dumps(info['manifest'], ensure_ascii=False))
+    options = {
+        'conflict_policy': request.form.get('conflict_policy') or 'duplicate',
+        'verify_checksums': str(request.form.get('verify_checksums', 'true')).lower() in ('1', 'true', 'yes'),
+        'restore_media': str(request.form.get('restore_media', 'true')).lower() in ('1', 'true', 'yes'),
+    }
+    if str(request.form.get('sync', '')).lower() in ('1', 'true', 'yes'):
+        try:
+            result = backup_restore.restore_backup(backup_uuid, zip_path=temp_path, options=options)
+        except Exception as exc:
+            return jsonify({'success': False, 'backup_uuid': backup_uuid, 'message': str(exc)}), 500
+        return jsonify({'success': True, 'backup_uuid': backup_uuid, 'sync': True,
+                        'result': result, 'manifest': info['manifest']})
+    threading.Thread(target=backup_restore.restore_worker,
+                     args=(backup_uuid, temp_path, options),
+                     name=f"Restore-{backup_uuid[:6]}", daemon=True).start()
+    return jsonify({'success': True, 'backup_uuid': backup_uuid, 'status': 'RESTORING',
+                    'manifest': info['manifest']})
 
 
 @app.route('/downloadDataset/<dataset_uuid>')
@@ -2565,7 +3923,7 @@ def get_dataset_analysis_data(dataset_uuid):
                     co_occurrence_counts[f"{c1} + {c2}"] += 1
             
             v_info = video_info_cache.get(video_uuid, {})
-            if v_info.get('width', 0) > 0 and v_info.get('height', 0) > 0:
+            if (v_info.get('width') or 0) > 0 and (v_info.get('height') or 0) > 0:
                 aspect_ratios.append(round(float(v_info['width']) / float(v_info['height']), 2))
         else:
             objects_per_image.append(len(labels))
@@ -2585,7 +3943,7 @@ def get_dataset_analysis_data(dataset_uuid):
                 if width > 0 and height > 0:
                     aspect_ratios.append(width / height)
                     video_info = video_info_cache.get(video_uuid)
-                    if video_info and video_info.get('width', 0) > 0 and video_info.get('height', 0) > 0:
+                    if video_info and (video_info.get('width') or 0) > 0 and (video_info.get('height') or 0) > 0:
                         center_x = (float(rect[0]) + float(rect[2])) / 2.0 / float(video_info['width'])
                         center_y = (float(rect[1]) + float(rect[3])) / 2.0 / float(video_info['height'])
                         center_points.append({'x': center_x, 'y': center_y})
@@ -2684,8 +4042,18 @@ def get_dataset_analysis_data(dataset_uuid):
         'suspicious_pairs': suspicious_pairs,
         'image_class_map': image_class_map,
         'gallery_images': gallery_images,
-        'augmentation_options': dataset.get('augmentation_options') or {}
+        'augmentation_options': dataset.get('augmentation_options') or {},
+        'health': evaluate_dataset_health(dataset_uuid)
     })
+
+
+@app.route('/api/datasetHealth/<dataset_uuid>', methods=['GET'])
+def api_dataset_health(dataset_uuid):
+    from dataset_health import evaluate_dataset_health
+    res = evaluate_dataset_health(dataset_uuid)
+    status_code = 200 if res.get('success') else 404
+    return jsonify(res), status_code
+
 
 @app.route('/api/datasetAnalysis/<dataset_uuid>/consistency_check', methods=['POST'])
 def run_consistency_check(dataset_uuid):
@@ -2779,7 +4147,7 @@ def gkdt_sam_pose_predict_route():
             video_uuid=video_uuid,
             frame_number=int(frame_number),
             class_label=class_label,
- point_coords=coords_tuple
+            point_coords=coords_tuple
         )
         return jsonify({'success': True, 'pose_object': pose_object})
 
@@ -2894,7 +4262,7 @@ def preview_augmentations():
         if not frame_item:
             return jsonify({'success': False, 'message': 'Frame data not found in database.'}), 404
 
-        all_labels = database.get_all_class_labels()
+        all_labels = database.get_all_class_labels(video_uuid=video_uuid)
         class_map = {name: i for i, name in enumerate(all_labels)}
 
         polygons_data = []
@@ -3095,7 +4463,25 @@ def api_agent_execute():
     arguments = data.get('arguments', {})
     if not tool_name:
         return jsonify({'success': False, 'message': 'Missing "tool" field in payload.'}), 400
-    res = agent_hub.execute_tool(tool_name, arguments)
+
+    user = get_current_user()
+    has_auth_header = bool(request.headers.get('Authorization'))
+    has_session = 'user' in session
+
+    context = {
+        'user': user,
+        'from_http': True,
+        'explicit_auth': has_auth_header or has_session
+    }
+
+    res = agent_hub.execute_tool(tool_name, arguments, context=context)
+
+    # Sync web session if login/logout tool called via HTTP
+    if tool_name == 'z2yy_login' and res.get('success') and res.get('result', {}).get('user'):
+        session['user'] = res['result']['user']
+    elif tool_name == 'z2yy_logout':
+        session.pop('user', None)
+
     status_code = 200 if res.get('success') else 400
     return jsonify(res), status_code
 

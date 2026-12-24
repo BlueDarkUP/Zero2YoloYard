@@ -18,3 +18,149 @@ class BaseExporter(ABC):
 
     def supports(self, annotation_type: str) -> bool:
         return annotation_type in self.annotation_types
+
+
+def _temporal_chunk_frames(frames: list, val_ratio: float, test_ratio: float):
+    """Splits a single sequence of frames chronologically."""
+    if not frames:
+        return [], [], []
+    sorted_frames = sorted(frames, key=lambda x: (x.get("frame_number", 0) if isinstance(x, dict) else 0))
+    total = len(sorted_frames)
+
+    val_count = int(total * val_ratio)
+    test_count = int(total * test_ratio)
+
+    if val_ratio > 0 and val_count == 0 and total >= 2:
+        val_count = 1
+    if test_ratio > 0 and test_count == 0 and (total - val_count) >= 2:
+        test_count = 1
+
+    train_count = total - val_count - test_count
+    if train_count <= 0 and total > 0:
+        train_count = max(1, total - (val_count + test_count))
+        while (train_count + val_count + test_count) > total:
+            if test_count > 0:
+                test_count -= 1
+            elif val_count > 0:
+                val_count -= 1
+            else:
+                break
+
+    t_train = sorted_frames[:train_count]
+    t_val = sorted_frames[train_count:train_count + val_count]
+    t_test = sorted_frames[train_count + val_count:]
+    return t_train, t_val, t_test
+
+
+def partition_dataset_frames(frames_data: list, eval_percent: float, test_percent: float, split_strategy: str = "group_by_video"):
+    """
+    Partitions frames_data into (raw_train, raw_val, raw_test) based on split_strategy.
+    - 'group_by_video': Prevents temporal leakage across splits.
+      * If N >= required_splits: allocates entire videos to splits without split starvation.
+      * If N < required_splits (e.g. 1 or 2 videos with 3 non-zero splits): applies contiguous
+        chronological temporal chunking within each video to prevent leakage while ensuring every
+        split receives its requested quota without starving.
+    - 'random': Shuffles frames deterministically with seed=42.
+    """
+    import random
+    from collections import defaultdict
+
+    total_count = len(frames_data)
+    if total_count == 0:
+        return [], [], []
+
+    val_ratio = max(0.0, float(eval_percent)) / 100.0
+    test_ratio = max(0.0, float(test_percent)) / 100.0
+
+    if val_ratio + test_ratio >= 1.0:
+        val_ratio = 0.2
+        test_ratio = 0.1
+
+    if split_strategy == "group_by_video":
+        video_groups = defaultdict(list)
+        for f in frames_data:
+            v_key = f.get("video_uuid", "default") if isinstance(f, dict) else "default"
+            video_groups[v_key].append(f)
+
+        num_videos = len(video_groups)
+        needs_val = val_ratio > 0
+        needs_test = test_ratio > 0
+        required_splits = 1 + (1 if needs_val else 0) + (1 if needs_test else 0)
+
+        # Case 1: Fewer videos than requested non-zero splits!
+        # Partition each video chronologically so every split receives proportional frames with zero adjacent frame leakage.
+        if num_videos < required_splits:
+            raw_train, raw_val, raw_test = [], [], []
+            for vk, v_frames in video_groups.items():
+                tr, va, te = _temporal_chunk_frames(v_frames, val_ratio, test_ratio)
+                raw_train.extend(tr)
+                raw_val.extend(va)
+                raw_test.extend(te)
+            return raw_train, raw_val, raw_test
+
+        # Case 2: Sufficient videos for whole-video assignment
+        v_keys = list(video_groups.keys())
+        v_keys.sort(key=lambda k: len(video_groups[k]), reverse=True)
+
+        target_val = int(total_count * val_ratio)
+        target_test = int(total_count * test_ratio)
+        target_train = total_count - target_val - target_test
+
+        val_videos = []
+        test_videos = []
+        train_videos = []
+
+        # First guarantee train gets the primary video
+        train_videos.append(v_keys[0])
+        curr_train = len(video_groups[v_keys[0]])
+        curr_val = 0
+        curr_test = 0
+        idx = 1
+
+        # Guarantee val gets at least one video if requested
+        if needs_val and idx < len(v_keys):
+            val_videos.append(v_keys[idx])
+            curr_val += len(video_groups[v_keys[idx]])
+            idx += 1
+
+        # Guarantee test gets at least one video if requested
+        if needs_test and idx < len(v_keys):
+            test_videos.append(v_keys[idx])
+            curr_test += len(video_groups[v_keys[idx]])
+            idx += 1
+
+        # Allocate remaining videos to split with highest remaining deficit
+        for vk in v_keys[idx:]:
+            cnt = len(video_groups[vk])
+            deficit_train = target_train - curr_train
+            deficit_val = (target_val - curr_val) if needs_val else -999999
+            deficit_test = (target_test - curr_test) if needs_test else -999999
+
+            max_def = max(deficit_train, deficit_val, deficit_test)
+            if max_def == deficit_val and curr_val < target_val * 1.5:
+                val_videos.append(vk)
+                curr_val += cnt
+            elif max_def == deficit_test and curr_test < target_test * 1.5:
+                test_videos.append(vk)
+                curr_test += cnt
+            else:
+                train_videos.append(vk)
+                curr_train += cnt
+
+        raw_val = [f for vk in val_videos for f in video_groups[vk]]
+        raw_test = [f for vk in test_videos for f in video_groups[vk]]
+        raw_train = [f for vk in train_videos for f in video_groups[vk]]
+        return raw_train, raw_val, raw_test
+
+    # Random split fallback
+    shuffled = list(frames_data)
+    random.seed(42)
+    random.shuffle(shuffled)
+    val_count = int(total_count * val_ratio)
+    test_count = int(total_count * test_ratio)
+
+    raw_val = shuffled[:val_count]
+    raw_test = shuffled[val_count:val_count + test_count]
+    raw_train = shuffled[val_count + test_count:]
+    return raw_train, raw_val, raw_test
+

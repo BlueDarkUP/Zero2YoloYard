@@ -3,7 +3,7 @@ Zero2YoloYard (Z2YY) Agent Hub & Tool Execution Framework
 ==========================================================
 Unified interface for autonomous AI agents to operate all computer vision
 dataset, annotation, model, and video workflows programmatically.
-Excludes dataset inspection / QC review functions per system specification.
+Includes dataset distribution analysis and AI consistency review for Object Detection and Segmentation.
 """
 
 import os
@@ -15,6 +15,7 @@ import shutil
 import logging
 import urllib.request
 import urllib.error
+import threading
 from typing import Dict, Any, List, Optional, Callable
 
 import config
@@ -24,7 +25,11 @@ import settings_manager
 import local_model_manager
 import background_tasks
 import ai_models
-from annotation_model import AnnotationData, AnnotationObject
+from annotation_model import (
+    AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox,
+    simplify_polygon, simplify_polygon_with_holes
+)
+import dataset_health
 from exporters import ExporterRegistry
 
 
@@ -47,6 +52,382 @@ def register_tool(name: str, category: str, description: str, parameters: Dict[s
         }
         return fn
     return decorator
+
+
+# ==============================================================================
+# AGENT MULTI-USER AUTHENTICATION & SESSION CONTEXT
+# ==============================================================================
+
+AGENT_SESSION_FILE = os.path.join(config.STORAGE_DIR, '.agent_session.json')
+_CURRENT_SESSION: Optional[Dict[str, Any]] = None
+_context_local = threading.local()
+
+
+def get_current_invocation_context() -> Optional[Dict[str, Any]]:
+    return getattr(_context_local, 'context', None)
+
+
+def set_current_invocation_context(ctx: Optional[Dict[str, Any]]):
+    _context_local.context = ctx
+
+
+def resolve_agent_user(arguments: Optional[Dict[str, Any]] = None, context: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Resolves the currently authenticated user for the agent call.
+    Priority:
+      1. Explicit 'auth_token' or 'token' in arguments:
+         If provided, must resolve to an active user; if invalid/inactive, strictly fails (no fallback).
+      2. Direct context or invocation context (e.g. from Flask request / Bearer header):
+         If provided, returns active user. If context is from HTTP or has explicit_auth=True and user is None,
+         strictly fails without falling back to local CLI disk session.
+      3. In-memory session (_CURRENT_SESSION) if active.
+      4. File-persisted session in local_storage/.agent_session.json (for local CLI continuity):
+         If file is corrupted or refers to missing/inactive user, purges file and returns None.
+    """
+    global _CURRENT_SESSION
+
+    # 1. Explicit argument token / username
+    if arguments:
+        token = arguments.get('auth_token') or arguments.get('token')
+        if token:
+            u = database.get_user_by_username(str(token).strip())
+            if u and u.get('is_active', 1):
+                return u
+            # Explicit token was supplied but is invalid or inactive -> DO NOT fall back!
+            return None
+
+    # 2. Context provided by caller or invocation context
+    active_ctx = context if context is not None else get_current_invocation_context()
+    if active_ctx is not None:
+        if active_ctx.get('user'):
+            u = active_ctx['user']
+            if u.get('is_active', 1):
+                return u
+            return None
+        # Caller provided context indicating HTTP request or explicit auth attempt
+        if active_ctx.get('from_http') or active_ctx.get('explicit_auth'):
+            return None
+
+    # 3. In-memory session
+    if _CURRENT_SESSION:
+        u = database.get_user_by_username(_CURRENT_SESSION.get('username', ''))
+        if u and u.get('is_active', 1):
+            return u
+        _CURRENT_SESSION = None
+
+    # 4. File session (CLI persistence fallback)
+    if os.path.exists(AGENT_SESSION_FILE):
+        try:
+            with open(AGENT_SESSION_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            username = data.get('username')
+            if username:
+                u = database.get_user_by_username(username)
+                if u and u.get('is_active', 1):
+                    _CURRENT_SESSION = u
+                    return u
+            clear_agent_session()
+        except Exception as e:
+            logging.debug(f"[AgentHub] Could not load persisted agent session, clearing corrupted file: {e}")
+            clear_agent_session()
+
+    return None
+
+
+def save_agent_session(user_dict: Dict[str, Any], persist: bool = True) -> str:
+    """
+    Activates agent session for the given user, optionally persisting to disk for CLI continuity.
+    """
+    global _CURRENT_SESSION
+    _CURRENT_SESSION = dict(user_dict)
+    token = user_dict['username']
+
+    if persist:
+        try:
+            os.makedirs(config.STORAGE_DIR, exist_ok=True)
+            with open(AGENT_SESSION_FILE, 'w', encoding='utf-8') as f:
+                json.dump({
+                    'username': user_dict['username'],
+                    'user_id': user_dict['user_id'],
+                    'role': user_dict.get('role', 'annotator'),
+                    'display_name': user_dict.get('display_name'),
+                    'email': user_dict.get('email'),
+                    'token': token,
+                    'timestamp_ms': int(time.time() * 1000)
+                }, f, indent=2)
+        except Exception as e:
+            logging.warning(f"[AgentHub] Failed to persist session file: {e}")
+
+    return token
+
+
+def clear_agent_session() -> None:
+    """
+    Clears in-memory session and removes the persistent session file.
+    """
+    global _CURRENT_SESSION
+    _CURRENT_SESSION = None
+    if os.path.exists(AGENT_SESSION_FILE):
+        try:
+            os.remove(AGENT_SESSION_FILE)
+        except Exception as e:
+            logging.warning(f"[AgentHub] Failed to remove session file: {e}")
+
+
+def require_role(user: Optional[Dict[str, Any]], *allowed_roles: str) -> Dict[str, Any]:
+    """
+    Verifies that the resolved user is authenticated and possesses one of the allowed roles (or admin).
+    """
+    if not user:
+        raise PermissionError("Authentication required. Please call 'z2yy_login' first or provide a valid 'auth_token'.")
+    user_role = user.get('role', '')
+    if user_role != 'admin' and user_role not in allowed_roles:
+        raise PermissionError(f"Access denied for user '{user.get('username')}' (role: '{user_role}'). Required role: {', '.join(allowed_roles)}.")
+    return user
+
+
+# ==============================================================================
+# CATEGORY 0: AUTHENTICATION & MULTI-USER ACCESS
+# ==============================================================================
+
+@register_tool(
+    name="z2yy_login",
+    category="auth",
+    description="Authenticate an AI Agent with username and password credentials. Establishes session context for subsequent CLI and API commands.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "username": {"type": "string", "description": "Registered system username (e.g. admin, reviewer, annotator)."},
+            "password": {"type": "string", "description": "User password."},
+            "persist_session": {"type": "boolean", "description": "Whether to persist session credentials to local storage for subsequent CLI commands (default true)."}
+        },
+        "required": ["username", "password"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "authenticated": {"type": "boolean"},
+            "token": {"type": "string"},
+            "user": {"type": "object"},
+            "role": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_login(args: Dict[str, Any]) -> Dict[str, Any]:
+    username = (args.get("username") or "").strip()
+    password = args.get("password") or ""
+    persist = bool(args.get("persist_session", True))
+
+    user = database.authenticate_user(username, password)
+    if not user:
+        raise ValueError("Invalid username or password.")
+
+    token = save_agent_session(user, persist=persist)
+
+    try:
+        from flask import has_request_context, session
+        if has_request_context():
+            session['user'] = user
+    except Exception:
+        pass
+
+    return {
+        "authenticated": True,
+        "token": token,
+        "user": user,
+        "role": user["role"],
+        "message": f"Successfully authenticated as '{username}' with role '{user['role']}'."
+    }
+
+
+@register_tool(
+    name="z2yy_get_current_user",
+    category="auth",
+    description="Retrieve the active authenticated user profile, assigned role, and permissions for the current agent context.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "auth_token": {"type": "string", "description": "Optional auth token or username to inspect."}
+        },
+        "required": []
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "authenticated": {"type": "boolean"},
+            "user": {"type": "object"},
+            "role": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_get_current_user(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    if not user:
+        return {
+            "authenticated": False,
+            "user": None,
+            "role": "anonymous",
+            "message": "No active authenticated session."
+        }
+    return {
+        "authenticated": True,
+        "user": user,
+        "role": user["role"],
+        "message": f"Active session user: '{user['username']}' ({user['role']})."
+    }
+
+
+@register_tool(
+    name="z2yy_logout",
+    category="auth",
+    description="Log out the current agent user and terminate the active local session.",
+    parameters={
+        "type": "object",
+        "properties": {},
+        "required": []
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "authenticated": {"type": "boolean"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_logout(args: Dict[str, Any]) -> Dict[str, Any]:
+    clear_agent_session()
+    try:
+        from flask import has_request_context, session
+        if has_request_context():
+            session.pop('user', None)
+    except Exception:
+        pass
+    return {
+        "authenticated": False,
+        "message": "Agent logged out successfully. Session invalidated."
+    }
+
+
+@register_tool(
+    name="z2yy_change_password",
+    category="auth",
+    description="Change password for the currently authenticated user or agent session. Requires old_password verification and minimum 6-character new password.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "old_password": {"type": "string", "description": "Current password of the authenticated user."},
+            "new_password": {"type": "string", "description": "New password (minimum 6 characters)."},
+            "confirm_password": {"type": "string", "description": "Confirmation of new password (must match new_password if provided)."},
+            "auth_token": {"type": "string", "description": "Optional auth token or username for stateless execution."}
+        },
+        "required": ["old_password", "new_password"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "username": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_change_password(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    if not user:
+        raise PermissionError("Authentication required. Please call 'z2yy_login' first or provide a valid 'auth_token'.")
+    old_pw = args.get("old_password") or ""
+    new_pw = args.get("new_password") or ""
+    confirm_pw = args.get("confirm_password")
+
+    if not old_pw:
+        raise ValueError("Current password is required.")
+    if not new_pw or not new_pw.strip() or len(new_pw) < 6:
+        raise ValueError("New password must be at least 6 characters long.")
+    if confirm_pw is not None and new_pw != confirm_pw:
+        raise ValueError("New passwords do not match.")
+
+    database.change_self_password(user["user_id"], old_pw, new_pw)
+
+    return {
+        "success": True,
+        "username": user["username"],
+        "message": f"Password changed successfully for user '{user['username']}'."
+    }
+
+
+@register_tool(
+    name="z2yy_list_users",
+    category="auth",
+    description="List all registered system user accounts, roles, and status (Admin role required).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "auth_token": {"type": "string", "description": "Optional admin auth token."}
+        },
+        "required": []
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "users": {"type": "array"},
+            "count": {"type": "integer"}
+        }
+    }
+)
+def handle_list_users(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    require_role(user, "admin")
+    users = database.list_users()
+    return {
+        "users": users,
+        "count": len(users)
+    }
+
+
+@register_tool(
+    name="z2yy_create_user",
+    category="auth",
+    description="Create a new user account with role ('admin', 'reviewer', 'annotator') (Admin role required).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "username": {"type": "string", "description": "Unique username."},
+            "password": {"type": "string", "description": "User password (minimum 4 characters)."},
+            "role": {"type": "string", "enum": ["admin", "reviewer", "annotator"], "description": "RBAC role."},
+            "display_name": {"type": "string", "description": "Display name."},
+            "email": {"type": "string", "description": "Email address."},
+            "auth_token": {"type": "string", "description": "Optional admin auth token."}
+        },
+        "required": ["username", "password", "role"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "user_id": {"type": "integer"},
+            "username": {"type": "string"},
+            "role": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_create_user(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    require_role(user, "admin")
+    uid = database.create_user(
+        username=args["username"],
+        password=args["password"],
+        display_name=args.get("display_name"),
+        role=args["role"],
+        email=args.get("email")
+    )
+    return {
+        "user_id": uid,
+        "username": args["username"].strip(),
+        "role": args["role"],
+        "message": f"User '{args['username']}' created successfully with role '{args['role']}'."
+    }
 
 
 # ==============================================================================
@@ -346,7 +727,7 @@ def handle_get_model_download_status(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"models": {"type": "array"}}}
 )
 def handle_list_trained_models(args: Dict[str, Any]) -> Dict[str, Any]:
-    models = database.get_all_models()
+    models = database.get_model_list()
     return {"models": models}
 
 
@@ -464,7 +845,7 @@ def handle_delete_foundation_model(args: Dict[str, Any]) -> Dict[str, Any]:
             "target_fps": {"type": "integer", "default": 5, "description": "Frame sampling rate (frames extracted per second). Default 5."},
             "annotation_type": {
                 "type": "string",
-                "enum": ["detection", "segmentation", "pose", "classification"],
+                "enum": ["detection", "segmentation", "pose", "classification", "obb", "polyline", "points", "ellipse", "cuboid", "mixed"],
                 "default": "detection",
                 "description": "Primary annotation modality for this video stream."
             }
@@ -610,7 +991,7 @@ def handle_import_frames(args: Dict[str, Any]) -> Dict[str, Any]:
         dst = os.path.join(target_dir, f"frame_{idx:05d}.jpg")
         shutil.copy2(src, dst)
 
-    database.update_video_frame_count(v_uuid, len(img_files))
+    database.update_extracted_frame_count(v_uuid, len(img_files))
     database.update_video_status(v_uuid, 'READY')
 
     return {"success": True, "video_uuid": v_uuid, "imported_count": len(img_files)}
@@ -693,23 +1074,30 @@ def handle_clear_video_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
 @register_tool(
     name="z2yy_list_classes",
     category="classes",
-    description="List all active annotation class labels in the workspace.",
-    parameters={"type": "object", "properties": {}},
+    description="List all active annotation class labels in a project/dataset (or workspace if video_uuid is omitted).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID to isolate classes."}
+        }
+    },
     returns={"type": "object", "properties": {"labels": {"type": "array"}}}
 )
 def handle_list_classes(args: Dict[str, Any]) -> Dict[str, Any]:
-    labels = database.get_all_class_labels()
+    vu = (args.get("video_uuid") or "").strip() or None
+    labels = database.get_all_class_labels(video_uuid=vu)
     return {"labels": labels}
 
 
 @register_tool(
     name="z2yy_add_class",
     category="classes",
-    description="Create a new annotation class label (e.g. 'car', 'person', 'defect').",
+    description="Create a new annotation class label (e.g. 'car', 'person', 'defect') scoped to a project/video_uuid.",
     parameters={
         "type": "object",
         "properties": {
-            "class_name": {"type": "string", "description": "Name of label to add."}
+            "class_name": {"type": "string", "description": "Name of label to add."},
+            "video_uuid": {"type": "string", "description": "Project/video UUID to add the class to."}
         },
         "required": ["class_name"]
     },
@@ -717,20 +1105,22 @@ def handle_list_classes(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_add_class(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = (args.get("class_name") or args.get("label_name") or "").strip()
+    vu = (args.get("video_uuid") or "").strip() or None
     if not c_name:
         raise ValueError("class_name cannot be empty.")
-    database.add_class_label(c_name)
-    return {"success": True, "class_name": c_name}
+    database.add_class_label(c_name, video_uuid=vu)
+    return {"success": True, "class_name": c_name, "video_uuid": vu}
 
 
 @register_tool(
     name="z2yy_delete_class",
     category="classes",
-    description="Delete an existing class label from the registry.",
+    description="Delete an existing class label from the project registry.",
     parameters={
         "type": "object",
         "properties": {
-            "class_name": {"type": "string", "description": "Name of label to delete."}
+            "class_name": {"type": "string", "description": "Name of label to delete."},
+            "video_uuid": {"type": "string", "description": "Project/video UUID to delete the class from."}
         },
         "required": ["class_name"]
     },
@@ -738,8 +1128,9 @@ def handle_add_class(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_delete_class(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = (args.get("class_name") or args.get("label_name") or "").strip()
-    database.delete_class_label(c_name)
-    return {"success": True, "class_name": c_name}
+    vu = (args.get("video_uuid") or "").strip() or None
+    database.delete_class_label(c_name, video_uuid=vu)
+    return {"success": True, "class_name": c_name, "video_uuid": vu}
 
 
 @register_tool(
@@ -750,7 +1141,8 @@ def handle_delete_class(args: Dict[str, Any]) -> Dict[str, Any]:
         "type": "object",
         "properties": {
             "class_name": {"type": "string", "description": "Target class name."},
-            "sam3_prompt": {"type": "string", "description": "Descriptive English phrase characterizing the object."}
+            "sam3_prompt": {"type": "string", "description": "Descriptive English phrase characterizing the object."},
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
         },
         "required": ["class_name", "sam3_prompt"]
     },
@@ -759,21 +1151,28 @@ def handle_delete_class(args: Dict[str, Any]) -> Dict[str, Any]:
 def handle_set_class_prompt(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = (args.get("class_name") or args.get("label_name") or "").strip()
     prompt = (args.get("sam3_prompt") or "").strip()
+    vu = (args.get("video_uuid") or "").strip() or None
     if not c_name:
         raise ValueError("class_name is required.")
-    database.set_class_sam3_prompt(c_name, prompt)
-    return {"success": True, "class_name": c_name, "sam3_prompt": prompt}
+    database.set_class_sam3_prompt(c_name, prompt, video_uuid=vu)
+    return {"success": True, "class_name": c_name, "sam3_prompt": prompt, "video_uuid": vu}
 
 
 @register_tool(
     name="z2yy_list_class_prompts",
     category="classes",
-    description="Retrieve all class labels along with their configured open-vocab text prompts.",
-    parameters={"type": "object", "properties": {}},
+    description="Retrieve class labels along with their configured open-vocab text prompts.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
+        }
+    },
     returns={"type": "object", "properties": {"classes": {"type": "array"}}}
 )
 def handle_list_class_prompts(args: Dict[str, Any]) -> Dict[str, Any]:
-    prompts = database.get_all_class_labels_with_prompts()
+    vu = (args.get("video_uuid") or "").strip() or None
+    prompts = database.get_all_class_labels_with_prompts(video_uuid=vu)
     normalized = [
         {"class_name": c["label_name"], "label_name": c["label_name"], "sam3_prompt": c.get("sam3_prompt")}
         for c in prompts
@@ -790,7 +1189,8 @@ def handle_list_class_prompts(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "class_name": {"type": "string", "description": "Target class name."},
             "keypoints": {"type": "array", "description": "List of keypoint names in order."},
-            "skeleton": {"type": "array", "description": "List of 2-element index pairs connecting keypoints."}
+            "skeleton": {"type": "array", "description": "List of 2-element index pairs connecting keypoints."},
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
         },
         "required": ["class_name", "keypoints"]
     },
@@ -798,6 +1198,7 @@ def handle_list_class_prompts(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_save_pose_schema(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = args.get("class_name")
+    vu = (args.get("video_uuid") or "").strip() or None
     kpts = args.get("keypoints", [])
     skel = args.get("skeleton", [])
     raw_dict = {
@@ -808,30 +1209,37 @@ def handle_save_pose_schema(args: Dict[str, Any]) -> Dict[str, Any]:
         "edges": skel
     }
     normalized = database.normalize_pose_schema(raw_dict)
-    database.set_class_keypoint_schema(c_name, normalized)
+    database.set_class_keypoint_schema(c_name, normalized, video_uuid=vu)
     return {"success": True, "class_name": c_name, "schema": normalized}
 
 
 @register_tool(
     name="z2yy_get_pose_schemas",
     category="classes",
-    description="List all registered pose keypoint schemas across classes.",
-    parameters={"type": "object", "properties": {}},
+    description="List registered pose keypoint schemas across classes.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
+        }
+    },
     returns={"type": "object", "properties": {"schemas": {"type": "object"}}}
 )
 def handle_get_pose_schemas(args: Dict[str, Any]) -> Dict[str, Any]:
-    schemas = database.get_all_class_keypoint_schemas()
+    vu = (args.get("video_uuid") or "").strip() or None
+    schemas = database.get_all_class_keypoint_schemas(video_uuid=vu)
     return {"schemas": schemas}
 
 @register_tool(
     name="z2yy_rename_class",
     category="classes",
-    description="Rename an existing annotation class label across the workspace, updating the class registry and all existing frame annotations.",
+    description="Rename an existing annotation class label within a project (or workspace if video_uuid is omitted), updating the class registry and existing frame annotations.",
     parameters={
         "type": "object",
         "properties": {
             "old_class_name": {"type": "string", "description": "Current name of class to rename."},
-            "new_class_name": {"type": "string", "description": "New target class name."}
+            "new_class_name": {"type": "string", "description": "New target class name."},
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
         },
         "required": ["old_class_name", "new_class_name"]
     },
@@ -840,6 +1248,7 @@ def handle_get_pose_schemas(args: Dict[str, Any]) -> Dict[str, Any]:
 def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
     old_name = args.get("old_class_name", "").strip()
     new_name = args.get("new_class_name", "").strip()
+    vu = (args.get("video_uuid") or "").strip() or None
     if not old_name or not new_name:
         raise ValueError("Both old_class_name and new_class_name are required.")
     if old_name == new_name:
@@ -847,18 +1256,32 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
 
     updated_count = 0
     with database.engine.begin() as conn:
-        conn.execute(
-            database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old"),
-            {"old": old_name, "new": new_name}
-        )
-        conn.execute(
-            database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old"),
-            {"old": old_name, "new": new_name}
-        )
-        frames = conn.execute(
-            database.text("SELECT frame_id, annotations_json FROM video_frames WHERE annotations_json LIKE :pattern"),
-            {"pattern": f"%{old_name}%"}
-        ).fetchall()
+        if vu:
+            conn.execute(
+                database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old AND video_uuid = :vu"),
+                {"old": old_name, "new": new_name, "vu": vu}
+            )
+            conn.execute(
+                database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old AND frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :vu)"),
+                {"old": old_name, "new": new_name, "vu": vu}
+            )
+            frames = conn.execute(
+                database.text("SELECT frame_id, annotations_json FROM video_frames WHERE video_uuid = :vu AND annotations_json LIKE :pattern"),
+                {"vu": vu, "pattern": f"%{old_name}%"}
+            ).fetchall()
+        else:
+            conn.execute(
+                database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old"),
+                {"old": old_name, "new": new_name}
+            )
+            conn.execute(
+                database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old"),
+                {"old": old_name, "new": new_name}
+            )
+            frames = conn.execute(
+                database.text("SELECT frame_id, annotations_json FROM video_frames WHERE annotations_json LIKE :pattern"),
+                {"pattern": f"%{old_name}%"}
+            ).fetchall()
         for row in frames:
             fid, ann_raw = row
             if not ann_raw:
@@ -888,11 +1311,12 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
 @register_tool(
     name="z2yy_check_class_usage",
     category="classes",
-    description="Check how many video frames globally use a specific class label.",
+    description="Check how many video frames use a specific class label.",
     parameters={
         "type": "object",
         "properties": {
-            "class_name": {"type": "string", "description": "Target class name."}
+            "class_name": {"type": "string", "description": "Target class name."},
+            "video_uuid": {"type": "string", "description": "Optional project/video UUID scope."}
         },
         "required": ["class_name"]
     },
@@ -900,13 +1324,25 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_check_class_usage(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = args.get("class_name", "").strip()
+    vu = (args.get("video_uuid") or "").strip() or None
     if not c_name:
         raise ValueError("class_name is required.")
     with database.engine.connect() as conn:
-        count = conn.execute(
-            database.text("SELECT COUNT(DISTINCT frame_id) FROM frame_labels WHERE label_name = :ln"),
-            {"ln": c_name}
-        ).scalar()
+        if vu:
+            count = conn.execute(
+                database.text("""
+                    SELECT COUNT(DISTINCT fl.frame_id)
+                    FROM frame_labels fl
+                    INNER JOIN video_frames vf ON fl.frame_id = vf.frame_id
+                    WHERE vf.video_uuid = :vu AND fl.label_name = :ln
+                """),
+                {"vu": vu, "ln": c_name}
+            ).scalar()
+        else:
+            count = conn.execute(
+                database.text("SELECT COUNT(DISTINCT frame_id) FROM frame_labels WHERE label_name = :ln"),
+                {"ln": c_name}
+            ).scalar()
     return {"success": True, "class_name": c_name, "usage_count": count or 0}
 
 
@@ -1152,8 +1588,8 @@ def handle_pre_annotate_with_model(args: Dict[str, Any]) -> Dict[str, Any]:
     conf = float(args.get("confidence", 0.5))
 
     threading.Thread(
-        target=background_tasks.pre_annotate_task,
-        args=(v_uuid, m_uuid, conf),
+        target=background_tasks.pre_annotate_video_task,
+        args=(v_uuid, m_uuid, {"confidence": conf}),
         name=f"AgentPreAnnotate-{v_uuid[:6]}"
     ).start()
 
@@ -1220,9 +1656,10 @@ def handle_start_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = args.get("class_name")
 
     tracker_uuid = str(uuid.uuid4())
+    init_bboxes_text = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]},{c_name}"
     threading.Thread(
-        target=background_tasks.sam2_tracking_task,
-        args=(v_uuid, start_f, bbox, c_name, tracker_uuid),
+        target=background_tasks.start_sam2_tracking_task,
+        args=(v_uuid, tracker_uuid, start_f, start_f + 50, init_bboxes_text),
         name=f"AgentTracker-{tracker_uuid[:6]}"
     ).start()
 
@@ -1244,8 +1681,9 @@ def handle_start_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_retrieve_tracked_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
     t_uuid = args.get("tracker_uuid")
-    results = background_tasks.tracked_bboxes_results.get(t_uuid, [])
-    return {"tracker_uuid": t_uuid, "bboxes": results}
+    session = background_tasks.tracking_sessions.get(t_uuid, {})
+    results = session.get('results', {})
+    return {"tracker_uuid": t_uuid, "session": session, "bboxes": results}
 
 
 @register_tool(
@@ -1327,7 +1765,7 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
 @register_tool(
     name="z2yy_save_frame_annotations",
     category="annotations",
-    description="Save or overwrite annotations on a specific video frame with structured objects (bboxes, labels, polygons, keypoints).",
+    description="Save or overwrite annotations on a specific video frame with structured objects (bboxes, labels, polygons, keypoints) and optimistic concurrency control.",
     parameters={
         "type": "object",
         "properties": {
@@ -1336,20 +1774,46 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
             "annotations": {
                 "type": "object",
                 "description": "AnnotationData dictionary containing 'objects' list."
+            },
+            "expected_version": {
+                "type": "integer",
+                "description": "Optional version tag for optimistic concurrency collision prevention."
+            },
+            "force": {
+                "type": "boolean",
+                "description": "Force overwrite regardless of version conflict (default false)."
             }
         },
         "required": ["video_uuid", "frame_number", "annotations"]
     },
-    returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
+    returns={"type": "object", "properties": {"success": {"type": "boolean"}, "version": {"type": "integer"}}}
 )
 def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
     ann_dict = args.get("annotations", {})
+    expected_version = args.get("expected_version")
+    force = bool(args.get("force", False))
+
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
 
     ann_json = json.dumps(ann_dict) if isinstance(ann_dict, dict) else str(ann_dict)
-    database.save_frame_annotations(v_uuid, f_num, ann_json)
-    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num}
+    res = database.save_frame_annotations(
+        v_uuid, f_num, ann_json,
+        expected_version=None if force else expected_version,
+        user=username
+    )
+    if isinstance(res, dict) and res.get("conflict"):
+        raise ValueError(res["message"])
+
+    return {
+        "success": True,
+        "video_uuid": v_uuid,
+        "frame_number": f_num,
+        "version": res.get("version", 1) if isinstance(res, dict) else 1,
+        "last_modified_by": username
+    }
 
 
 @register_tool(
@@ -1454,6 +1918,270 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
 
     return {"success": True, "interpolated_frames": total - 1}
 
+
+@register_tool(
+    name="z2yy_interpolate_track_gaps",
+    category="annotations",
+    description="Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "UUID of the video stream."},
+            "object_id": {"type": "string", "description": "Optional object/track ID to interpolate. If omitted, interpolates all tracks."},
+            "start_frame": {"type": "integer", "description": "Optional starting frame boundary."},
+            "end_frame": {"type": "integer", "description": "Optional ending frame boundary."}
+        },
+        "required": ["video_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "interpolated_frames_count": {"type": "integer"},
+            "tracks_count": {"type": "integer"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
+    video_uuid = args.get("video_uuid")
+    object_id = args.get("object_id")
+    start_frame = args.get("start_frame")
+    end_frame = args.get("end_frame")
+
+    frames = database.get_video_frames(video_uuid)
+    if not frames:
+        raise ValueError(f"No frames found for video '{video_uuid}'.")
+
+    if start_frame is not None or end_frame is not None:
+        min_f = int(start_frame) if start_frame is not None else 0
+        max_f = int(end_frame) if end_frame is not None else 999999999
+        frames = [f for f in frames if min_f <= f['frame_number'] <= max_f]
+
+    track_map = {}
+    for f in frames:
+        fn = f['frame_number']
+        if f.get('annotations_json') and f['annotations_json'].strip():
+            try:
+                ann = AnnotationData.from_json(f['annotations_json'])
+                for obj in ann.objects:
+                    b = obj.get_bbox()
+                    if b and len(b) == 4 and obj.id:
+                        if obj.id not in track_map:
+                            track_map[obj.id] = {}
+                        track_map[obj.id][fn] = (b, obj.label)
+            except Exception:
+                pass
+
+        if f.get('bboxes_text'):
+            lines = f['bboxes_text'].strip().split('\n')
+            for line in lines:
+                parts = line.split(',')
+                if len(parts) >= 6:
+                    try:
+                        oid = parts[5].strip()
+                        b = [float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])]
+                        lbl = parts[4].strip()
+                        if oid:
+                            if oid not in track_map:
+                                track_map[oid] = {}
+                            if fn not in track_map[oid]:
+                                track_map[oid][fn] = (b, lbl)
+                    except Exception:
+                        pass
+
+    if object_id:
+        if object_id not in track_map:
+            raise ValueError(f"Track object_id '{object_id}' not found in video frames.")
+        target_tracks = {object_id: track_map[object_id]}
+    else:
+        target_tracks = track_map
+
+    total_interpolated = 0
+    tracks_interpolated = 0
+
+    for oid, keyframes_dict in target_tracks.items():
+        sorted_fns = sorted(keyframes_dict.keys())
+        if len(sorted_fns) < 2:
+            continue
+
+        track_changed = False
+        for i in range(len(sorted_fns) - 1):
+            f1 = sorted_fns[i]
+            f2 = sorted_fns[i + 1]
+            gap = f2 - f1
+            if gap <= 1 or gap > 200:
+                continue
+
+            b1, l1 = keyframes_dict[f1]
+            b2, l2 = keyframes_dict[f2]
+
+            for step in range(1, gap):
+                curr_fn = f1 + step
+                t = step / float(gap)
+                ix1 = int(round(b1[0] + (b2[0] - b1[0]) * t))
+                iy1 = int(round(b1[1] + (b2[1] - b1[1]) * t))
+                ix2 = int(round(b1[2] + (b2[2] - b1[2]) * t))
+                iy2 = int(round(b1[3] + (b2[3] - b1[3]) * t))
+
+                curr_ann_dict = database.get_frame_annotations(video_uuid, curr_fn)
+                curr_data = AnnotationData.from_dict(curr_ann_dict) if curr_ann_dict else AnnotationData()
+                curr_data.objects = [o for o in curr_data.objects if o.id != oid]
+                curr_data.objects.append(AnnotationObject(
+                    id=oid, type='bbox', label=l1, bbox=[ix1, iy1, ix2, iy2]
+                ))
+                database.save_frame_annotations(video_uuid, curr_fn, curr_data.to_json())
+
+                frame_db = database.get_frame_bboxes(video_uuid, curr_fn)
+                existing_bboxes = frame_db['bboxes_text'] if frame_db else ''
+                lines = existing_bboxes.split('\n') if existing_bboxes else []
+                updated_lines = [l for l in lines if not (len(l.split(',')) >= 6 and l.split(',')[5] == oid)]
+                updated_lines.append(f"{ix1},{iy1},{ix2},{iy2},{l1},{oid}")
+                database.save_frame_bboxes(video_uuid, curr_fn, '\n'.join(filter(None, updated_lines)))
+
+                total_interpolated += 1
+                track_changed = True
+
+        if track_changed:
+            tracks_interpolated += 1
+
+    return {
+        "success": True,
+        "interpolated_frames_count": total_interpolated,
+        "tracks_count": tracks_interpolated,
+        "message": f"Interpolated {total_interpolated} frames across {tracks_interpolated} tracks."
+    }
+
+
+@register_tool(
+    name="z2yy_simplify_polygon",
+    category="annotations",
+    description="Douglas-Peucker polygon vertex reduction algorithm to optimize high-density polygon annotations while preserving geometric shape.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "UUID of the video stream."},
+            "frame_number": {"type": "integer", "description": "Frame number containing the polygon."},
+            "object_id": {"type": "string", "description": "Object ID of the polygon annotation."},
+            "tolerance": {"type": "number", "description": "Epsilon simplification tolerance in pixels (default: 2.0).", "default": 2.0}
+        },
+        "required": ["video_uuid", "frame_number", "object_id"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "original_points_count": {"type": "integer"},
+            "simplified_points_count": {"type": "integer"},
+            "reduction_percent": {"type": "number"}
+        }
+    }
+)
+def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
+    v_uuid = args.get("video_uuid")
+    fn = int(args.get("frame_number"))
+    oid = args.get("object_id")
+    tol = float(args.get("tolerance", 2.0))
+
+    ann_dict = database.get_frame_annotations(v_uuid, fn)
+    if not ann_dict:
+        raise ValueError(f"No annotations found for frame {fn} of video '{v_uuid}'.")
+
+    ann_data = AnnotationData.from_dict(ann_dict)
+    target = next((o for o in ann_data.objects if o.id == oid), None)
+    if not target:
+        raise ValueError(f"Object '{oid}' not found in frame {fn}.")
+
+    if target.type != 'polygon' or not target.points:
+        raise ValueError(f"Object '{oid}' is not a polygon annotation.")
+
+    orig_len = len(target.points)
+    simplified, simplified_holes = simplify_polygon_with_holes(target.points, getattr(target, 'holes', None), tolerance=tol)
+    target.points = simplified
+    target.polygon = simplified
+    target.holes = simplified_holes
+    database.save_frame_annotations(v_uuid, fn, ann_data.to_json())
+
+    return {
+        "success": True,
+        "original_points_count": orig_len,
+        "simplified_points_count": len(simplified),
+        "reduction_percent": round((1.0 - len(simplified) / max(1, orig_len)) * 100.0, 1),
+        "object_id": oid
+    }
+
+
+@register_tool(
+    name="z2yy_convert_annotation_shape",
+    category="annotations",
+    description="Convert between Bounding Box ('bbox') and Polygon ('polygon') geometric representations for an annotation object.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "video_uuid": {"type": "string", "description": "UUID of the video stream."},
+            "frame_number": {"type": "integer", "description": "Frame number containing the object."},
+            "object_id": {"type": "string", "description": "Object ID to convert."},
+            "target_shape": {"type": "string", "enum": ["bbox", "polygon"], "description": "Target shape type ('bbox' or 'polygon')."}
+        },
+        "required": ["video_uuid", "frame_number", "object_id", "target_shape"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "object_id": {"type": "string"},
+            "new_shape": {"type": "string"}
+        }
+    }
+)
+def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
+    v_uuid = args.get("video_uuid")
+    fn = int(args.get("frame_number"))
+    oid = args.get("object_id")
+    target_shape = args.get("target_shape")
+
+    ann_dict = database.get_frame_annotations(v_uuid, fn)
+    if not ann_dict:
+        raise ValueError(f"No annotations found for frame {fn} of video '{v_uuid}'.")
+
+    ann_data = AnnotationData.from_dict(ann_dict)
+    target = next((o for o in ann_data.objects if o.id == oid), None)
+    if not target:
+        raise ValueError(f"Object '{oid}' not found in frame {fn}.")
+
+    if target_shape == 'polygon':
+        if target.type == 'bbox' and target.bbox:
+            poly = bbox_to_polygon(target.bbox)
+            target.type = 'polygon'
+            target.points = poly
+            target.polygon = poly
+            target.bbox = None
+        else:
+            raise ValueError(f"Object '{oid}' is already a polygon or lacks bounding box coordinates.")
+    elif target_shape == 'bbox':
+        if target.type == 'polygon' and target.points:
+            b = polygon_to_bbox(target.points)
+            if not b:
+                raise ValueError("Could not calculate bounding box from polygon points.")
+            target.type = 'bbox'
+            target.bbox = b
+            target.points = None
+            target.polygon = None
+            target.holes = []
+        else:
+            raise ValueError(f"Object '{oid}' is already a bbox or lacks polygon points.")
+    else:
+        raise ValueError("target_shape must be 'bbox' or 'polygon'.")
+
+    database.save_frame_annotations(v_uuid, fn, ann_data.to_json())
+
+    return {
+        "success": True,
+        "object_id": oid,
+        "new_shape": target_shape
+    }
+
+
 @register_tool(
     name="z2yy_add_annotation_object",
     category="annotations",
@@ -1467,6 +2195,7 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
             "label": {"type": "string", "description": "Class name for this object."},
             "bbox": {"type": "array", "description": "[x1, y1, x2, y2] bounding box coordinates."},
             "points": {"type": "array", "description": "[[x, y], ...] polygon vertex coordinates for segmentation."},
+            "holes": {"type": "array", "description": "[[[x, y], ...], ...] interior hole polygon coordinates for segmentation."},
             "keypoints": {"type": "array", "description": "[{'name': '...', 'x': x, 'y': y, 'v': v}, ...] keypoint list for pose estimation."},
             "object_id": {"type": "string", "description": "Optional custom unique identifier for this object."}
         },
@@ -1481,6 +2210,7 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     label = args.get("label")
     bbox = args.get("bbox")
     points = args.get("points")
+    holes = args.get("holes")
     keypoints = args.get("keypoints")
     obj_id = args.get("object_id") or f"{obj_type}_{int(time.time()*1000)}_{uuid.uuid4().hex[:4]}"
 
@@ -1496,6 +2226,8 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
         "points": points,
         "keypoints": keypoints
     }
+    if holes:
+        new_obj["holes"] = holes
     if existing_idx is not None:
         objs[existing_idx] = new_obj
     else:
@@ -1804,7 +2536,7 @@ def handle_get_task_status(args: Dict[str, Any]) -> Dict[str, Any]:
         return {"task_uuid": t_uuid, "type": "batch_apply", **session}
 
     # Check database tasks
-    task_ent = database.get_task(t_uuid) if hasattr(database, "get_task") else None
+    task_ent = database.get_task_entity(t_uuid)
     if task_ent:
         return {"task_uuid": t_uuid, "type": "db_task", **task_ent}
 
@@ -1835,6 +2567,145 @@ def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
         background_tasks.batch_apply_sessions[t_uuid]["status"] = "canceled"
 
     return {"success": True, "message": "Abort signal sent."}
+
+
+@register_tool(
+    name="z2yy_submit_task_review",
+    category="tasks",
+    description="Submit an annotation task for Quality Assurance review with optional notes.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_uuid": {"type": "string", "description": "UUID of the annotation task to submit."},
+            "notes": {"type": "string", "description": "Submission notes or summary of work done."},
+            "auth_token": {"type": "string", "description": "Optional operator auth token."}
+        },
+        "required": ["task_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "task_uuid": {"type": "string"},
+            "status": {"type": "string"},
+            "review_status": {"type": "string"},
+            "submitted_by": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_submit_task_review(args: Dict[str, Any]) -> Dict[str, Any]:
+    task_uuid = args.get("task_uuid")
+    notes = args.get("notes", "Submitted for QA review by AI Agent.")
+    user = resolve_agent_user(args)
+    operator = user["username"] if user else "annotator"
+
+    database.submit_task_for_review(task_uuid, operator=operator, notes=notes)
+    task = database.get_task_entity(task_uuid)
+    return {
+        "task_uuid": task_uuid,
+        "status": task.get("status", "SUBMITTED"),
+        "review_status": task.get("review_status", "PENDING_REVIEW"),
+        "submitted_by": operator,
+        "message": f"Task '{task_uuid}' submitted for QA review."
+    }
+
+
+@register_tool(
+    name="z2yy_review_task",
+    category="tasks",
+    description="Review a submitted annotation task and assign APPROVED or REJECTED status with notes (Reviewer or Admin role strictly required).",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_uuid": {"type": "string", "description": "UUID of the annotation task under review."},
+            "decision": {"type": "string", "enum": ["APPROVED", "REJECTED"], "description": "Review decision: 'APPROVED' or 'REJECTED'."},
+            "notes": {"type": "string", "description": "Feedback, audit notes, or rejection reasoning."},
+            "auth_token": {"type": "string", "description": "Optional reviewer auth token."}
+        },
+        "required": ["task_uuid", "decision"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "task_uuid": {"type": "string"},
+            "decision": {"type": "string"},
+            "reviewer": {"type": "string"},
+            "task_status": {"type": "string"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_review_task(args: Dict[str, Any]) -> Dict[str, Any]:
+    task_uuid = args.get("task_uuid")
+    decision = (args.get("decision") or "").upper()
+    notes = args.get("notes", "")
+
+    user = resolve_agent_user(args)
+    require_role(user, "reviewer", "admin")
+    reviewer = user["username"]
+
+    database.review_task(task_uuid, operator=reviewer, decision=decision, notes=notes)
+    task = database.get_task_entity(task_uuid)
+    return {
+        "task_uuid": task_uuid,
+        "decision": decision,
+        "reviewer": reviewer,
+        "task_status": task.get("status", "COMPLETED" if decision == "APPROVED" else "REJECTED"),
+        "message": f"Task '{task_uuid}' {decision.lower()} successfully by {reviewer}."
+    }
+
+
+@register_tool(
+    name="z2yy_get_task_review_history",
+    category="tasks",
+    description="Retrieve the QA review audit log and lifecycle history for a task or across all tasks.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "task_uuid": {"type": "string", "description": "Optional task UUID to filter history logs."},
+            "limit": {"type": "integer", "description": "Maximum number of audit records to return (default 50)."}
+        },
+        "required": []
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "history": {"type": "array"},
+            "count": {"type": "integer"}
+        }
+    }
+)
+def handle_get_task_review_history(args: Dict[str, Any]) -> Dict[str, Any]:
+    task_uuid = args.get("task_uuid")
+    limit = int(args.get("limit", 50))
+    history = database.get_review_logs(task_uuid=task_uuid, limit=limit)
+    return {
+        "history": history,
+        "count": len(history)
+    }
+
+
+@register_tool(
+    name="z2yy_get_qa_statistics",
+    category="tasks",
+    description="Retrieve overall Quality Assurance statistics, approval/rejection rates, review queue counts, and per-annotator productivity breakdown.",
+    parameters={
+        "type": "object",
+        "properties": {},
+        "required": []
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "statistics": {"type": "object"}
+        }
+    }
+)
+def handle_get_qa_statistics(args: Dict[str, Any]) -> Dict[str, Any]:
+    stats = database.get_qa_statistics()
+    return {
+        "statistics": stats
+    }
 
 
 # ==============================================================================
@@ -2075,53 +2946,448 @@ def handle_datasets_containing_video(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"video_uuid": v_uuid, "matching_datasets": matching}
 
 
+def _calculate_iou(box1: List[float], box2: List[float]) -> float:
+    x1 = max(box1[0], box2[0])
+    y1 = max(box1[1], box2[1])
+    x2 = min(box1[2], box2[2])
+    y2 = min(box1[3], box2[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    area1 = max(0.0, box1[2] - box1[0]) * max(0.0, box1[3] - box1[1])
+    area2 = max(0.0, box2[2] - box2[0]) * max(0.0, box2[3] - box2[1])
+    union = area1 + area2 - intersection
+    return float(intersection / union) if union > 0 else 0.0
+
+
+@register_tool(
+    name="z2yy_get_dataset_analysis",
+    category="datasets",
+    description="Retrieve comprehensive statistical distribution and quality metrics (class counts, bounding box aspect ratios, objects per image, co-occurrence, annotator statistics) for a dataset. STRICT REQUIREMENT: Only supports Object Detection (det) and Segmentation (seg) datasets; classification and pose tasks are rejected.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "dataset_uuid": {
+                "type": "string",
+                "description": "UUID of the dataset to analyze (must be Object Detection or Segmentation task)."
+            }
+        },
+        "required": ["dataset_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "dataset_uuid": {"type": "string"},
+            "task_type": {"type": "string"},
+            "summary_text": {"type": "string"},
+            "class_counts": {"type": "object"},
+            "total_frames": {"type": "integer"},
+            "total_instances": {"type": "integer"},
+            "objects_per_image": {"type": "object"},
+            "aspect_ratios": {"type": "object"},
+            "co_occurrence": {"type": "object"},
+            "annotator_stats": {"type": "object"},
+            "suspicious_pairs": {"type": "array"},
+            "warnings": {"type": "array"}
+        }
+    }
+)
+def handle_get_dataset_analysis(args: Dict[str, Any]) -> Dict[str, Any]:
+    dataset_uuid = args.get("dataset_uuid")
+    dataset = database.get_dataset_entity(dataset_uuid)
+    if not dataset:
+        raise ValueError(f"Dataset '{dataset_uuid}' not found in database.")
+
+    video_uuids = json.loads(dataset.get("video_uuids") or "[]")
+    video_info_cache = {vu: (database.get_video_entity(vu) or {}) for vu in video_uuids}
+    export_format = dataset.get("export_format", "")
+
+    is_classification = (export_format in ['folder_classification', 'yolo_cls']) or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "classification" for vu in video_uuids
+    )
+    is_pose = (export_format in ['coco_pose', 'yolo_pose']) or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "pose" for vu in video_uuids
+    )
+
+    if is_classification or is_pose:
+        task_name = "classification" if is_classification else "pose"
+        raise ValueError(
+            f"Dataset analysis is only supported for Object Detection (det) and Segmentation (seg) datasets. "
+            f"The specified dataset '{dataset_uuid}' is configured for {task_name} tasks."
+        )
+
+    if "obb" in export_format.lower() or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "obb" for vu in video_uuids
+    ):
+        task_type = "obb"
+    elif "seg" in export_format.lower() or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "segmentation" for vu in video_uuids
+    ):
+        task_type = "segmentation"
+    else:
+        task_type = "detection"
+
+    from collections import Counter, defaultdict
+    import itertools
+
+    tasks_by_video = {vu: database.get_tasks_for_video(vu) for vu in video_uuids}
+    all_frames = []
+    for vu in video_uuids:
+        v_info = video_info_cache.get(vu)
+        if not v_info:
+            continue
+        v_desc = v_info.get("description", "Unknown")
+        for frame in database.get_annotated_video_frames(vu):
+            all_frames.append({
+                **dict(frame),
+                "video_uuid": vu,
+                "video_description": v_desc
+            })
+
+    class_counts = Counter()
+    labels_per_image_counts = Counter()
+    co_occurrence_counts = Counter()
+    aspect_ratios = []
+    objects_per_image = []
+    suspicious_pairs = []
+
+    for i, frame in enumerate(all_frames):
+        rects, labels = [], []
+        if frame.get("annotations_json") and frame["annotations_json"].strip():
+            try:
+                ann_data = AnnotationData.from_json(frame["annotations_json"])
+                for obj in ann_data.objects:
+                    rect = None
+                    if obj.type == "polygon" and obj.polygon:
+                        xs = [float(pt[0]) for pt in obj.polygon]
+                        ys = [float(pt[1]) for pt in obj.polygon]
+                        if xs and ys:
+                            rect = [min(xs), min(ys), max(xs), max(ys)]
+                    elif obj.type == "bbox" and obj.bbox and len(obj.bbox) == 4:
+                        rect = [float(obj.bbox[0]), float(obj.bbox[1]), float(obj.bbox[2]), float(obj.bbox[3])]
+
+                    if rect and obj.label:
+                        rects.append(rect)
+                        labels.append(obj.label)
+            except Exception as e:
+                logging.warning(f"Error parsing annotations_json in frame {frame['video_uuid']}/{frame['frame_number']}: {e}")
+
+        if not rects and not labels and frame.get("bboxes_text") and frame["bboxes_text"].strip():
+            from bbox_writer import convert_text_to_rects_and_labels
+            rects, labels, _ = convert_text_to_rects_and_labels(frame["bboxes_text"])
+
+        unique_frame_labels = list(set(labels))
+        labels_per_image_counts[len(unique_frame_labels)] += 1
+        if len(unique_frame_labels) > 1:
+            for c1, c2 in itertools.combinations(sorted(unique_frame_labels), 2):
+                co_occurrence_counts[f"{c1} + {c2}"] += 1
+
+        objects_per_image.append(len(labels))
+        if len(rects) > 1:
+            for (idx1, rect1), (idx2, rect2) in itertools.combinations(enumerate(rects), 2):
+                iou = _calculate_iou(rect1, rect2)
+                if iou > 0.95:
+                    suspicious_pairs.append({
+                        "frame_number": frame["frame_number"],
+                        "video_uuid": frame["video_uuid"],
+                        "iou": round(iou, 4),
+                        "box1_label": labels[idx1],
+                        "box2_label": labels[idx2]
+                    })
+
+        for j, rect in enumerate(rects):
+            class_counts[labels[j]] += 1
+            width = float(rect[2] - rect[0])
+            height = float(rect[3] - rect[1])
+            if width > 0 and height > 0:
+                aspect_ratios.append(round(width / height, 3))
+
+    total_instances = sum(class_counts.values())
+    total_frames = len(all_frames)
+
+    warnings = []
+    if class_counts:
+        avg_instances = total_instances / max(1, len(class_counts))
+        for class_name, count in class_counts.items():
+            if count < 10 or count < avg_instances * 0.1:
+                warnings.append(f"Class Imbalance: Class '{class_name}' has only {count} instances (average is {avg_instances:.1f}).")
+
+    annotator_stats = {}
+    all_tasks = [task for vid_tasks in tasks_by_video.values() for task in vid_tasks]
+    user_frame_sets = defaultdict(set)
+    user_class_counts = defaultdict(Counter)
+
+    for task in all_tasks:
+        user = task.get("assigned_to", "default")
+        user_frame_sets[user] = set()
+
+    for frame in all_frames:
+        for task in all_tasks:
+            if task["video_uuid"] == frame["video_uuid"] and task["start_frame"] <= frame["frame_number"] <= task["end_frame"]:
+                user = task.get("assigned_to", "default")
+                user_frame_sets[user].add(f"{frame['video_uuid']}_{frame['frame_number']}")
+                if frame.get("annotations_json") and frame["annotations_json"].strip():
+                    try:
+                        ann_data = AnnotationData.from_json(frame["annotations_json"])
+                        for obj in ann_data.objects:
+                            if obj.label:
+                                user_class_counts[user][obj.label] += 1
+                    except Exception:
+                        pass
+
+    for user, frame_set in user_frame_sets.items():
+        annotator_stats[user] = {
+            "image_count": len(frame_set),
+            "class_counts": dict(user_class_counts[user])
+        }
+
+    objects_summary = {
+        "min": min(objects_per_image) if objects_per_image else 0,
+        "max": max(objects_per_image) if objects_per_image else 0,
+        "mean": round(sum(objects_per_image) / len(objects_per_image), 2) if objects_per_image else 0.0,
+        "distribution": dict(Counter(objects_per_image))
+    }
+    aspect_ratio_summary = {
+        "min": min(aspect_ratios) if aspect_ratios else 0.0,
+        "max": max(aspect_ratios) if aspect_ratios else 0.0,
+        "mean": round(sum(aspect_ratios) / len(aspect_ratios), 2) if aspect_ratios else 0.0
+    }
+
+    summary_text = (
+        f"This {task_type.capitalize()} dataset contains {len(class_counts)} classes with a total of "
+        f"{total_instances} instances across {total_frames} labeled images."
+    )
+
+    return {
+        "success": True,
+        "dataset_uuid": dataset_uuid,
+        "task_type": task_type,
+        "summary_text": summary_text,
+        "total_frames": total_frames,
+        "total_instances": total_instances,
+        "class_counts": dict(class_counts),
+        "labels_per_image": dict(labels_per_image_counts),
+        "co_occurrence": dict(co_occurrence_counts),
+        "objects_per_image": objects_summary,
+        "aspect_ratios": aspect_ratio_summary,
+        "annotator_stats": annotator_stats,
+        "suspicious_pairs": suspicious_pairs,
+        "warnings": warnings
+    }
+
+
+@register_tool(
+    name="z2yy_get_dataset_health",
+    category="datasets",
+    description="Evaluates comprehensive 6-pillar dataset health score (0-100), class imbalance ratio, Shannon entropy, Gini coefficient, blur detection, and split leakage risk with actionable recommendations.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "dataset_uuid": {
+                "type": "string",
+                "description": "UUID of the dataset to evaluate."
+            }
+        },
+        "required": ["dataset_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "health_score": {"type": "integer"},
+            "grade": {"type": "string"},
+            "grade_label": {"type": "string"},
+            "entropy": {"type": "object"},
+            "gini_index": {"type": "number"},
+            "imbalance_ratio": {"type": "number"},
+            "is_split_leakage_safe": {"type": "boolean"},
+            "recommendations": {"type": "array"}
+        }
+    }
+)
+def handle_get_dataset_health(args: Dict[str, Any]) -> Dict[str, Any]:
+    dataset_uuid = args.get("dataset_uuid")
+    if not dataset_uuid:
+        raise ValueError("dataset_uuid is required.")
+    res = dataset_health.evaluate_dataset_health(dataset_uuid)
+    if not res.get("success"):
+        raise ValueError(res.get("message", "Dataset health evaluation failed."))
+    return res
+
+
+@register_tool(
+    name="z2yy_detect_split_leakage",
+    category="datasets",
+    description="Audits dataset for temporal cross-split data leakage across train, val, and test partitions.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "dataset_uuid": {
+                "type": "string",
+                "description": "UUID of the dataset to audit."
+            }
+        },
+        "required": ["dataset_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "dataset_uuid": {"type": "string"},
+            "is_split_leakage_safe": {"type": "boolean"},
+            "split_message": {"type": "string"}
+        }
+    }
+)
+def handle_detect_split_leakage(args: Dict[str, Any]) -> Dict[str, Any]:
+    dataset_uuid = args.get("dataset_uuid")
+    if not dataset_uuid:
+        raise ValueError("dataset_uuid is required.")
+    res = dataset_health.evaluate_dataset_health(dataset_uuid)
+    if not res.get("success"):
+        raise ValueError(res.get("message", "Dataset health evaluation failed."))
+    return {
+        "success": True,
+        "dataset_uuid": dataset_uuid,
+        "is_split_leakage_safe": res.get("is_split_leakage_safe", True),
+        "split_message": res.get("split_message", ""),
+        "total_frames": res.get("total_frames", 0),
+        "checklist_item": next((c for c in res.get("checklist", []) if "Split" in c.get("item", "")), None)
+    }
+
+
+@register_tool(
+    name="z2yy_check_dataset_consistency",
+    category="datasets",
+    description="Execute AI consistency check and outlier detection on a dataset using MobileNetV3 semantic centroid and HSV color analysis. Detects mislabeled or anomalous instances. STRICT REQUIREMENT: Only supports Object Detection (det) and Segmentation (seg) datasets; classification and pose tasks are rejected.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "dataset_uuid": {
+                "type": "string",
+                "description": "UUID of the dataset to audit (must be Object Detection or Segmentation task)."
+            },
+            "enable_color_check": {
+                "type": "boolean",
+                "description": "Whether to include 2D HSV color histogram anomaly detection alongside MobileNetV3 semantic review (default: true)."
+            }
+        },
+        "required": ["dataset_uuid"]
+    },
+    returns={
+        "type": "object",
+        "properties": {
+            "success": {"type": "boolean"},
+            "dataset_uuid": {"type": "string"},
+            "outlier_image_indices": {"type": "array"},
+            "outlier_count": {"type": "integer"},
+            "total_instances_checked": {"type": "integer"},
+            "message": {"type": "string"}
+        }
+    }
+)
+def handle_check_dataset_consistency(args: Dict[str, Any]) -> Dict[str, Any]:
+    dataset_uuid = args.get("dataset_uuid")
+    enable_color_check = args.get("enable_color_check", True)
+
+    dataset = database.get_dataset_entity(dataset_uuid)
+    if not dataset:
+        raise ValueError(f"Dataset '{dataset_uuid}' not found in database.")
+
+    video_uuids = json.loads(dataset.get("video_uuids") or "[]")
+    video_info_cache = {vu: (database.get_video_entity(vu) or {}) for vu in video_uuids}
+    export_format = dataset.get("export_format", "")
+
+    is_classification = (export_format in ['folder_classification', 'yolo_cls']) or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "classification" for vu in video_uuids
+    )
+    is_pose = (export_format in ['coco_pose', 'yolo_pose']) or any(
+        video_info_cache.get(vu, {}).get("annotation_type") == "pose" for vu in video_uuids
+    )
+
+    if is_classification or is_pose:
+        task_name = "classification" if is_classification else "pose"
+        raise ValueError(
+            f"AI quality review is only supported for Object Detection (det) and Segmentation (seg) datasets. "
+            f"The specified dataset '{dataset_uuid}' is configured for {task_name} tasks."
+        )
+
+    outlier_image_indices, all_bboxes_info, message = ai_models.check_dataset_consistency(
+        dataset_uuid, enable_color_check=enable_color_check
+    )
+
+    if outlier_image_indices is None:
+        raise RuntimeError(f"Consistency check failed: {message}")
+
+    outlier_list = sorted(list(outlier_image_indices))
+    return {
+        "success": True,
+        "dataset_uuid": dataset_uuid,
+        "outlier_image_indices": outlier_list,
+        "outlier_count": len(outlier_list),
+        "total_instances_checked": len(all_bboxes_info) if all_bboxes_info else 0,
+        "message": message
+    }
+
+
 
 # ==============================================================================
 # UNIFIED TOOL DISPATCHER & EXECUTOR
 # ==============================================================================
 
-def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Execute any registered tool with standardized error boundary and JSON output.
     """
+    set_current_invocation_context(context or {})
     if arguments is None:
         arguments = {}
 
-    if tool_name not in TOOL_REGISTRY:
-        return {
-            "success": False,
-            "tool": tool_name,
-            "error": f"Unknown tool: '{tool_name}'. Run 'z2yy_list_tools' to see available tools.",
-            "message": "Tool execution rejected."
-        }
-
-    tool_def = TOOL_REGISTRY[tool_name]
-    required = tool_def["parameters"].get("required", [])
-    missing = [req for req in required if req not in arguments or arguments[req] is None]
-    if missing:
-        return {
-            "success": False,
-            "tool": tool_name,
-            "error": f"Missing required arguments: {missing}",
-            "message": "Validation failed."
-        }
-
     try:
-        result = tool_def["handler"](arguments)
-        return {
-            "success": True,
-            "tool": tool_name,
-            "result": result,
-            "message": "Tool executed successfully."
-        }
-    except Exception as e:
-        logging.error(f"[AgentHub] Execution error in {tool_name}: {e}", exc_info=True)
-        return {
-            "success": False,
-            "tool": tool_name,
-            "error": str(e),
-            "message": "Tool execution encountered an exception."
-        }
+        if tool_name not in TOOL_REGISTRY:
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": f"Unknown tool: '{tool_name}'. Run 'z2yy_list_tools' to see available tools.",
+                "message": "Tool execution rejected."
+            }
+
+        tool_def = TOOL_REGISTRY[tool_name]
+        required = tool_def["parameters"].get("required", [])
+        missing = [req for req in required if req not in arguments or arguments[req] is None]
+        if missing:
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": f"Missing required arguments: {missing}",
+                "message": "Validation failed."
+            }
+
+        try:
+            result = tool_def["handler"](arguments)
+            return {
+                "success": True,
+                "tool": tool_name,
+                "result": result,
+                "message": "Tool executed successfully."
+            }
+        except PermissionError as pe:
+            logging.warning(f"[AgentHub] Permission error in {tool_name}: {pe}")
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": str(pe),
+                "message": "Permission denied."
+            }
+        except Exception as e:
+            logging.error(f"[AgentHub] Execution error in {tool_name}: {e}", exc_info=True)
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": str(e),
+                "message": "Tool execution encountered an exception."
+            }
+    finally:
+        set_current_invocation_context(None)
 
 
 def get_all_tools_schema() -> List[Dict[str, Any]]:
@@ -2151,7 +3417,7 @@ def generate_agent_prompt_markdown() -> str:
     to autonomously operate Zero2YoloYard.
     """
     tools_list = []
-    for cat in ["system", "models", "videos", "classes", "annotation", "tracking", "annotations", "classification", "tasks", "datasets"]:
+    for cat in ["auth", "system", "models", "videos", "classes", "annotation", "tracking", "annotations", "classification", "tasks", "datasets"]:
         cat_tools = [t for t in TOOL_REGISTRY.values() if t["category"] == cat]
         if not cat_tools:
             continue
@@ -2178,7 +3444,7 @@ Your objective is to ingest raw video streams, configure classes and natural lan
 > [!IMPORTANT]
 > **Strict Constraints**:
 > 1. **Zero Internet Download Waste**: Do not re-download models if local weights exist.
-> 2. **QC / Review Exclusion**: Data model review / dataset audit functions are excluded from your toolset. Do not attempt to call review endpoints.
+> 2. **Dataset Analysis Scope**: Dataset distribution analysis (z2yy_get_dataset_analysis) and AI consistency checks (z2yy_check_dataset_consistency) are strictly dedicated to Object Detection (det) and Segmentation (seg) workflows. Classification and pose tasks are rejected.
 > 3. **Executable Compatibility**: All operations must function identically whether running via Python (`python app.py`) or packaged standalone executable (`Zero2YoloYard.exe`).
 
 ---
@@ -2374,13 +3640,26 @@ def run_cli(args: List[str]) -> None:
         if use_http:
             try:
                 payload = json.dumps({"tool": tool_name, "arguments": tool_args}).encode("utf-8")
+                headers = {"Content-Type": "application/json", "User-Agent": "Z2YY-Agent-CLI"}
+                active_user = resolve_agent_user(tool_args)
+                if active_user:
+                    headers["Authorization"] = f"Bearer {active_user['username']}"
                 req = urllib.request.Request(
                     "http://127.0.0.1:5000/api/agent/execute",
                     data=payload,
-                    headers={"Content-Type": "application/json"}
+                    headers=headers
                 )
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     output = resp.read().decode("utf-8")
+                    if tool_name == "z2yy_login":
+                        try:
+                            parsed_out = json.loads(output)
+                            if parsed_out.get("success") and parsed_out.get("result", {}).get("user"):
+                                save_agent_session(parsed_out["result"]["user"], persist=bool(tool_args.get("persist_session", True)))
+                        except Exception:
+                            pass
+                    elif tool_name == "z2yy_logout":
+                        clear_agent_session()
                     print(output)
                     sys.exit(0)
             except urllib.error.HTTPError as he:
@@ -2391,6 +3670,10 @@ def run_cli(args: List[str]) -> None:
 
         # In-process execution fallback
         result = execute_tool(tool_name, tool_args)
+        if tool_name == "z2yy_login" and result.get("success") and result.get("result", {}).get("user"):
+            save_agent_session(result["result"]["user"], persist=bool(tool_args.get("persist_session", True)))
+        elif tool_name == "z2yy_logout":
+            clear_agent_session()
         print(json.dumps(result, indent=2))
         sys.exit(0 if result.get("success") else 1)
 

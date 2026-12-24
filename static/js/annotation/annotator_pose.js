@@ -100,7 +100,7 @@ class PoseAnnotator {
             url: '/api/saveClassKeypointSchema',
             type: 'POST',
             contentType: 'application/json',
-            data: JSON.stringify({ label: label, schema: schemaData }),
+            data: JSON.stringify({ label: label, schema: schemaData, video_uuid: this.core.videoUuid }),
             success: function(res) {
                 if (!res.success) {
                     console.warn("Failed to persist keypoint schema to database:", res.message);
@@ -672,9 +672,16 @@ class PoseAnnotator {
         }
     }
 
+    px(screenPx) {
+        if (this.core && typeof this.core.screenToCanvasPx === 'function') {
+            return this.core.screenToCanvasPx(screenPx);
+        }
+        return Math.max(0.5, screenPx / (this.core.zoom || 1.0));
+    }
+
     hitTestKeypoint(pt, radiusPx) {
         const objects = this.core.annotations.objects || [];
-        const r = radiusPx / this.core.zoom;
+        const r = this.px(radiusPx);
         let best = null, bestDist = Infinity;
         for (const obj of objects) {
             if (obj.type !== 'keypoint' || !obj.keypoints) continue;
@@ -846,8 +853,8 @@ class PoseAnnotator {
                 if (!isNaN(bx1) && !isNaN(by1) && !isNaN(bx2) && !isNaN(by2)) {
                     ctx.save();
                     ctx.strokeStyle = classColor;
-                    ctx.lineWidth = (isSelectedInstance ? 2.0 : 1.0) / zoom;
-                    ctx.setLineDash([4 / zoom, 4 / zoom]);
+                    ctx.lineWidth = this.px(isSelectedInstance ? 2.0 : 1.0);
+                    ctx.setLineDash([this.px(4), this.px(4)]);
                     ctx.globalAlpha = isSelectedInstance ? 0.9 : 0.45;
                     ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
                     ctx.restore();
@@ -894,7 +901,7 @@ class PoseAnnotator {
             if (edgesToDraw.length > 0) {
                 ctx.save();
                 ctx.strokeStyle = classColor;
-                ctx.lineWidth = (isSelectedInstance ? 2.5 : 1.5) / zoom;
+                ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
                 ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.65;
                 edgesToDraw.forEach(([a, b]) => {
                     const pa = resolvePoint(a);
@@ -915,7 +922,7 @@ class PoseAnnotator {
                 const defaultEdges = this.getDefaultCOCO17Schema().edges;
                 ctx.save();
                 ctx.strokeStyle = classColor;
-                ctx.lineWidth = (isSelectedInstance ? 2.5 : 1.5) / zoom;
+                ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
                 ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.65;
                 defaultEdges.forEach(([a, b]) => {
                     const pa = byName[a] || resolvePoint(a);
@@ -934,7 +941,7 @@ class PoseAnnotator {
             kps.forEach((kp, idx) => {
                 const v = kp.v;
                 const isSelectedPoint = isSelectedInstance && idx === this.selectedKeypointIndex;
-                const radius = (isSelectedPoint ? 7 : 5) / zoom;
+                const radius = this.px(isSelectedPoint ? 7.0 : 5.0);
 
                 ctx.save();
                 ctx.beginPath();
@@ -942,16 +949,17 @@ class PoseAnnotator {
                 ctx.fillStyle = this.colorForVisibility(v);
                 ctx.globalAlpha = v === 0 ? 0.45 : (isSelectedInstance ? 1.0 : 0.85);
                 ctx.fill();
-                ctx.lineWidth = (isSelectedPoint ? 2.5 : 1.2) / zoom;
+                ctx.lineWidth = this.px(isSelectedPoint ? 2.5 : 1.2);
                 ctx.strokeStyle = isSelectedPoint ? '#ffffff' : 'rgba(0,0,0,0.6)';
                 ctx.globalAlpha = 1.0;
                 ctx.stroke();
 
                 if (isSelectedInstance) {
-                    ctx.font = `${11 / zoom}px "JetBrains Mono", monospace`;
+                    const fontSize = Math.max(9, Math.round(this.px(11)));
+                    ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
                     ctx.fillStyle = '#ffffff';
                     ctx.globalAlpha = 0.9;
-                    ctx.fillText(kp.name || `#${idx}`, kp.x + radius + 3 / zoom, kp.y - radius - 3 / zoom);
+                    ctx.fillText(kp.name || `#${idx}`, kp.x + radius + this.px(3), kp.y - radius - this.px(3));
                 }
                 ctx.restore();
             });
@@ -959,9 +967,9 @@ class PoseAnnotator {
 
         if ((this.isPlacingNewInstance || this.isFreeformAdding || this.isGkdtModeActive) && this.hoverPoint) {
             ctx.save();
-            ctx.strokeStyle = this.isGkdtModeActive ? 'rgba(189, 99, 99, 0.9)' : 'rgba(244, 244, 245, 0.9)';
-            ctx.lineWidth = 1.5 / zoom;
-            const s = 10 / zoom;
+            ctx.strokeStyle = this.isGkdtModeActive ? 'rgba(189, 99, 99, 0.9)' : 'rgba(244, 244, 255, 0.9)';
+            ctx.lineWidth = this.px(1.5);
+            const s = this.px(10.0);
             ctx.beginPath();
             ctx.moveTo(this.hoverPoint.x - s, this.hoverPoint.y);
             ctx.lineTo(this.hoverPoint.x + s, this.hoverPoint.y);
@@ -1081,6 +1089,9 @@ class PoseAnnotator {
 
             listDiv.appendChild(wrapper);
         });
+        if (typeof window.renderAttributePanel === 'function') {
+            window.renderAttributePanel(this.core.getSelectedObject ? this.core.getSelectedObject() : null);
+        }
     }
 
     openSchemaEditor(label) {

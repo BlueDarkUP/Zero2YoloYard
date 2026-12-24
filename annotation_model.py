@@ -1,5 +1,6 @@
 import json
-from typing import List, Dict, Any, Optional
+import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 COCO_POSE_17_SCHEMA = {
     "name": "COCO-Pose-17",
@@ -28,16 +29,357 @@ COCO_POSE_17_SCHEMA = {
     "flip_map": [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16]]
 }
 
+# CVAT-compatible shape vocabulary.  "bbox" is the historical Z2YY name for
+# CVAT's "rectangle"; aliases are accepted on input and normalized.
+SUPPORTED_OBJECT_TYPES = (
+    "bbox", "polygon", "polyline", "points", "ellipse", "cuboid",
+    "keypoint", "obb", "mask", "tag",
+)
+TYPE_ALIASES = {
+    "rectangle": "bbox",
+    "rect": "bbox",
+    "box": "bbox",
+    "bounding_box": "bbox",
+    "poly_line": "polyline",
+    "line": "polyline",
+    "polyline2d": "polyline",
+    "polyline": "polyline",
+    "point": "points",
+    "points": "points",
+    "ellipse2d": "ellipse",
+    "ellipse": "ellipse",
+    "cuboid3d": "cuboid",
+    "cuboid_3d": "cuboid",
+    "cuboid3d_2d": "cuboid",
+    "cuboid2d": "cuboid",
+    "cuboid": "cuboid",
+    "keypoints": "keypoint",
+    "skeleton": "keypoint",
+    "orientated_bbox": "obb",
+    "rotated_bbox": "obb",
+    "obb": "obb",
+    "mask": "mask",
+    "tag": "tag",
+    "label": "tag",
+}
+
+# CVAT attribute input types
+ATTRIBUTE_INPUT_TYPES = ("checkbox", "radio", "number", "text", "select")
+
+# The built-in occluded flag is always available on objects.  Custom per-class
+# attribute specs (e.g. OCR text, colour, number plate) are stored on
+# class_labels.attribute_schema.  The schema below is used when a class has no
+# explicit schema, matching CVAT's "any label can have attributes" behaviour.
+DEFAULT_ATTRIBUTE_SCHEMA = [
+    {
+        "name": "ocr_text",
+        "label": "OCR Text",
+        "input_type": "text",
+        "default_value": "",
+        "values": [],
+        "mutable": True,
+    }
+]
+
+
+def normalize_object_type(value: Optional[str]) -> str:
+    if not value:
+        return "bbox"
+    key = str(value).strip().lower().replace("-", "_")
+    return TYPE_ALIASES.get(key, key)
+
+
+def normalize_attribute_schema(schema: Any) -> List[Dict[str, Any]]:
+    """Normalize an attribute schema into CVAT AttributeSpec-compatible dicts."""
+    if schema is None:
+        return json.loads(json.dumps(DEFAULT_ATTRIBUTE_SCHEMA))
+    if isinstance(schema, str):
+        try:
+            schema = json.loads(schema)
+        except (TypeError, ValueError):
+            return json.loads(json.dumps(DEFAULT_ATTRIBUTE_SCHEMA))
+    if isinstance(schema, dict):
+        schema = schema.get("attributes", schema.get("specs", []))
+    if not isinstance(schema, list):
+        return json.loads(json.dumps(DEFAULT_ATTRIBUTE_SCHEMA))
+
+    normalized = []
+    seen = set()
+    for raw in schema:
+        if isinstance(raw, str):
+            raw = {"name": raw}
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or raw.get("key") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        input_type = str(raw.get("input_type") or raw.get("type") or "text").strip().lower()
+        if input_type not in ATTRIBUTE_INPUT_TYPES:
+            input_type = "text"
+        values = raw.get("values", [])
+        if isinstance(values, str):
+            values = [v.strip() for v in values.split(",") if v.strip()]
+        if not isinstance(values, list):
+            values = []
+        spec = {
+            "name": name,
+            "label": str(raw.get("label") or name),
+            "input_type": input_type,
+            "default_value": raw.get("default_value", raw.get("default", "")),
+            "values": [str(v) for v in values],
+            "mutable": bool(raw.get("mutable", True)),
+        }
+        if spec["default_value"] is None:
+            spec["default_value"] = ""
+        if input_type == "checkbox":
+            spec["default_value"] = str(spec["default_value"]).strip().lower() in ("1", "true", "yes", "on")
+        normalized.append(spec)
+    return normalized
+
+
+def normalize_attributes(values: Any) -> Dict[str, Any]:
+    """Normalize CVAT attribute values to a name -> scalar dict.
+
+    CVAT serializes attributes as [{"name": ..., "value": ...}] (or spec_id).
+    Z2YY stores them as a compact dict; both are accepted.
+    """
+    if not values:
+        return {}
+    if isinstance(values, str):
+        try:
+            values = json.loads(values)
+        except (TypeError, ValueError):
+            return {}
+    if isinstance(values, dict):
+        return {str(k): _coerce_attribute_value(v) for k, v in values.items()}
+    if isinstance(values, list):
+        result = {}
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("name", item.get("spec_id"))
+            if key is None:
+                continue
+            result[str(key)] = _coerce_attribute_value(item.get("value"))
+        return result
+    return {}
+
+
+def _coerce_attribute_value(value: Any) -> Any:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "false"):
+            return lowered == "true"
+    return value
+
+
+def ellipse_bbox(cx: float, cy: float, rx: float, ry: float, rotation_deg: float = 0.0) -> List[float]:
+    """Axis-aligned bounds of a rotated ellipse (pixel coordinates)."""
+    rx = abs(float(rx))
+    ry = abs(float(ry))
+    theta = math.radians(float(rotation_deg or 0.0))
+    cos_t, sin_t = abs(math.cos(theta)), abs(math.sin(theta))
+    half_w = math.sqrt((rx * cos_t) ** 2 + (ry * sin_t) ** 2)
+    half_h = math.sqrt((rx * sin_t) ** 2 + (ry * cos_t) ** 2)
+    return [
+        round(float(cx) - half_w, 2), round(float(cy) - half_h, 2),
+        round(float(cx) + half_w, 2), round(float(cy) + half_h, 2),
+    ]
+
+
+def ellipse_to_polygon(ellipse: Dict[str, Any], segments: int = 48) -> List[List[float]]:
+    """Sample a rotated ellipse into a closed polygon."""
+    cx = float(ellipse.get("cx", ellipse.get("x", 0.0)))
+    cy = float(ellipse.get("cy", ellipse.get("y", 0.0)))
+    rx = abs(float(ellipse.get("rx", ellipse.get("width", 0.0) or 0.0)))
+    ry = abs(float(ellipse.get("ry", ellipse.get("height", 0.0) or 0.0)))
+    theta = math.radians(float(ellipse.get("rotation", ellipse.get("rotation_deg", 0.0)) or 0.0))
+    segments = max(6, int(segments))
+    points = []
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    for i in range(segments):
+        angle = 2.0 * math.pi * i / segments
+        px, py = rx * math.cos(angle), ry * math.sin(angle)
+        points.append([round(cx + px * cos_t - py * sin_t, 2),
+                       round(cy + px * sin_t + py * cos_t, 2)])
+    return points
+
+
+def ellipse_from_points(cx: float, cy: float, rx: float, ry: float,
+                        rotation: float = 0.0) -> Dict[str, float]:
+    return {"cx": float(cx), "cy": float(cy), "rx": float(rx),
+            "ry": float(ry), "rotation": float(rotation or 0.0)}
+
+
+def polyline_length(points: Sequence[Sequence[float]], closed: bool = False) -> float:
+    if not points:
+        return 0.0
+    total = 0.0
+    for i in range(1, len(points)):
+        dx = float(points[i][0]) - float(points[i - 1][0])
+        dy = float(points[i][1]) - float(points[i - 1][1])
+        total += math.hypot(dx, dy)
+    if closed and len(points) > 2:
+        total += math.hypot(float(points[0][0]) - float(points[-1][0]),
+                            float(points[0][1]) - float(points[-1][1]))
+    return round(total, 2)
+
+
+def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
+    """Return the 8 projected 2D corners of a cuboid.
+
+    Supports the CVAT 2D representation (8 [x, y] points), KITTI-style
+    location/dimensions/rotation_y with optional camera intrinsics, and a
+    simple image-space fallback.
+    """
+    if not cuboid:
+        return []
+    if isinstance(cuboid, (list, tuple)) and len(cuboid) >= 8:
+        pts = []
+        for p in cuboid[:8]:
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                pts.append([float(p[0]), float(p[1])])
+        if len(pts) == 8:
+            return pts
+
+    pts = cuboid.get("points") or cuboid.get("corners_2d") or cuboid.get("points2d")
+    if isinstance(pts, (list, tuple)) and len(pts) >= 8:
+        out = []
+        for p in pts[:8]:
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                out.append([float(p[0]), float(p[1])])
+            elif isinstance(p, dict) and "x" in p and "y" in p:
+                out.append([float(p["x"]), float(p["y"])])
+        if len(out) == 8:
+            return out
+
+    # Try KITTI-style 3D -> 2D projection.
+    center = cuboid.get("center") or cuboid.get("location")
+    dims = cuboid.get("dimensions") or cuboid.get("scale") or cuboid.get("size")
+    if center and dims and len(center) >= 3 and len(dims) >= 3:
+        x, y, z = (float(center[0]), float(center[1]), float(center[2]))
+        l, w, h = (float(dims[0]), float(dims[1]), float(dims[2]))
+        ry = float(cuboid.get("rotation_y", cuboid.get("rotation", 0.0)) or 0.0)
+        cam = cuboid.get("calib") or cuboid.get("camera") or {}
+        fx = float(cam.get("fx", 721.5377)); fy = float(cam.get("fy", 721.5377))
+        cx0 = float(cam.get("cx", 609.5593)); cy0 = float(cam.get("cy", 172.854))
+        if z <= 0.05:
+            return []
+        cos_r, sin_r = math.cos(ry), math.sin(ry)
+        corners3d = []
+        for sx in (-0.5, 0.5):
+            for sy in (-0.5, 0.0):
+                for sz in (-0.5, 0.5):
+                    dx, dy, dz = sx * l, sy * h, sz * w
+                    rx = dx * cos_r - dz * sin_r
+                    rz = dx * sin_r + dz * cos_r
+                    corners3d.append((x + rx, y + dy, z + rz))
+        projected = []
+        for px, py, pz in corners3d:
+            if pz <= 0.05:
+                return []
+            projected.append([round(fx * px / pz + cx0, 2), round(fy * py / pz + cy0, 2)])
+        return projected
+
+    # Image-space fallback: centre and dimensions (l -> x-extent, h -> y-extent).
+    if center and dims and len(center) >= 2:
+        cx, cy = float(center[0]), float(center[1])
+        l = float(dims[0]); h = float(dims[2] if len(dims) > 2 else dims[1])
+        w = float(dims[1] if len(dims) > 1 else l)
+        return [
+            [cx - l / 2, cy - h / 2], [cx + l / 2, cy - h / 2],
+            [cx + l / 2, cy + h / 2], [cx - l / 2, cy + h / 2],
+            [cx - l / 2 + w * 0.35, cy - h / 2 - w * 0.25],
+            [cx + l / 2 + w * 0.35, cy - h / 2 - w * 0.25],
+            [cx + l / 2 + w * 0.35, cy + h / 2 - w * 0.25],
+            [cx - l / 2 + w * 0.35, cy + h / 2 - w * 0.25],
+        ]
+    return []
+
+
 class AnnotationObject:
-    def __init__(self, id: str, type: str, label: str, bbox: Optional[List[float]] = None, 
+    def __init__(self, id: str, type: str, label: str, bbox: Optional[List[float]] = None,
                  points: Optional[List[List[float]]] = None, polygon: Optional[List[List[float]]] = None,
-                 keypoints: Optional[List[Dict[str, Any]]] = None):
+                 keypoints: Optional[List[Dict[str, Any]]] = None,
+                 holes: Optional[List[List[List[float]]]] = None,
+                 obb: Optional[Dict[str, Any]] = None,
+                 angle_deg: Optional[float] = None,
+                 attributes: Optional[Any] = None,
+                 z_order: Optional[int] = None,
+                 ellipse: Optional[Dict[str, Any]] = None,
+                 cuboid: Optional[Any] = None,
+                 point_cloud: Optional[Dict[str, Any]] = None,
+                 occluded: bool = False,
+                 outside: bool = False,
+                 rotation: Optional[float] = None,
+                 group: int = 0,
+                 source: str = "",
+                 score: Optional[float] = None,
+                 track_id: Optional[Any] = None):
         self.id = id
-        self.type = type
+        self.type = normalize_object_type(type)
         self.label = label
-        self.bbox = bbox
+        self.bbox = [float(v) for v in bbox] if bbox is not None else None
         self.points = polygon if polygon is not None else points
+        if self.points is not None:
+            self.points = _normalize_points(self.points)
         self.keypoints = keypoints
+        self.holes = holes if holes is not None else []
+        self.obb = obb or {}
+        self.attributes = normalize_attributes(attributes)
+        self.z_order = _to_int_or_none(z_order)
+        self.occluded = bool(occluded)
+        self.outside = bool(outside)
+        self.group = int(group or 0)
+        self.source = str(source or "")
+        self.score = _to_float_or_none(score)
+        self.track_id = track_id
+
+        # Ellipse: CVAT stores (cx, cy, rx, ry, rotation).  Accept a dict or a
+        # four-element flat list.
+        if ellipse is None and self.type == "ellipse" and self.points:
+            ellipse = _ellipse_from_legacy_points(self.points, rotation)
+        if isinstance(ellipse, (list, tuple)) and len(ellipse) >= 4:
+            ellipse = ellipse_from_points(ellipse[0], ellipse[1], ellipse[2], ellipse[3],
+                                          rotation if rotation is not None else 0.0)
+        self.ellipse = dict(ellipse) if isinstance(ellipse, dict) else None
+        if self.ellipse is not None and self.type == "ellipse":
+            self.ellipse.setdefault("cx", 0.0)
+            self.ellipse.setdefault("cy", 0.0)
+            self.ellipse.setdefault("rx", 0.0)
+            self.ellipse.setdefault("ry", 0.0)
+            if rotation is not None:
+                self.ellipse["rotation"] = float(rotation)
+
+        if cuboid is None and self.type == "cuboid":
+            cuboid = {"points": self.points} if self.points and len(self.points) >= 8 else {}
+        if isinstance(cuboid, (list, tuple)):
+            cuboid = {"points": cuboid}
+        self.cuboid = dict(cuboid) if isinstance(cuboid, dict) else None
+        self.point_cloud = dict(point_cloud) if isinstance(point_cloud, dict) else None
+
+        if angle_deg is not None:
+            self.angle_deg = float(angle_deg)
+        elif obb and 'angle_deg' in obb:
+            self.angle_deg = float(obb['angle_deg'])
+        elif rotation is not None:
+            self.angle_deg = float(rotation)
+        else:
+            self.angle_deg = None
+        if rotation is not None:
+            self.rotation = float(rotation)
+        elif self.ellipse and "rotation" in self.ellipse:
+            self.rotation = float(self.ellipse.get("rotation") or 0.0)
+        else:
+            self.rotation = 0.0
+
+        # CVAT cuboids are 8 projected 2D points.  Keep them in `points` so
+        # existing renderers/selection helpers work unchanged.
+        if self.type == "cuboid" and (not self.points or len(self.points) < 8) and self.cuboid:
+            corners = cuboid3d_corners(self.cuboid)
+            if len(corners) == 8:
+                self.points = corners
 
     @property
     def polygon(self) -> Optional[List[List[float]]]:
@@ -45,12 +387,34 @@ class AnnotationObject:
 
     @polygon.setter
     def polygon(self, value: Optional[List[List[float]]]):
-        self.points = value
+        self.points = _normalize_points(value) if value is not None else None
+
+    @property
+    def point_count(self) -> int:
+        return len(self.points or [])
 
     def get_bbox(self) -> Optional[List[float]]:
         """Returns [x1, y1, x2, y2] representing the bounding box."""
         if self.bbox and len(self.bbox) == 4:
             return self.bbox
+        if self.type == "ellipse" and self.ellipse:
+            return ellipse_bbox(
+                float(self.ellipse.get("cx", 0.0)), float(self.ellipse.get("cy", 0.0)),
+                float(self.ellipse.get("rx", 0.0)), float(self.ellipse.get("ry", 0.0)),
+                float(self.ellipse.get("rotation", 0.0) or 0.0))
+        if self.type == "cuboid":
+            corners = self.points or cuboid3d_corners(self.cuboid or {})
+            if corners and len(corners) >= 4:
+                xs = [pt[0] for pt in corners]
+                ys = [pt[1] for pt in corners]
+                if xs and ys:
+                    return [min(xs), min(ys), max(xs), max(ys)]
+            if self.cuboid and self.cuboid.get("location"):
+                loc = self.cuboid["location"]
+                if len(loc) >= 2:
+                    dims = self.cuboid.get("dimensions") or [1, 1, 1]
+                    return [float(loc[0]) - float(dims[0]) / 2, float(loc[1]) - float(dims[2] if len(dims) > 2 else 1) / 2,
+                            float(loc[0]) + float(dims[0]) / 2, float(loc[1]) + float(dims[2] if len(dims) > 2 else 1) / 2]
         if self.points:
             xs = [pt[0] for pt in self.points]
             ys = [pt[1] for pt in self.points]
@@ -63,6 +427,51 @@ class AnnotationObject:
                 return [min(p['x'] for p in pts), min(p['y'] for p in pts), max(p['x'] for p in pts), max(p['y'] for p in pts)]
         return None
 
+    def get_effective_polygon(self) -> List[List[float]]:
+        """
+        Returns the polygon boundary with any interior holes connected via keyhole seams.
+        If no holes exist, returns self.points directly.
+        """
+        if self.type == "ellipse" and self.ellipse:
+            return ellipse_to_polygon(self.ellipse)
+        if not self.points:
+            return []
+        if self.holes:
+            return join_polygon_with_holes(self.points, self.holes)
+        return self.points
+
+    def validate(self) -> List[str]:
+        """Validate shape allocation following CVAT's ShapeSerializer rules."""
+        errors = []
+        t = self.type
+        if t == "bbox":
+            if not self.bbox or len(self.bbox) != 4:
+                errors.append("bbox requires 4 coordinates")
+        elif t == "ellipse":
+            if not self.ellipse:
+                errors.append("ellipse requires cx, cy, rx, ry")
+            elif float(self.ellipse.get("rx", 0)) <= 0 or float(self.ellipse.get("ry", 0)) <= 0:
+                errors.append("ellipse radii must be positive")
+        elif t == "polygon":
+            if not self.points or len(self.points) < 3:
+                errors.append("polygon requires at least 3 points")
+        elif t == "polyline":
+            if not self.points or len(self.points) < 2:
+                errors.append("polyline requires at least 2 points")
+        elif t == "points":
+            if not self.points or len(self.points) < 1:
+                errors.append("points requires at least 1 point")
+        elif t == "cuboid":
+            if not self.points or len(self.points) < 8:
+                if not (self.cuboid and (self.cuboid.get("location") or self.cuboid.get("center"))):
+                    errors.append("cuboid requires 8 projected points or 3D location/dimensions")
+        elif t == "obb":
+            if not self.points or len(self.points) < 4:
+                errors.append("obb requires 4 corners")
+        if not self.label:
+            errors.append("label is required")
+        return errors
+
     def to_dict(self) -> Dict[str, Any]:
         d = {
             "id": self.id,
@@ -74,8 +483,41 @@ class AnnotationObject:
         if self.points is not None:
             d["points"] = self.points
             d["polygon"] = self.points
+        if self.type == "polygon" and self.holes:
+            d["holes"] = self.holes
+        if self.type in ("obb", "cuboid") or self.obb:
+            if self.obb:
+                d["obb"] = self.obb
+            if self.angle_deg is not None:
+                d["angle_deg"] = self.angle_deg
+        if self.type == "ellipse" and self.ellipse:
+            d["ellipse"] = self.ellipse
+        if self.type == "cuboid" and self.cuboid:
+            d["cuboid"] = self.cuboid
         if self.keypoints is not None:
             d["keypoints"] = self.keypoints
+        if self.attributes:
+            d["attributes"] = self.attributes
+        if self.z_order is not None:
+            d["z_order"] = self.z_order
+        if self.occluded:
+            d["occluded"] = True
+        if self.outside:
+            d["outside"] = True
+        if self.rotation:
+            d["rotation"] = self.rotation
+        if self.group:
+            d["group"] = self.group
+        if self.source:
+            d["source"] = self.source
+        if self.score is not None:
+            d["score"] = self.score
+        if self.track_id is not None:
+            d["track_id"] = self.track_id
+        if self.point_cloud:
+            d["point_cloud"] = self.point_cloud
+        if self.type == "points":
+            d["point_count"] = len(self.points or [])
         return d
 
     @staticmethod
@@ -83,6 +525,20 @@ class AnnotationObject:
         points_val = data.get("points")
         if points_val is None:
             points_val = data.get("polygon")
+        holes_val = data.get("holes")
+        if holes_val is None:
+            holes_val = []
+        ellipse_val = data.get("ellipse")
+        if ellipse_val is None and data.get("type") in ("ellipse", "ellipse2d"):
+            # Some importers put (cx, cy, rx, ry) in points.
+            pts = _normalize_points(points_val or [])
+            if len(pts) >= 4:
+                ellipse_val = ellipse_from_points(pts[0][0], pts[0][1], pts[1][0], pts[1][1],
+                                                  data.get("rotation", 0.0))
+            elif len(pts) == 2:
+                ellipse_val = ellipse_from_points(pts[0][0], pts[0][1], pts[1][0], pts[1][1],
+                                                  data.get("rotation", 0.0))
+        cuboid_val = data.get("cuboid")
         return AnnotationObject(
             id=data.get("id", ""),
             type=data.get("type", "bbox"),
@@ -90,15 +546,82 @@ class AnnotationObject:
             bbox=data.get("bbox"),
             points=points_val,
             polygon=data.get("polygon"),
-            keypoints=data.get("keypoints")
+            keypoints=data.get("keypoints"),
+            holes=holes_val,
+            obb=data.get("obb"),
+            angle_deg=data.get("angle_deg"),
+            attributes=data.get("attributes"),
+            z_order=data.get("z_order"),
+            ellipse=ellipse_val,
+            cuboid=cuboid_val,
+            point_cloud=data.get("point_cloud"),
+            occluded=bool(data.get("occluded", False)),
+            outside=bool(data.get("outside", False)),
+            rotation=data.get("rotation"),
+            group=data.get("group", 0) or 0,
+            source=data.get("source", "") or "",
+            score=data.get("score"),
+            track_id=data.get("track_id"),
         )
 
+
+def _normalize_points(points: Any) -> List[Any]:
+    if not isinstance(points, (list, tuple)):
+        return []
+    if not points:
+        return []
+    # Flat CVAT-style [x1, y1, x2, y2, ...]
+    if all(isinstance(v, (int, float)) for v in points):
+        if len(points) % 2 != 0:
+            return []
+        return [[float(points[i]), float(points[i + 1])] for i in range(0, len(points), 2)]
+    out = []
+    for p in points:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            out.append([float(p[0]), float(p[1])])
+        elif isinstance(p, dict) and "x" in p and "y" in p:
+            out.append([float(p["x"]), float(p["y"])])
+    return out
+
+
+def _ellipse_from_legacy_points(points: List[List[float]], rotation: Optional[float]) -> Dict[str, float]:
+    if len(points) >= 4:
+        # CVAT flat representation decoded as 2 points: (cx, cy), (rx, ry)
+        return ellipse_from_points(points[0][0], points[0][1], points[1][0], points[1][1],
+                                   rotation or 0.0)
+    if len(points) == 2:
+        return ellipse_from_points(points[0][0], points[0][1], points[1][0], points[1][1],
+                                   rotation or 0.0)
+    return {}
+
+
+def _to_int_or_none(value: Any) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_float_or_none(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class AnnotationData:
-    def __init__(self, version: int = 1, objects: Optional[List[AnnotationObject]] = None, classifications: Optional[List[str]] = None, is_ambiguous: bool = False):
+    def __init__(self, version: int = 1, objects: Optional[List[AnnotationObject]] = None,
+                 classifications: Optional[List[str]] = None, is_ambiguous: bool = False,
+                 frame_attributes: Optional[Dict[str, Any]] = None):
         self.version = version
         self.objects = objects if objects is not None else []
         self.classifications = classifications if classifications is not None else []
         self.is_ambiguous = is_ambiguous
+        self.frame_attributes = normalize_attributes(frame_attributes)
         self.sanitize_classifications()
 
     def sanitize_classifications(self) -> None:
@@ -110,23 +633,46 @@ class AnnotationData:
                     cleaned.append(c)
         self.classifications = cleaned
 
+    def assign_z_orders(self) -> None:
+        """Ensure every object has a stable z_order (CVAT semantics)."""
+        next_order = 0
+        for obj in self.objects:
+            if obj.z_order is not None:
+                next_order = max(next_order, obj.z_order + 1)
+        for obj in self.objects:
+            if obj.z_order is None:
+                obj.z_order = next_order
+                next_order += 1
+
+    def sorted_objects(self) -> List[AnnotationObject]:
+        return sorted(self.objects, key=lambda o: (o.z_order if o.z_order is not None else 0))
+
+    def validate(self) -> List[Dict[str, Any]]:
+        result = []
+        for idx, obj in enumerate(self.objects):
+            errors = obj.validate()
+            if errors:
+                result.append({"index": idx, "id": obj.id, "errors": errors})
+        return result
+
     @staticmethod
     def from_dict(data: Dict[str, Any]) -> 'AnnotationData':
         if not data or not isinstance(data, dict):
             return AnnotationData.empty()
-        objects = [AnnotationObject.from_dict(obj) for obj in data.get("objects", [])]
+        objects = [AnnotationObject.from_dict(obj) for obj in data.get("objects", []) if isinstance(obj, dict)]
         return AnnotationData(
             version=data.get("version", 1),
             objects=objects,
             classifications=data.get("classifications", []),
-            is_ambiguous=bool(data.get("is_ambiguous", False))
+            is_ambiguous=bool(data.get("is_ambiguous", False)),
+            frame_attributes=data.get("attributes")
         )
 
     @staticmethod
     def from_json(json_str: str) -> 'AnnotationData':
         if not json_str or json_str.strip() == "":
             return AnnotationData.empty()
-        
+
         try:
             data = json.loads(json_str)
             return AnnotationData.from_dict(data)
@@ -139,12 +685,27 @@ class AnnotationData:
 
     def to_json(self) -> str:
         self.sanitize_classifications()
-        return json.dumps({
+        payload = {
             "version": self.version,
             "objects": [obj.to_dict() for obj in self.objects],
             "classifications": self.classifications,
             "is_ambiguous": self.is_ambiguous
-        })
+        }
+        if self.frame_attributes:
+            payload["attributes"] = self.frame_attributes
+        return json.dumps(payload)
+
+    def to_dict(self) -> Dict[str, Any]:
+        self.sanitize_classifications()
+        payload = {
+            "version": self.version,
+            "objects": [obj.to_dict() for obj in self.objects],
+            "classifications": list(self.classifications),
+            "is_ambiguous": self.is_ambiguous,
+        }
+        if self.frame_attributes:
+            payload["attributes"] = dict(self.frame_attributes)
+        return payload
 
     def get_bboxes(self) -> List[AnnotationObject]:
         return [obj for obj in self.objects if obj.type == "bbox"]
@@ -152,8 +713,23 @@ class AnnotationData:
     def get_polygons(self) -> List[AnnotationObject]:
         return [obj for obj in self.objects if obj.type == "polygon"]
 
+    def get_polylines(self) -> List[AnnotationObject]:
+        return [obj for obj in self.objects if obj.type == "polyline"]
+
+    def get_points(self) -> List[AnnotationObject]:
+        return [obj for obj in self.objects if obj.type == "points"]
+
+    def get_ellipses(self) -> List[AnnotationObject]:
+        return [obj for obj in self.objects if obj.type == "ellipse"]
+
+    def get_cuboids(self) -> List[AnnotationObject]:
+        return [obj for obj in self.objects if obj.type == "cuboid"]
+
     def get_keypoints(self) -> List[AnnotationObject]:
         return [obj for obj in self.objects if obj.type == "keypoint"]
+
+    def get_obbs(self) -> List[AnnotationObject]:
+        return [obj for obj in self.objects if obj.type == "obb"]
 
     def get_unique_labels(self) -> set[str]:
         labels = set()
@@ -165,7 +741,188 @@ class AnnotationData:
                 labels.add(cls)
         return labels
 
+    def get_attribute_keys(self) -> set[str]:
+        keys = set()
+        for obj in self.objects:
+            keys.update(obj.attributes.keys())
+        return keys
+
+
 def bbox_to_polygon(bbox: List[float]) -> List[List[float]]:
     """Convert [x1, y1, x2, y2] to [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]"""
     x1, y1, x2, y2 = bbox
     return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+
+
+def polygon_to_bbox(polygon: List[List[float]]) -> Optional[List[float]]:
+    """Convert [[x, y], ...] to [x1, y1, x2, y2] tight bounding box."""
+    if not polygon or len(polygon) < 3:
+        return None
+    xs = [pt[0] for pt in polygon]
+    ys = [pt[1] for pt in polygon]
+    return [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+
+
+def obb_corners_to_bbox(corners: List[List[float]]) -> Optional[List[float]]:
+    """Convert 4 corners [[x1, y1], [x2, y2], [x3, y3], [x4, y4]] to tight axis-aligned bbox."""
+    if not corners or len(corners) < 4:
+        return None
+    xs = [pt[0] for pt in corners]
+    ys = [pt[1] for pt in corners]
+    return [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+
+
+def obb_to_normalized_yolo(corners: List[List[float]], img_w: float, img_h: float) -> List[float]:
+    """Convert pixel corners to 8 normalized floats [x1, y1, x2, y2, x3, y3, x4, y4] in [0, 1]."""
+    coords = []
+    w = max(float(img_w), 1.0)
+    h = max(float(img_h), 1.0)
+    for pt in corners[:4]:
+        coords.append(round(max(0.0, min(1.0, float(pt[0]) / w)), 6))
+        coords.append(round(max(0.0, min(1.0, float(pt[1]) / h)), 6))
+    return coords
+
+
+def normalized_yolo_to_obb(coords: List[float], img_w: float, img_h: float) -> List[List[float]]:
+    """Convert 8 normalized floats to pixel corners [[x1, y1], [x2, y2], [x3, y3], [x4, y4]]."""
+    if len(coords) < 8:
+        return []
+    corners = []
+    w = float(img_w)
+    h = float(img_h)
+    for i in range(0, 8, 2):
+        corners.append([round(coords[i] * w, 2), round(coords[i + 1] * h, 2)])
+    return corners
+
+
+def simplify_polygon(polygon: List[List[float]], tolerance: float = 2.0, allow_collapse: bool = False) -> List[List[float]]:
+    """
+    Douglas-Peucker polygon vertex reduction algorithm.
+    Preserves polygon shape and area while reducing high-density vertices.
+    """
+    if not polygon or len(polygon) < 3:
+        return [] if allow_collapse else polygon
+    try:
+        import cv2
+        import numpy as np
+        pts = np.array(polygon, dtype=np.float32).reshape((-1, 1, 2))
+        approx = cv2.approxPolyDP(pts, epsilon=float(tolerance), closed=True)
+        simplified = [[round(float(p[0][0]), 2), round(float(p[0][1]), 2)] for p in approx]
+        if len(simplified) >= 3:
+            return simplified
+        if allow_collapse:
+            return []
+    except Exception:
+        pass
+    return [] if allow_collapse else polygon
+
+
+def join_polygon_with_holes(polygon: List[List[float]], holes: Optional[List[List[List[float]]]] = None) -> List[List[float]]:
+    """
+    Connect an outer polygon boundary with interior holes using keyhole seam cuts.
+    Produces a single continuous polygon that preserves internal hollow regions when filled.
+    """
+    if not holes or not polygon:
+        return polygon
+
+    current_poly = [list(pt) for pt in polygon]
+    for hole in holes:
+        if not hole or len(hole) < 3:
+            continue
+        # Find closest pair of vertices (outer vertex, hole vertex)
+        best_dist = float('inf')
+        best_p_idx = 0
+        best_h_idx = 0
+        for p_idx, p in enumerate(current_poly):
+            for h_idx, h in enumerate(hole):
+                dist = (p[0] - h[0]) ** 2 + (p[1] - h[1]) ** 2
+                if dist < best_dist:
+                    best_dist = dist
+                    best_p_idx = p_idx
+                    best_h_idx = h_idx
+
+        # Order the hole starting from best_h_idx, wrapping around back to best_h_idx
+        ordered_hole = [hole[(best_h_idx + k) % len(hole)] for k in range(len(hole))]
+        ordered_hole.append(hole[best_h_idx])  # bridge back to seam entry
+
+        # Insert seam cut into current_poly:
+        # up to best_p_idx, into hole, and return to best_p_idx
+        new_poly = (
+            current_poly[:best_p_idx + 1]
+            + ordered_hole
+            + [current_poly[best_p_idx]]
+            + current_poly[best_p_idx + 1:]
+        )
+        current_poly = new_poly
+
+    return current_poly
+
+
+def simplify_polygon_with_holes(
+    polygon: List[List[float]],
+    holes: Optional[List[List[List[float]]]] = None,
+    tolerance: float = 2.0
+) -> tuple[List[List[float]], List[List[List[float]]]]:
+    """
+    Simplifies both the exterior ring and interior hole rings using Douglas-Peucker.
+    """
+    simplified_poly = simplify_polygon(polygon, tolerance=tolerance, allow_collapse=False)
+    simplified_holes = []
+    if holes:
+        for h in holes:
+            sh = simplify_polygon(h, tolerance=tolerance, allow_collapse=True)
+            if len(sh) >= 3:
+                simplified_holes.append(sh)
+    return simplified_poly, simplified_holes
+
+
+def mask_to_polygon_and_holes(
+    mask_np: Any,
+    epsilon_factor: float = 0.004,
+    min_hole_area: float = 4.0
+) -> tuple[List[List[float]], List[List[List[float]]]]:
+    """
+    Hierarchy-aware contour extraction using cv2.RETR_CCOMP to preserve internal holes.
+    Returns:
+        (polygon, holes):
+            polygon: [[x, y], ...] exterior ring coordinates.
+            holes: [[[x, y], ...], ...] list of interior hole rings.
+    """
+    if mask_np is None:
+        return [], []
+    import cv2
+    import numpy as np
+
+    mask_u8 = (mask_np > 0).astype(np.uint8) if isinstance(mask_np, np.ndarray) else np.array(mask_np, dtype=np.uint8)
+    if mask_u8.size == 0 or not np.any(mask_u8):
+        return [], []
+
+    cnts, hier = cv2.findContours(mask_u8, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts or hier is None:
+        return [], []
+
+    hier = hier[0]
+    external_indices = [i for i in range(len(cnts)) if hier[i][3] == -1]
+    if not external_indices:
+        return [], []
+
+    best_idx = max(external_indices, key=lambda idx: cv2.contourArea(cnts[idx]))
+    c = cnts[best_idx]
+    eps = epsilon_factor * cv2.arcLength(c, True)
+    approx = cv2.approxPolyDP(c, max(eps, 0.5), True)
+    polygon = approx.reshape(-1, 2).tolist() if len(approx) >= 3 else []
+    if not polygon:
+        return [], []
+
+    holes = []
+    child_idx = hier[best_idx][2]
+    while child_idx != -1:
+        hole_c = cnts[child_idx]
+        if cv2.contourArea(hole_c) >= min_hole_area:
+            eps_h = epsilon_factor * cv2.arcLength(hole_c, True)
+            approx_h = cv2.approxPolyDP(hole_c, max(eps_h, 0.5), True)
+            if len(approx_h) >= 3:
+                holes.append(approx_h.reshape(-1, 2).tolist())
+        child_idx = hier[child_idx][0]
+
+    return polygon, holes

@@ -9,6 +9,7 @@ import gc
 import uuid
 from collections import OrderedDict
 from PIL import Image
+from annotation_model import mask_to_polygon_and_holes
 
 try:
     from sam2.build_sam import build_sam2_video_predictor, build_sam2
@@ -308,21 +309,33 @@ def sam3_query_frame(video_uuid, frame_number, text_prompt=None, positive_boxes=
         x1, y1, x2, y2 = map(int, box_data)
         polygon = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
 
-        # 直接利用 SAM3 自身前向传播产出的高分辨率精确 Mask 提取多边形，毫秒级响应，彻底消除卡顿
+        # 直接利用 SAM3 自身前向传播产出的高分辨率精确 Mask 提取多边形与内部空洞，毫秒级响应，彻底消除卡顿
+        holes = []
+        obb_dict = None
         if masks_np is not None and i < len(masks_np):
             try:
                 mask_i = (masks_np[i] > 0).astype(np.uint8)
-                cnts, _ = cv2.findContours(mask_i, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                if cnts:
-                    c = max(cnts, key=cv2.contourArea)
-                    eps = 0.0015 * cv2.arcLength(c, True)
-                    approx = cv2.approxPolyDP(c, eps, True)
-                    if len(approx) >= 3:
-                        polygon = approx.reshape(-1, 2).tolist()
-            except Exception as e:
-                logging.debug(f"[SAM3 多边形解析异常]: {e}")
+                # Load original RGB lazily once if there are detected instances
+                if '_sam3_img_rgb' not in locals():
+                    _p = image_path or file_storage.get_frame_path(video_uuid, int(frame_number))
+                    _bgr = cv2.imread(_p) if _p and os.path.exists(_p) else None
+                    _sam3_img_rgb = cv2.cvtColor(_bgr, cv2.COLOR_BGR2RGB) if _bgr is not None else None
+                if _sam3_img_rgb is not None:
+                    mask_i = _recover_interior_holes(_sam3_img_rgb, mask_i)
+                poly, h_list = mask_to_polygon_and_holes(mask_i, epsilon_factor=0.0015)
+                if len(poly) >= 3:
+                    polygon = poly
+                    holes = h_list
 
-        results.append({"box": [x1, y1, x2, y2], "polygon": polygon, "score": score})
+                from obb_engine import compute_obb_from_mask
+                obb_dict = compute_obb_from_mask(mask_i, mode="smart")
+            except Exception as e:
+                logging.debug(f"[SAM3 多边形/OBB解析异常]: {e}")
+
+        res_item = {"box": [x1, y1, x2, y2], "polygon": polygon, "holes": holes, "score": score}
+        if obb_dict is not None:
+            res_item["obb"] = obb_dict
+        results.append(res_item)
 
     results.sort(key=lambda r: r["score"], reverse=True)
     return results
@@ -345,46 +358,343 @@ def frame_cache_size():
     return len(_sam3_frame_state_cache)
 
 
-def predict_box_from_point_ultralytics(image_path, point_coords):
+_SAM2_PREDICT_LOCK = threading.RLock()
+_sam2_cached_state = {"image_path": None, "mtime": None}
+
+
+def _cluster_colors_lab(pixels_lab, k=12):
+    """Fast representative Lab palette extraction via deterministic subsampling + k-means."""
+    if pixels_lab is None or len(pixels_lab) == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    if len(pixels_lab) <= k:
+        return pixels_lab.astype(np.float32)
+    step = max(1, len(pixels_lab) // 512)
+    sample = pixels_lab[::step].astype(np.float32)
+    if len(sample) <= k:
+        return sample
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 10, 1.0)
+    _, _, centers = cv2.kmeans(sample, k, None, criteria, 1, cv2.KMEANS_PP_CENTERS)
+    return centers
+
+
+def _min_lab_distance(lab_img, centers):
+    """Vectorized minimum Euclidean distance in Lab space from each pixel to centers."""
+    if centers is None or len(centers) == 0:
+        return np.full(lab_img.shape[:2], 999.0, dtype=np.float32)
+    # lab_img: (H, W, 3), centers: (K, 3) -> (H, W)
+    diff = lab_img[:, :, None, :] - centers[None, None, :, :]
+    dist_sq = np.sum(diff * diff, axis=-1)
+    return np.sqrt(np.min(dist_sq, axis=-1))
+
+
+def _recover_interior_holes(
+    image_rgb,
+    mask_u8,
+    positive_points=None,
+    negative_points=None,
+    logits_256=None,
+    min_hole_area=12,
+):
+    """
+    Recovers interior through-holes missed by SAM's 256x256 low-res mask decoder.
+    Operates at full native image resolution inside the outer silhouette of mask_u8,
+    comparing candidate interior regions against exterior background appearance,
+    explicit negative-point colors, edge gradients, and SAM logit depressions.
+    """
+    if image_rgb is None or mask_u8 is None or not np.any(mask_u8):
+        return mask_u8
+
+    h_img, w_img = mask_u8.shape[:2]
+    ys, xs = np.where(mask_u8 > 0)
+    if len(xs) == 0:
+        return mask_u8
+
+    bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+    by0, by1 = int(ys.min()), int(ys.max()) + 1
+    bw, bh = bx1 - bx0, by1 - by0
+    if bw < 8 or bh < 8:
+        return mask_u8
+
+    pad = max(20, int(0.06 * max(bw, bh)))
+    rx0 = max(0, bx0 - pad)
+    ry0 = max(0, by0 - pad)
+    rx1 = min(w_img, bx1 + pad)
+    ry1 = min(h_img, by1 + pad)
+
+    roi_rgb = image_rgb[ry0:ry1, rx0:rx1]
+    roi_mask = (mask_u8[ry0:ry1, rx0:rx1] > 0).astype(np.uint8)
+    rh, rw = roi_mask.shape
+
+    # 1. Build outer solid envelope so we only carve strictly interior holes
+    ext_cnts, _ = cv2.findContours(roi_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not ext_cnts:
+        return mask_u8
+    filled_outer = np.zeros_like(roi_mask)
+    cv2.drawContours(filled_outer, ext_cnts, -1, 1, thickness=cv2.FILLED)
+
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    interior_zone = cv2.erode(filled_outer, erode_k, iterations=1)
+    if not np.any(interior_zone):
+        return mask_u8
+
+    # Preserve holes SAM already found inside filled_outer
+    existing_holes = (filled_outer > 0) & (roi_mask == 0)
+
+    # 2. Sample exterior background ring & clicked foreground Lab distributions
+    roi_lab = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2Lab).astype(np.float32)
+    roi_gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
+
+    ring_r = max(11, int(0.05 * max(bw, bh)))
+    if ring_r % 2 == 0:
+        ring_r += 1
+    dilate_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ring_r, ring_r))
+    bg_ring = (cv2.dilate(filled_outer, dilate_k) > 0) & (filled_outer == 0)
+
+    bg_pixels = roi_lab[bg_ring]
+    neg_centers = np.empty((0, 3), dtype=np.float32)
+    if negative_points:
+        neg_pts_pixels = []
+        for nx, ny in negative_points:
+            lx, ly = int(round(nx)) - rx0, int(round(ny)) - ry0
+            if 0 <= lx < rw and 0 <= ly < rh:
+                y_a, y_b = max(0, ly - 3), min(rh, ly + 4)
+                x_a, x_b = max(0, lx - 3), min(rw, lx + 4)
+                patch = roi_lab[y_a:y_b, x_a:x_b].reshape(-1, 3)
+                neg_pts_pixels.append(patch)
+        if neg_pts_pixels:
+            neg_arr = np.vstack(neg_pts_pixels)
+            neg_centers = _cluster_colors_lab(neg_arr, k=8)
+
+    bg_centers = _cluster_colors_lab(bg_pixels, k=14)
+
+    # Collect foreground pixels from positive points + solid core of roi_mask
+    fg_pix_list = []
+    pos_local = []
+    if positive_points:
+        for px, py in positive_points:
+            lx, ly = int(round(px)) - rx0, int(round(py)) - ry0
+            if 0 <= lx < rw and 0 <= ly < rh:
+                pos_local.append((lx, ly))
+                y_a, y_b = max(0, ly - 4), min(rh, ly + 5)
+                x_a, x_b = max(0, lx - 4), min(rw, lx + 5)
+                patch_mask = roi_mask[y_a:y_b, x_a:x_b] > 0
+                if np.any(patch_mask):
+                    fg_pix_list.append(roi_lab[y_a:y_b, x_a:x_b][patch_mask])
+
+    roi_logits = None
+    fg_logit_med = 0.0
+    if logits_256 is not None:
+        full_logits = cv2.resize(logits_256.astype(np.float32), (w_img, h_img), interpolation=cv2.INTER_LINEAR)
+        roi_logits = full_logits[ry0:ry1, rx0:rx1]
+        pos_logits = roi_logits[roi_mask > 0]
+        if len(pos_logits) > 0:
+            fg_logit_med = float(np.median(pos_logits))
+            high_conf_mask = (roi_mask > 0) & (roi_logits >= np.percentile(pos_logits, 60))
+            if np.any(high_conf_mask):
+                fg_pix_list.append(roi_lab[high_conf_mask])
+
+    if not fg_pix_list:
+        fg_pix_list.append(roi_lab[roi_mask > 0])
+
+    fg_pixels = np.vstack(fg_pix_list) if fg_pix_list else np.empty((0, 3), dtype=np.float32)
+    fg_centers = _cluster_colors_lab(fg_pixels, k=12)
+
+    if len(bg_centers) == 0 and len(neg_centers) == 0:
+        return mask_u8
+
+    # 3. Compute perceptual Lab distances inside interior_zone
+    dist_fg = _min_lab_distance(roi_lab, fg_centers)
+    dist_bg = _min_lab_distance(roi_lab, bg_centers)
+    dist_neg = _min_lab_distance(roi_lab, neg_centers) if len(neg_centers) > 0 else np.full_like(dist_fg, 999.0)
+
+    # Candidate hole masks:
+    # A) Matches exterior background significantly closer than foreground
+    cand_a = (interior_zone > 0) & (roi_mask > 0) & (dist_bg < dist_fg * 0.85) & (dist_bg < 28.0) & (dist_fg > 14.0)
+    # B) Matches any user negative-click hole color across the whole object
+    cand_neg = (interior_zone > 0) & (roi_mask > 0) & (dist_neg < dist_fg * 0.80) & (dist_neg < 24.0) & (dist_fg > 12.0)
+    # C) SAM logit valley + strong color separation from foreground
+    cand_logit = np.zeros_like(cand_a)
+    if roi_logits is not None:
+        logit_thresh = max(1.0, fg_logit_med - 1.6)
+        cand_logit = (interior_zone > 0) & (roi_mask > 0) & (roi_logits < logit_thresh) & (dist_fg > 20.0)
+
+    cand_new = (cand_a | cand_neg | cand_logit).astype(np.uint8)
+    if not np.any(cand_new):
+        return mask_u8
+
+    # Compute gradient magnitude for crisp boundary verification
+    gx = cv2.Sobel(roi_gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(roi_gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad_mag = cv2.magnitude(gx, gy) / 4.0
+
+    # Clean tiny 1-2px specks before connected component verification
+    num_cc, labels_cc, stats_cc, _ = cv2.connectedComponentsWithStats(cand_new, connectivity=4)
+    carved_holes = existing_holes.copy()
+    rim_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    for cid in range(1, num_cc):
+        area = int(stats_cc[cid, cv2.CC_STAT_AREA])
+        if area < min_hole_area:
+            continue
+        x_c = int(stats_cc[cid, cv2.CC_STAT_LEFT])
+        y_c = int(stats_cc[cid, cv2.CC_STAT_TOP])
+        w_c = int(stats_cc[cid, cv2.CC_STAT_WIDTH])
+        h_c = int(stats_cc[cid, cv2.CC_STAT_HEIGHT])
+
+        # Slice sub-ROI for component verification
+        sx0, sy0 = max(0, x_c - 4), max(0, y_c - 4)
+        sx1, sy1 = min(rw, x_c + w_c + 4), min(rh, y_c + h_c + 4)
+
+        comp_sub = (labels_cc[sy0:sy1, sx0:sx1] == cid).astype(np.uint8)
+
+        # Safety 1: Never carve out a region containing/touching any positive click point
+        touch_pos = False
+        for px, py in pos_local:
+            if sx0 <= px < sx1 and sy0 <= py < sy1:
+                ly_s, lx_s = py - sy0, px - sx0
+                # Check 3px neighborhood around click
+                ya, yb = max(0, ly_s - 3), min(comp_sub.shape[0], ly_s + 4)
+                xa, xb = max(0, lx_s - 3), min(comp_sub.shape[1], lx_s + 4)
+                if np.any(comp_sub[ya:yb, xa:xb]):
+                    touch_pos = True
+                    break
+        if touch_pos:
+            continue
+
+        # Rim around component inside remaining foreground
+        dil_sub = cv2.dilate(comp_sub, rim_k)
+        rim_sub = (dil_sub > 0) & (comp_sub == 0) & (roi_mask[sy0:sy1, sx0:sx1] > 0)
+        if np.sum(rim_sub) < 6:
+            continue
+
+        # Edge strength along component border
+        border_sub = (cv2.dilate(comp_sub, np.ones((3, 3), np.uint8)) > 0) & (cv2.erode(comp_sub, np.ones((3, 3), np.uint8)) == 0)
+        edge_vals = grad_mag[sy0:sy1, sx0:sx1][border_sub]
+        mean_edge = float(np.percentile(edge_vals, 75)) if len(edge_vals) > 0 else 0.0
+
+        comp_lab_med = np.median(roi_lab[sy0:sy1, sx0:sx1][comp_sub > 0], axis=0)
+        rim_lab_med = np.median(roi_lab[sy0:sy1, sx0:sx1][rim_sub], axis=0)
+        rim_contrast = float(np.linalg.norm(comp_lab_med - rim_lab_med))
+
+        # Distances to exterior background and negative points
+        comp_bg_dist = float(np.min(np.linalg.norm(bg_centers - comp_lab_med, axis=1))) if len(bg_centers) > 0 else 999.0
+        comp_neg_dist = float(np.min(np.linalg.norm(neg_centers - comp_lab_med, axis=1))) if len(neg_centers) > 0 else 999.0
+
+        is_valid_hole = False
+        if comp_bg_dist < rim_contrast * 0.78 and comp_bg_dist < 28.0 and rim_contrast >= 14.0 and mean_edge >= 10.0:
+            is_valid_hole = True
+        elif comp_neg_dist < rim_contrast * 0.75 and comp_neg_dist < 25.0 and rim_contrast >= 12.0 and mean_edge >= 9.0:
+            is_valid_hole = True
+        elif roi_logits is not None:
+            comp_logit = float(np.median(roi_logits[sy0:sy1, sx0:sx1][comp_sub > 0]))
+            rim_logit = float(np.median(roi_logits[sy0:sy1, sx0:sx1][rim_sub]))
+            if comp_logit < rim_logit - 1.2 and rim_contrast >= 18.0 and mean_edge >= 12.0:
+                is_valid_hole = True
+
+        if is_valid_hole:
+            carved_holes[sy0:sy1, sx0:sx1][comp_sub > 0] = True
+
+    refined_roi = roi_mask.copy()
+    refined_roi[carved_holes] = 0
+
+    out_mask = mask_u8.copy()
+    out_mask[ry0:ry1, rx0:rx1] = refined_roi
+    return out_mask
+
+
+def predict_box_from_point_ultralytics(image_path, point_coords=None, points=None, auto_carve_holes=True):
     predictor = _load_sam2_models(mode="image")
     if predictor is None:
         logging.error("[Engine Switch] SAM 2 is offline, point click unavailable.")
         return None
 
-    image = cv2.imread(image_path)
-    if image is None: return None
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    image_bgr = cv2.imread(image_path)
+    if image_bgr is None:
+        return None
+    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+
+    # Parse prompt points list (supports single point_coords or multi-point list with label 1/0)
+    pts_coords = []
+    pts_labels = []
+    if points and isinstance(points, list):
+        for p in points:
+            if isinstance(p, dict) and 'x' in p and 'y' in p:
+                pts_coords.append([float(p['x']), float(p['y'])])
+                pts_labels.append(int(p.get('label', 1)))
+    elif point_coords is not None:
+        pts_coords.append([float(point_coords[0]), float(point_coords[1])])
+        pts_labels.append(1)
+
+    if not pts_coords:
+        return None
+
+    pos_pts = [c for c, l in zip(pts_coords, pts_labels) if l == 1]
+    neg_pts = [c for c, l in zip(pts_coords, pts_labels) if l == 0]
 
     try:
-        with torch.inference_mode():
-            predictor.set_image(image)
-            input_point = np.array([point_coords])
-            input_label = np.array([1])
-            masks, scores, logits = predictor.predict(
-                point_coords=input_point, point_labels=input_label, multimask_output=False
-            )
-            if masks is not None and masks.size > 0:
-                mask = masks[0]
-                rows = np.any(mask, axis=1)
-                cols = np.any(mask, axis=0)
-                if np.any(rows) and np.any(cols):
-                    y_min, y_max = np.where(rows)[0][[0, -1]]
-                    x_min, x_max = np.where(cols)[0][[0, -1]]
-                    bbox = {'x1': int(x_min), 'y1': int(y_min), 'x2': int(x_max) + 1, 'y2': int(y_max) + 1}
+        file_mtime = os.path.getmtime(image_path) if os.path.exists(image_path) else None
+        with _SAM2_PREDICT_LOCK:
+            with torch.inference_mode():
+                if _sam2_cached_state["image_path"] != image_path or _sam2_cached_state["mtime"] != file_mtime:
+                    predictor.set_image(image_rgb)
+                    _sam2_cached_state["image_path"] = image_path
+                    _sam2_cached_state["mtime"] = file_mtime
+
+                input_point = np.array(pts_coords, dtype=np.float32)
+                input_label = np.array(pts_labels, dtype=np.int32)
+                use_multimask = (len(pts_coords) == 1)
+
+                masks, scores, low_res_logits = predictor.predict(
+                    point_coords=input_point,
+                    point_labels=input_label,
+                    multimask_output=use_multimask
+                )
+
+                if masks is not None and masks.size > 0:
+                    best_idx = 0
+                    if len(masks) > 1 and scores is not None and len(scores) == len(masks):
+                        best_score = float(np.max(scores))
+                        best_idx = int(np.argmax(scores))
+                        best_area = float(np.sum(masks[best_idx] > 0))
+                        # If another high-scoring candidate mask of comparable size naturally preserves more holes, prefer it
+                        best_holes_count = -1
+                        for ci in range(len(masks)):
+                            if float(scores[ci]) >= best_score - 0.05:
+                                m_ci = masks[ci].astype(np.uint8)
+                                area_ci = float(np.sum(m_ci > 0))
+                                if best_area > 0 and area_ci > best_area * 1.35:
+                                    continue
+                                _, h_ci = mask_to_polygon_and_holes(m_ci, epsilon_factor=0.004)
+                                if len(h_ci) > best_holes_count:
+                                    best_holes_count = len(h_ci)
+                                    best_idx = ci
+
+                    mask = masks[best_idx]
+                    logits_256 = low_res_logits[best_idx] if (low_res_logits is not None and best_idx < len(low_res_logits)) else None
 
                     mask_np = mask.astype(np.uint8)
-                    cnts, _ = cv2.findContours(mask_np, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    polygon = []
-                    if cnts:
-                        c = max(cnts, key=cv2.contourArea)
-                        epsilon = 0.004 * cv2.arcLength(c, True)
-                        approx = cv2.approxPolyDP(c, epsilon, True)
-                        polygon = approx.reshape(-1, 2).tolist()
+                    if auto_carve_holes:
+                        mask_np = _recover_interior_holes(
+                            image_rgb,
+                            mask_np,
+                            positive_points=pos_pts,
+                            negative_points=neg_pts,
+                            logits_256=logits_256
+                        )
 
-                    bbox['polygon'] = polygon
-                    return bbox
+                    rows = np.any(mask_np, axis=1)
+                    cols = np.any(mask_np, axis=0)
+                    if np.any(rows) and np.any(cols):
+                        y_min, y_max = np.where(rows)[0][[0, -1]]
+                        x_min, x_max = np.where(cols)[0][[0, -1]]
+                        bbox = {'x1': int(x_min), 'y1': int(y_min), 'x2': int(x_max) + 1, 'y2': int(y_max) + 1}
+
+                        polygon, holes = mask_to_polygon_and_holes(mask_np, epsilon_factor=0.0025)
+                        bbox['polygon'] = polygon
+                        bbox['holes'] = holes
+                        return bbox
     except Exception as e:
-        logging.error(f"[SAM2] Point predict failed: {e}")
+        logging.error(f"[SAM2] Point predict failed: {e}", exc_info=True)
     return None
 
 
@@ -481,7 +791,7 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
                     if not target_oid: continue
 
                     mask_np = (out_mask_logits[i] > 0.0).squeeze().cpu().numpy().astype(np.uint8)
-                    cnts, _ = cv2.findContours(mask_np, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    cnts, _ = cv2.findContours(mask_np, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
                     if cnts:
                         c = max(cnts, key=cv2.contourArea)
                         x, y, w, h = cv2.boundingRect(c)
@@ -490,7 +800,23 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
 
                         active_objects[target_oid]['last_box'] = [x1, y1, x2, y2]
                         label = active_objects[target_oid]['label']
-                        current_frame_lines.append(f"{x1},{y1},{x2},{y2},{label},{target_oid}")
+
+                        obb_str = ""
+                        try:
+                            c_scaled = c.astype(np.float32).copy()
+                            c_scaled[:, 0, 0] *= scale_x
+                            c_scaled[:, 0, 1] *= scale_y
+                            rect = cv2.minAreaRect(c_scaled)
+                            box_pts = cv2.boxPoints(rect)
+                            ang = float(rect[2]) % 180.0
+                            if rect[1][1] > rect[1][0]:
+                                ang = (ang + 90.0) % 180.0
+                            pts_str = "|".join(f"{pt[0]:.1f};{pt[1]:.1f}" for pt in box_pts)
+                            obb_str = f",{pts_str}|{ang:.1f}"
+                        except Exception:
+                            obb_str = ""
+
+                        current_frame_lines.append(f"{x1},{y1},{x2},{y2},{label},{target_oid}{obb_str}")
 
                 session['results'][global_frame_num] = "\n".join(current_frame_lines)
                 session['progress'] = global_frame_num - start_frame

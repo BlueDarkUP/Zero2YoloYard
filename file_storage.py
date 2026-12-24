@@ -17,6 +17,10 @@ def init_storage():
     os.makedirs(os.path.join(config.STORAGE_DIR, 'frames'), exist_ok=True)
     os.makedirs(os.path.join(config.STORAGE_DIR, 'datasets'), exist_ok=True)
     os.makedirs(os.path.join(config.STORAGE_DIR, 'models'), exist_ok=True)
+    os.makedirs(os.path.join(config.STORAGE_DIR, 'pointclouds'), exist_ok=True)
+    os.makedirs(os.path.join(config.STORAGE_DIR, 'video_index'), exist_ok=True)
+    os.makedirs(os.path.join(config.STORAGE_DIR, 'video_cache'), exist_ok=True)
+    os.makedirs(os.path.join(config.STORAGE_DIR, 'backups'), exist_ok=True)
     
     # 确保外部 checkpoints 目录存在，便于用户下载或手动放置模型权重
     checkpoints_dir = os.path.join(config.BASE_DIR, 'checkpoints')
@@ -39,6 +43,56 @@ def delete_video_file(video_uuid):
     video_path = get_video_path(video_uuid)
     if os.path.exists(video_path):
         os.remove(video_path)
+
+
+def delete_video_files(video_uuid):
+    delete_video_file(video_uuid)
+    delete_frames_for_video(video_uuid)
+    delete_pointclouds_for_video(video_uuid)
+    delete_video_index_files(video_uuid)
+
+
+def delete_pointclouds_for_video(video_uuid):
+    target = get_pointcloud_dir(video_uuid)
+    if os.path.isdir(target):
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def delete_video_index_files(video_uuid):
+    """Remove GOP manifest + hot frame chunk caches for an indexed video."""
+    try:
+        from video_index.service import get_video_index_service
+        get_video_index_service().delete_index(video_uuid)
+    except Exception as exc:
+        logging.warning(f"Failed to delete GOP index caches for {video_uuid}: {exc}")
+    for sub in ('video_index', 'video_cache'):
+        target = os.path.join(config.STORAGE_DIR, sub, video_uuid)
+        if os.path.isdir(target):
+            shutil.rmtree(target, ignore_errors=True)
+
+
+def ensure_frame_image(video_uuid, frame_number):
+    """Return a JPEG path for a frame, decoding indexed videos on demand."""
+    path = get_frame_path(video_uuid, frame_number)
+    if os.path.exists(path):
+        return path
+    try:
+        import database
+        video = database.get_video_entity(video_uuid)
+        if video and video.get('storage_mode') == 'video':
+            from video_index.service import get_video_index_service
+            get_video_index_service().materialize_frame(video_uuid, int(frame_number), path)
+    except Exception as exc:
+        logging.warning(f"On-demand frame decode failed for {video_uuid}/{frame_number}: {exc}")
+    return path
+
+
+def get_pointcloud_dir(video_uuid):
+    return os.path.join(config.STORAGE_DIR, 'pointclouds', video_uuid)
+
+
+def get_pointcloud_path(video_uuid, frame_number, ext='.pcd'):
+    return os.path.join(get_pointcloud_dir(video_uuid), f"frame_{int(frame_number):05d}{ext}")
 
 
 def get_frame_dir(video_uuid):
@@ -408,3 +462,8 @@ def delete_model_file(model_uuid):
 def delete_label_file(model_uuid):
     label_path = get_label_file_path(model_uuid)
     if os.path.exists(label_path): os.remove(label_path)
+
+
+def delete_model_files(model_uuid):
+    delete_model_file(model_uuid)
+    delete_label_file(model_uuid)

@@ -6,6 +6,11 @@
         <span>Detected Entities</span>
         <i class="bi bi-layers-fill"></i>
     </div>
+    <div class="mb-2">
+        <button id="btn-convert-shape-det" class="btn btn-xs btn-outline-primary w-100 font-monospace" title="Convert selected BBox into 4-point Polygon for fine edge editing">
+            <i class="bi bi-bezier2 mr-1"></i> Convert to Polygon
+        </button>
+    </div>
     <div class="flex-grow-1 position-relative" style="min-height: 150px;">
         <ul id="bbox-list" class="list-group list-group-flush h-100 custom-scrollbar border" style="position: absolute; width: 100%; overflow-y: auto; background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></ul>
     </div>

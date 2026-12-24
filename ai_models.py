@@ -27,18 +27,18 @@ except ImportError:
 AI_MODEL_LOCK = threading.RLock()
 
 
-def get_retrieval_text_for_class(class_name):
+def get_retrieval_text_for_class(class_name, video_uuid=None):
     try:
-        prompt = database.get_class_sam3_prompt(class_name)
+        prompt = database.get_class_sam3_prompt(class_name, video_uuid=video_uuid)
     except Exception as e:
         logging.warning(f"Failed to read sam3_prompt for class '{class_name}': {e}")
         prompt = None
     return prompt if prompt else class_name
 
 
-def class_has_labeled_examples(class_name):
+def class_has_labeled_examples(class_name, video_uuid=None):
     try:
-        sample_frames = database.get_all_frames_with_class(class_name)
+        sample_frames = database.get_all_frames_with_class(class_name, video_uuid=video_uuid)
         return bool(sample_frames)
     except Exception:
         return False
@@ -207,13 +207,13 @@ def lam_predict(video_uuid, frame_number, point_coords):
 
         clicked_box = [bbox_dict['x1'], bbox_dict['y1'], bbox_dict['x2'], bbox_dict['y2']]
 
-        all_labels = database.get_all_class_labels()
+        all_labels = database.get_all_class_labels(video_uuid=video_uuid)
         if not all_labels:
             return {"bbox": bbox_dict, "suggestions": []}, None
 
         suggestions = []
         for class_name in all_labels:
-            retrieval_text = get_retrieval_text_for_class(class_name)
+            retrieval_text = get_retrieval_text_for_class(class_name, video_uuid=video_uuid)
             try:
                 class_results = sam_tasks.sam3_query_frame(
                     video_uuid, frame_number, text_prompt=retrieval_text, confidence=0.05
@@ -270,11 +270,16 @@ def predict_from_one_shot(video_uuid, frame_number, positive_prompt_box, negativ
     return results
 
 
+def predict_from_dataset(video_uuid, frame_number, positive_prompt_box, negative_prompt_boxes=None, use_color=False):
+    """Dataset-wide or multi-frame one-shot visual similarity prediction."""
+    return predict_from_one_shot(video_uuid, frame_number, positive_prompt_box, negative_prompt_boxes=negative_prompt_boxes, use_color=use_color)
+
+
 def predict_by_class_text(video_uuid, frame_number, class_name, confidence_threshold=0.5):
     if sam_tasks is None:
         raise RuntimeError("SAM feature is not installed.")
 
-    retrieval_text = get_retrieval_text_for_class(class_name)
+    retrieval_text = get_retrieval_text_for_class(class_name, video_uuid=video_uuid)
     with AI_MODEL_LOCK:
         results = sam_tasks.sam3_query_frame(
             video_uuid, frame_number, text_prompt=retrieval_text, confidence=confidence_threshold

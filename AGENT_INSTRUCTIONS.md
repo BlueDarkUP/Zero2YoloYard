@@ -12,7 +12,7 @@ Your objective is to ingest raw video streams, configure classes and natural lan
 > [!IMPORTANT]
 > **Strict Constraints**:
 > 1. **Zero Internet Download Waste**: Do not re-download models if local weights exist.
-> 2. **QC / Review Exclusion**: Data model review / dataset audit functions are excluded from your toolset. Do not attempt to call review endpoints.
+> 2. **Dataset Analysis Scope**: Dataset distribution analysis (z2yy_get_dataset_analysis) and AI consistency checks (z2yy_check_dataset_consistency) are strictly dedicated to Object Detection (det) and Segmentation (seg) workflows. Classification and pose tasks are rejected.
 > 3. **Executable Compatibility**: All operations must function identically whether running via Python (`python app.py`) or packaged standalone executable (`Zero2YoloYard.exe`).
 
 ---
@@ -105,6 +105,19 @@ You can communicate with Z2YY through two primary channels:
 
 ## 5. COMPLETE REGISTERED TOOL CATALOG
 
+### AUTH TOOLS
+- **`z2yy_login`**: Authenticate an AI Agent with username and password credentials. Establishes session context for subsequent CLI and API commands.
+  - Parameters: `username, password, persist_session` (Required: `username, password`)
+- **`z2yy_get_current_user`**: Retrieve the active authenticated user profile, assigned role, and permissions for the current agent context.
+  - Parameters: `auth_token` (Required: `none`)
+- **`z2yy_logout`**: Log out the current agent user and terminate the active local session.
+  - Parameters: `none` (Required: `none`)
+- **`z2yy_change_password`**: Change password for the currently authenticated user or agent session. Requires old_password verification and minimum 6-character new password.
+  - Parameters: `old_password, new_password, confirm_password, auth_token` (Required: `old_password, new_password`)
+- **`z2yy_list_users`**: List all registered system user accounts, roles, and status (Admin role required).
+  - Parameters: `auth_token` (Required: `none`)
+- **`z2yy_create_user`**: Create a new user account with role ('admin', 'reviewer', 'annotator') (Admin role required).
+  - Parameters: `username, password, role, display_name, email, auth_token` (Required: `username, password, role`)
 ### SYSTEM TOOLS
 - **`z2yy_get_system_status`**: Retrieve system health, hardware acceleration (CUDA/CPU device, VRAM, thread count), server boot status, and environment setup completion state.
   - Parameters: `none` (Required: `none`)
@@ -206,6 +219,12 @@ You can communicate with Z2YY through two primary channels:
   - Parameters: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name` (Required: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name`)
 - **`z2yy_interpolate_pose_keypoints`**: Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames.
   - Parameters: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name` (Required: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name`)
+- **`z2yy_interpolate_track_gaps`**: Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.
+  - Parameters: `video_uuid, object_id, start_frame, end_frame` (Required: `video_uuid`)
+- **`z2yy_simplify_polygon`**: Douglas-Peucker polygon vertex reduction algorithm to optimize high-density polygon annotations while preserving geometric shape.
+  - Parameters: `video_uuid, frame_number, object_id, tolerance` (Required: `video_uuid, frame_number, object_id`)
+- **`z2yy_convert_annotation_shape`**: Convert between Bounding Box ('bbox') and Polygon ('polygon') geometric representations for an annotation object.
+  - Parameters: `video_uuid, frame_number, object_id, target_shape` (Required: `video_uuid, frame_number, object_id, target_shape`)
 - **`z2yy_add_annotation_object`**: Add or update a single annotation object (bounding box, segmentation polygon, or pose keypoint skeleton) on a specific video frame.
   - Parameters: `video_uuid, frame_number, type, label, bbox, points, keypoints, object_id` (Required: `video_uuid, frame_number, label`)
 - **`z2yy_delete_annotation_object`**: Remove a specific annotation object by its ID from a video frame.
@@ -234,6 +253,14 @@ You can communicate with Z2YY through two primary channels:
   - Parameters: `task_uuid` (Required: `task_uuid`)
 - **`z2yy_cancel_task`**: Cancel/abort an active background task safely.
   - Parameters: `task_uuid, video_uuid` (Required: `none`)
+- **`z2yy_submit_task_review`**: Submit an annotation task for Quality Assurance review with optional notes.
+  - Parameters: `task_uuid, notes, auth_token` (Required: `task_uuid`)
+- **`z2yy_review_task`**: Review a submitted annotation task and assign APPROVED or REJECTED status with notes (Reviewer or Admin role strictly required).
+  - Parameters: `task_uuid, decision, notes, auth_token` (Required: `task_uuid, decision`)
+- **`z2yy_get_task_review_history`**: Retrieve the QA review audit log and lifecycle history for a task or across all tasks.
+  - Parameters: `task_uuid, limit` (Required: `none`)
+- **`z2yy_get_qa_statistics`**: Retrieve overall Quality Assurance statistics, approval/rejection rates, review queue counts, and per-annotator productivity breakdown.
+  - Parameters: `none` (Required: `none`)
 ### DATASETS TOOLS
 - **`z2yy_list_datasets`**: Enumerate all created datasets, their UUIDs, video sources, statuses (PROCESSING, READY, FAILED), and export formats.
   - Parameters: `none` (Required: `none`)
@@ -253,3 +280,12 @@ You can communicate with Z2YY through two primary channels:
   - Parameters: `dataset_uuid, target_dir` (Required: `dataset_uuid`)
 - **`z2yy_datasets_containing_video`**: Find all compiled or existing datasets that include a specific video.
   - Parameters: `video_uuid` (Required: `video_uuid`)
+- **`z2yy_get_dataset_analysis`**: Retrieve comprehensive statistical distribution and quality metrics (class counts, bounding box aspect ratios, objects per image, co-occurrence, annotator statistics) for a dataset. STRICT REQUIREMENT: Only supports Object Detection (det) and Segmentation (seg) datasets; classification and pose tasks are rejected.
+  - Parameters: `dataset_uuid` (Required: `dataset_uuid`)
+- **`z2yy_get_dataset_health`**: Evaluates comprehensive 6-pillar dataset health score (0-100), class imbalance ratio, Shannon entropy, Gini coefficient, blur detection, and split leakage risk with actionable recommendations.
+  - Parameters: `dataset_uuid` (Required: `dataset_uuid`)
+- **`z2yy_detect_split_leakage`**: Audits dataset for temporal cross-split data leakage across train, val, and test partitions.
+  - Parameters: `dataset_uuid` (Required: `dataset_uuid`)
+- **`z2yy_check_dataset_consistency`**: Execute AI consistency check and outlier detection on a dataset using MobileNetV3 semantic centroid and HSV color analysis. Detects mislabeled or anomalous instances. STRICT REQUIREMENT: Only supports Object Detection (det) and Segmentation (seg) datasets; classification and pose tasks are rejected.
+  - Parameters: `dataset_uuid, enable_color_check` (Required: `dataset_uuid`)
+
