@@ -1,0 +1,337 @@
+{% extends "layout.html" %}
+
+{% block head %}
+<style>
+    #telemetry-splash {
+        display: none !important;
+    }
+
+    .auth-container {
+        min-height: calc(100vh - 100px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 40px 20px;
+        position: relative;
+        overflow: hidden;
+    }
+
+    .auth-glow-orb {
+        position: absolute;
+        width: 480px;
+        height: 480px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(96, 165, 250, 0.12) 0%, transparent 70%);
+        top: 20%;
+        left: 50%;
+        transform: translate(-50%, -30%);
+        pointer-events: none;
+        z-index: 0;
+        animation: pulseOrb 6s ease-in-out infinite alternate;
+    }
+
+    @keyframes pulseOrb {
+        0% { transform: translate(-50%, -30%) scale(0.9); opacity: 0.7; }
+        100% { transform: translate(-50%, -25%) scale(1.15); opacity: 1; }
+    }
+
+    .auth-card {
+        width: 100%;
+        max-width: 440px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-highlight);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-lg), 0 0 30px rgba(0, 0, 0, 0.35);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        position: relative;
+        z-index: 1;
+        overflow: hidden;
+        animation: cardFadeIn 0.4s var(--ease-spring);
+    }
+
+    @keyframes cardFadeIn {
+        from { opacity: 0; transform: translateY(16px) scale(0.98); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .auth-header {
+        padding: 32px 32px 24px;
+        text-align: center;
+        border-bottom: 1px solid var(--border-color);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%);
+    }
+
+    .auth-logo-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 56px;
+        height: 56px;
+        border-radius: var(--radius-base);
+        background: var(--bg-surface-secondary);
+        border: 1px solid var(--border-highlight);
+        color: var(--color-primary-accent);
+        font-size: 1.8rem;
+        margin-bottom: 14px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+
+    .auth-title {
+        font-family: 'Inter', sans-serif;
+        font-size: 1.45rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--text-main);
+        margin-bottom: 6px;
+    }
+
+    .auth-subtitle {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.72rem;
+        color: var(--text-secondary);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+    }
+
+    .auth-body {
+        padding: 28px 32px 32px;
+    }
+
+    .input-group-custom {
+        margin-bottom: 18px;
+    }
+
+    .input-label-custom {
+        font-size: 0.8rem;
+        font-weight: 500;
+        color: var(--text-secondary);
+        margin-bottom: 6px;
+        display: flex;
+        justify-content: space-between;
+    }
+
+    .input-wrapper-custom {
+        position: relative;
+        display: flex;
+        align-items: center;
+    }
+
+    .input-icon-prefix {
+        position: absolute;
+        left: 14px;
+        color: var(--text-muted);
+        font-size: 1rem;
+        pointer-events: none;
+        transition: color 0.2s ease;
+    }
+
+    .form-control-custom {
+        width: 100%;
+        background: var(--bg-input);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+        padding: 10px 14px 10px 40px;
+        font-size: 0.88rem;
+        color: var(--text-main);
+        font-family: 'Inter', sans-serif;
+        transition: var(--transition-fast);
+    }
+
+    .form-control-custom:focus {
+        background: var(--bg-input-focus);
+        border-color: var(--color-primary-accent);
+        outline: none;
+        box-shadow: 0 0 0 3px var(--color-primary-accent-glow);
+        color: var(--text-main);
+    }
+
+    .form-control-custom:focus + .input-icon-prefix,
+    .input-wrapper-custom:focus-within .input-icon-prefix {
+        color: var(--color-primary-accent);
+    }
+
+    .pw-toggle-btn {
+        position: absolute;
+        right: 12px;
+        background: transparent;
+        border: none;
+        color: var(--text-muted);
+        cursor: pointer;
+        padding: 4px;
+        font-size: 0.95rem;
+        transition: color 0.2s ease;
+    }
+
+    .pw-toggle-btn:hover {
+        color: var(--text-main);
+    }
+
+    .btn-auth-submit {
+        width: 100%;
+        background: var(--color-primary-accent);
+        color: #0b0f17;
+        font-weight: 600;
+        font-size: 0.9rem;
+        padding: 11px 16px;
+        border-radius: var(--radius-sm);
+        border: none;
+        cursor: pointer;
+        transition: var(--transition-fast);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 24px;
+        box-shadow: 0 4px 14px var(--color-primary-accent-glow);
+    }
+
+    .btn-auth-submit:hover {
+        background: #93c5fd;
+        transform: translateY(-1px);
+        box-shadow: 0 6px 20px var(--color-primary-accent-glow);
+    }
+
+    .btn-auth-submit:active {
+        transform: translateY(0);
+    }
+
+    .auth-alert {
+        display: none;
+        padding: 10px 14px;
+        border-radius: var(--radius-sm);
+        font-size: 0.8rem;
+        margin-bottom: 18px;
+        border-left: 3.5px solid var(--color-danger);
+        background: var(--color-danger-bg);
+        color: var(--color-danger-text);
+        animation: shakeAlert 0.3s ease;
+    }
+
+    @keyframes shakeAlert {
+        0%, 100% { transform: translateX(0); }
+        25% { transform: translateX(-4px); }
+        75% { transform: translateX(4px); }
+    }
+
+    .auth-footer-badge {
+        text-align: center;
+        margin-top: 20px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.65rem;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="auth-container">
+    <div class="auth-glow-orb"></div>
+
+    <div class="auth-card">
+        <div class="auth-header">
+            <div class="auth-logo-badge">
+                <i class="bi bi-bounding-box"></i>
+            </div>
+            <h2 class="auth-title">Zero2YoloYard</h2>
+            <div class="auth-subtitle">Commercial AI Annotation &amp; QA Studio</div>
+        </div>
+
+        <div class="auth-body">
+            <div id="auth-alert" class="auth-alert"></div>
+
+            <form id="login-form" onsubmit="handleLoginSubmit(event)">
+                <div class="input-group-custom">
+                    <label class="input-label-custom" for="login-username">
+                        <span>Username</span>
+                    </label>
+                    <div class="input-wrapper-custom">
+                        <i class="bi bi-person input-icon-prefix"></i>
+                        <input type="text" id="login-username" class="form-control-custom" required placeholder="Enter username" autocomplete="username">
+                    </div>
+                </div>
+
+                <div class="input-group-custom">
+                    <label class="input-label-custom" for="login-password">
+                        <span>Password</span>
+                    </label>
+                    <div class="input-wrapper-custom">
+                        <i class="bi bi-lock input-icon-prefix"></i>
+                        <input type="password" id="login-password" class="form-control-custom" required placeholder="Enter password" autocomplete="current-password">
+                        <button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility()" aria-label="Toggle password view">
+                            <i id="pw-toggle-icon" class="bi bi-eye"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <button type="submit" id="btn-submit" class="btn-auth-submit">
+                    <span id="btn-text">Authenticate Session</span>
+                    <i class="bi bi-arrow-right"></i>
+                </button>
+            </form>
+
+            <div class="auth-footer-badge">
+                <i class="bi bi-shield-check text-success"></i>
+                <span>ENTERPRISE RBAC &amp; AUDIT TRAIL ACTIVE</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    function togglePasswordVisibility() {
+        const pwInput = document.getElementById('login-password');
+        const icon = document.getElementById('pw-toggle-icon');
+        if (pwInput.type === 'password') {
+            pwInput.type = 'text';
+            icon.className = 'bi bi-eye-slash';
+        } else {
+            pwInput.type = 'password';
+            icon.className = 'bi bi-eye';
+        }
+    }
+
+    async function handleLoginSubmit(e) {
+        e.preventDefault();
+        const username = document.getElementById('login-username').value.trim();
+        const password = document.getElementById('login-password').value;
+        const alertBox = document.getElementById('auth-alert');
+        const submitBtn = document.getElementById('btn-submit');
+        const btnText = document.getElementById('btn-text');
+
+        alertBox.style.display = 'none';
+        btnText.innerText = 'Verifying...';
+        submitBtn.disabled = true;
+
+        try {
+            const resp = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username, password })
+            });
+            const data = await resp.json();
+
+            if (data.success) {
+                btnText.innerText = 'Redirecting...';
+                const urlParams = new URLSearchParams(window.location.search);
+                const nextUrl = urlParams.get('next') || '/';
+                window.location.href = nextUrl;
+            } else {
+                alertBox.innerText = data.message || 'Authentication failed.';
+                alertBox.style.display = 'block';
+                btnText.innerText = 'Authenticate Session';
+                submitBtn.disabled = false;
+            }
+        } catch (err) {
+            alertBox.innerText = 'Network error or server unavailable.';
+            alertBox.style.display = 'block';
+            btnText.innerText = 'Authenticate Session';
+            submitBtn.disabled = false;
+        }
+    }
+</script>
+{% endblock %}

@@ -1,0 +1,256 @@
+"""MOTChallenge / MOT CSV importer & exporter."""
+
+from __future__ import annotations
+
+import configparser
+import csv
+import os
+import shutil
+from typing import Any, Dict, List, Optional
+
+from .base import (
+    BaseFormatExporter,
+    BaseImporter,
+    ImportBundle,
+    ImportedFrame,
+    ImportedObject,
+    ImportedSequence,
+    natural_key,
+)
+
+
+def _read_seqinfo(root: str) -> Dict[str, Any]:
+    info = {}
+    ini = os.path.join(root, "seqinfo.ini")
+    if os.path.exists(ini):
+        parser = configparser.ConfigParser()
+        parser.read(ini)
+        if parser.has_section("Sequence"):
+            section = parser["Sequence"]
+            info = {
+                "name": section.get("name"),
+                "frame_count": section.getint("seqLength", fallback=0),
+                "width": section.getint("imWidth", fallback=0),
+                "height": section.getint("imHeight", fallback=0),
+                "fps": float(section.get("frameRate", fallback=0) or 0),
+            }
+    return info
+
+
+def _find_gt_file(root: str) -> Optional[str]:
+    candidates = [
+        os.path.join(root, "gt", "gt.txt"),
+        os.path.join(root, "gt.txt"),
+        os.path.join(root, "groundtruth.txt"),
+        os.path.join(root, "gt", "gt.csv"),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if name.lower() in ("gt.txt", "groundtruth.txt", "gt.csv"):
+                return os.path.join(dirpath, name)
+    return None
+
+
+def _load_classes(root: str, options: Dict[str, Any]) -> Dict[int, str]:
+    classes = {}
+    if options.get("classes"):
+        raw = options["classes"]
+        if isinstance(raw, list):
+            classes = {i + 1: str(name) for i, name in enumerate(raw)}
+        elif isinstance(raw, dict):
+            classes = {int(k): str(v) for k, v in raw.items()}
+    if classes:
+        return classes
+    for rel in ("det/classes.txt", "classes.txt", "labels.txt", "class_labels.txt"):
+        path = os.path.join(root, rel)
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as fh:
+                names = [line.strip() for line in fh if line.strip()]
+            return {i + 1: name for i, name in enumerate(names)}
+    return {}
+
+
+class MotImporter(BaseImporter):
+    key = "mot"
+    display_name = "MOTChallenge (MOT15/16/17/20, gt.txt)"
+    extensions = [".txt", ".csv"]
+    media = "both"
+    description = "MOTChallenge ground-truth sequences: frame, id, x, y, w, h, conf, class, visibility."
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        options = options or {}
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        gt_path = path if os.path.isfile(path) and path.lower().endswith((".txt", ".csv")) else _find_gt_file(root)
+        if not gt_path:
+            raise ValueError(f"No MOT ground-truth file found under {path}")
+        info = _read_seqinfo(root)
+        class_map = _load_classes(root, options)
+        default_label = str(options.get("default_label") or "object")
+        frame_offset = int(options.get("frame_offset", -1))
+        frames: Dict[int, ImportedFrame] = {}
+        classes = set()
+        warnings = []
+        is_csv = gt_path.lower().endswith(".csv")
+        with open(gt_path, "r", encoding="utf-8-sig", newline="") as fh:
+            if is_csv:
+                rows = list(csv.reader(fh))
+                if rows and any(c.strip().lower() in ("frame", "frame_id") for c in rows[0]):
+                    rows = rows[1:]
+            else:
+                rows = []
+                for line in fh:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    rows.append([part.strip() for part in line.replace("\t", ",").split(",")])
+        for parts in rows:
+            if len(parts) < 6:
+                continue
+            try:
+                source_frame = int(float(parts[0]))
+                track_id = int(float(parts[1]))
+                x, y, w, h = (float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]))
+            except (TypeError, ValueError):
+                continue
+            frame_number = source_frame + frame_offset
+            confidence = float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-1") else 1.0
+            class_id = int(float(parts[7])) if len(parts) > 7 and parts[7] not in ("", "-1") else 0
+            visibility = float(parts[8]) if len(parts) > 8 and parts[8] != "" else 1.0
+            if class_map:
+                label = class_map.get(class_id) or options.get("class_name") or default_label
+            elif class_id > 0:
+                label = options.get("class_name") or f"class_{class_id}"
+            else:
+                label = options.get("class_name") or default_label
+            if class_map:
+                classes.add(label)
+            frame = frames.setdefault(frame_number, ImportedFrame(frame_number=frame_number))
+            frame.objects.append(ImportedObject(
+                type="bbox", label=label, bbox=[x, y, x + w, y + h],
+                track_id=track_id, score=confidence,
+                attributes={
+                    "mot_class_id": class_id,
+                    "visibility": visibility,
+                    "confidence": confidence,
+                },
+            ))
+            image_path = os.path.join(root, "img1", f"{source_frame:06d}.jpg")
+            if os.path.exists(image_path):
+                frame.image_path = image_path
+        if not frames:
+            raise ValueError("MOT file contains no parsable annotations")
+        frame_count = max(info.get("frame_count") or 0, max(frames) + 1)
+        for number in range(frame_count):
+            frames.setdefault(number, ImportedFrame(frame_number=number))
+        image_dir = os.path.join(root, "img1")
+        if os.path.isdir(image_dir):
+            for name in sorted(os.listdir(image_dir), key=natural_key):
+                if name.lower().endswith((".jpg", ".jpeg", ".png")):
+                    try:
+                        source_frame = int(os.path.splitext(name)[0])
+                    except ValueError:
+                        continue
+                    number = source_frame + frame_offset
+                    if number in frames:
+                        frames[number].image_path = os.path.join(image_dir, name)
+        else:
+            warnings.append("MOT sequence has no img1/ image directory; annotations can only be attached to an existing video")
+        if not classes:
+            classes = {o.label for f in frames.values() for o in f.objects if o.label}
+        classes = sorted(classes)
+        if not class_map:
+            warnings.append("MOT class ids were not mapped to names; using default label/class_N")
+        sequence = ImportedSequence(
+            name=options.get("name") or info.get("name") or os.path.basename(os.path.abspath(root)),
+            frames=[frames[k] for k in sorted(frames)],
+            width=int(info.get("width") or 0), height=int(info.get("height") or 0),
+            fps=float(info.get("fps") or 0), frame_count=frame_count,
+            annotation_type="detection", labels=classes,
+        )
+        return ImportBundle(
+            format_key=self.key, sequences=[sequence], classes=classes,
+            warnings=warnings,
+            metadata={"gt_path": gt_path, "frame_offset": frame_offset,
+                      "csv": is_csv, "sequence_info": info},
+        )
+
+
+class MotExporter(BaseFormatExporter):
+    key = "mot"
+    display_name = "MOTChallenge (gt/gt.txt + img1)"
+    media = "images"
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        os.makedirs(os.path.join(export_dir, "gt"), exist_ok=True)
+        os.makedirs(os.path.join(export_dir, "img1"), exist_ok=True)
+        save_media = bool(options.get("save_media", True))
+        class_index = {name: i + 1 for i, name in enumerate(class_list)}
+        rows = []
+        max_frame = 0
+        for idx, frame_info in enumerate(frames_data):
+            frame_number = int(frame_info.get("frame_number", idx))
+            max_frame = max(max_frame, frame_number)
+            ann = frame_info.get("annotations")
+            from annotation_model import AnnotationData
+            if isinstance(ann, dict):
+                ann = AnnotationData.from_dict(ann)
+            if not isinstance(ann, AnnotationData):
+                continue
+            objects = [o for o in ann.sorted_objects() if o.type in ("bbox", "obb", "cuboid", "ellipse", "polygon")]
+            for oi, obj in enumerate(objects):
+                bbox = obj.get_bbox()
+                if not bbox:
+                    continue
+                x1, y1, x2, y2 = bbox
+                track_id = obj.track_id
+                if track_id is None:
+                    try:
+                        track_id = int(str(obj.id).split("_")[-1])
+                    except (TypeError, ValueError):
+                        track_id = oi + 1
+                class_id = class_index.get(obj.label, 0)
+                conf = obj.score if obj.score is not None else 1.0
+                visibility = (obj.attributes or {}).get("visibility", 1.0)
+                rows.append((frame_number + 1, int(track_id), x1, y1,
+                             float(x2) - float(x1), float(y2) - float(y1),
+                             float(conf), class_id, float(visibility)))
+            if save_media:
+                image_path = frame_info.get("image_path")
+                if not image_path:
+                    try:
+                        import file_storage
+                        image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    except Exception:
+                        image_path = None
+                if image_path and os.path.exists(image_path):
+                    dest = os.path.join(export_dir, "img1", f"{frame_number + 1:06d}.jpg")
+                    if not os.path.exists(dest):
+                        shutil.copy2(image_path, dest)
+        rows.sort(key=lambda r: (r[0], r[1]))
+        with open(os.path.join(export_dir, "gt", "gt.txt"), "w", encoding="utf-8", newline="") as fh:
+            writer = csv.writer(fh)
+            for row in rows:
+                writer.writerow([
+                    row[0], row[1], f"{row[2]:.2f}", f"{row[3]:.2f}",
+                    f"{row[4]:.2f}", f"{row[5]:.2f}", f"{row[6]:.2f}",
+                    row[7], f"{row[8]:.4f}", -1, -1, -1,
+                ])
+        width = 0
+        height = 0
+        for frame in frames_data:
+            width = width or int(frame.get("width") or 0)
+            height = height or int(frame.get("height") or 0)
+        with open(os.path.join(export_dir, "seqinfo.ini"), "w", encoding="utf-8") as fh:
+            fh.write("[Sequence]\n")
+            fh.write(f"name={options.get('name') or 'z2yy_mot'}\n")
+            fh.write(f"imDir=img1\n")
+            fh.write(f"frameRate={int(options.get('fps') or 30)}\n")
+            fh.write(f"seqLength={max_frame + 1}\n")
+            fh.write(f"imWidth={width or 1920}\nimHeight={height or 1080}\n")
+            fh.write("imExt=.jpg\n")
+        with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(class_list))

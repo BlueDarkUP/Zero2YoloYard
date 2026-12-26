@@ -171,3 +171,17 @@ settings.json
 *.db-wal
 promo_film/
 promo_stills/
+
+# Upstream reference clones, standalone sandboxes, binaries, and test artifacts
+cvat_upstream/
+tools/ffmpeg-*/
+gpu_curve_poem/
+ellipse_fit_lab/
+ellipse_test_app/
+test_ellipse_ai/
+obb_test_app/
+sample_datasets/
+screenshots/
+verification_report.json
+capture_login_screenshot.py
+capture_ui_verification.py

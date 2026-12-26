@@ -1,0 +1,172 @@
+"""Cityscapes polygon annotations (gtFine polygons JSON + leftImg8bit)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from typing import Any, Dict, List, Optional
+
+from .base import (
+    BaseFormatExporter,
+    BaseImporter,
+    ImportBundle,
+    ImportedFrame,
+    ImportedObject,
+    ImportedSequence,
+    image_size,
+    natural_key,
+)
+
+
+class CityscapesImporter(BaseImporter):
+    key = "cityscapes"
+    display_name = "Cityscapes (gtFine polygons + leftImg8bit)"
+    extensions = [".json"]
+    media = "images"
+    description = "Cityscapes instance polygon JSON annotations with leftImg8bit images."
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        options = options or {}
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        json_files = []
+        for dirpath, _dirs, files in os.walk(root):
+            for name in files:
+                if name.endswith("_polygons.json"):
+                    json_files.append(os.path.join(dirpath, name))
+        if not json_files:
+            for dirpath, _dirs, files in os.walk(root):
+                for name in files:
+                    if name.endswith(".json") and "gtFine" in dirpath.replace("\\", "/"):
+                        json_files.append(os.path.join(dirpath, name))
+        json_files.sort(key=lambda p: natural_key(os.path.relpath(p, root)))
+        if not json_files:
+            raise ValueError(f"No Cityscapes gtFine polygons JSON found under {root}")
+        frames = []
+        classes = set()
+        for index, json_path in enumerate(json_files):
+            with open(json_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            stem = os.path.basename(json_path).replace("_gtFine_polygons.json", "")
+            # Resolve the corresponding leftImg8bit image.
+            rel = os.path.relpath(json_path, root).replace("\\", "/")
+            parts = rel.split("/")
+            image_path = None
+            if "gtFine" in parts:
+                gi = parts.index("gtFine")
+                img_parts = list(parts)
+                img_parts[gi] = "leftImg8bit"
+                img_parts[-1] = stem + "_leftImg8bit.png"
+                candidate = os.path.join(root, *img_parts)
+                if os.path.exists(candidate):
+                    image_path = candidate
+            if image_path is None:
+                for dirpath, _dirs, files in os.walk(root):
+                    for name in files:
+                        if name.startswith(stem + "_leftImg8bit"):
+                            image_path = os.path.join(dirpath, name)
+                            break
+                    if image_path:
+                        break
+            width = int(data.get("imgWidth") or 0)
+            height = int(data.get("imgHeight") or 0)
+            if (not width or not height) and image_path:
+                width, height = image_size(image_path)
+            frame = ImportedFrame(frame_number=index, image_path=image_path,
+                                  width=width, height=height)
+            for obj in data.get("objects", []) or []:
+                label = str(obj.get("label") or "").strip()
+                pts = obj.get("polygon") or []
+                if not label or label == "unlabeled" or len(pts) < 3:
+                    continue
+                classes.add(label)
+                frame.objects.append(ImportedObject(
+                    type="polygon", label=label,
+                    points=[[float(p[0]), float(p[1])] for p in pts if len(p) >= 2],
+                    attributes={"group_id": obj.get("group_id", 0)},
+                ))
+            frames.append(frame)
+        if not frames:
+            raise ValueError("No Cityscapes frames found")
+        class_list = sorted(classes)
+        sequence = ImportedSequence(
+            name=options.get("name") or os.path.basename(os.path.abspath(root)),
+            frames=frames, width=frames[0].width, height=frames[0].height,
+            annotation_type="segmentation", labels=class_list,
+        )
+        return ImportBundle(format_key=self.key, sequences=[sequence], classes=class_list,
+                            metadata={"json_count": len(json_files), "root": root})
+
+
+class CityscapesExporter(BaseFormatExporter):
+    key = "cityscapes"
+    display_name = "Cityscapes (gtFine polygons + leftImg8bit)"
+    media = "images"
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        from annotation_model import AnnotationData
+        split = options.get("split_name") or "train"
+        city = options.get("city") or "z2yy"
+        gt_dir = os.path.join(export_dir, "gtFine", split, city)
+        img_dir = os.path.join(export_dir, "leftImg8bit", split, city)
+        os.makedirs(gt_dir, exist_ok=True)
+        save_media = bool(options.get("save_media", True))
+        if save_media:
+            os.makedirs(img_dir, exist_ok=True)
+        # Cityscapes label colors (approximate CVAT/datumaro colors for common classes)
+        colors = {
+            "road": [128, 64, 128], "sidewalk": [244, 35, 232], "building": [70, 70, 70],
+            "wall": [102, 102, 156], "fence": [190, 153, 153], "pole": [153, 153, 153],
+            "traffic light": [250, 170, 30], "traffic sign": [220, 220, 0],
+            "vegetation": [107, 142, 35], "terrain": [152, 251, 152],
+            "sky": [70, 130, 180], "person": [220, 20, 60], "rider": [255, 0, 0],
+            "car": [0, 0, 142], "truck": [0, 0, 70], "bus": [0, 60, 100],
+            "train": [0, 80, 100], "motorcycle": [0, 0, 230], "bicycle": [119, 11, 32],
+        }
+        for idx, frame_info in enumerate(frames_data):
+            frame_number = int(frame_info.get("frame_number", idx))
+            stem = f"{city}_{frame_number:06d}"
+            objects = []
+            ann = frame_info.get("annotations")
+            if isinstance(ann, dict):
+                ann = AnnotationData.from_dict(ann)
+            if isinstance(ann, AnnotationData):
+                for obj in ann.sorted_objects():
+                    if obj.label not in class_list:
+                        continue
+                    if obj.type == "polygon" and obj.points:
+                        pts = obj.points
+                    elif obj.get_bbox():
+                        x1, y1, x2, y2 = obj.get_bbox()
+                        pts = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+                    else:
+                        continue
+                    objects.append({
+                        "label": obj.label,
+                        "polygon": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in pts],
+                    })
+            payload = {
+                "imgHeight": int(frame_info.get("height") or 0),
+                "imgWidth": int(frame_info.get("width") or 0),
+                "objects": objects,
+            }
+            with open(os.path.join(gt_dir, stem + "_gtFine_polygons.json"), "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            if save_media:
+                image_path = frame_info.get("image_path")
+                if not image_path:
+                    try:
+                        import file_storage
+                        image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    except Exception:
+                        image_path = None
+                if image_path and os.path.exists(image_path):
+                    dest = os.path.join(img_dir, stem + "_leftImg8bit.png")
+                    if not os.path.exists(dest):
+                        shutil.copy2(image_path, dest)
+        with open(os.path.join(export_dir, "label_colors.txt"), "w", encoding="utf-8") as fh:
+            for name in class_list:
+                color = colors.get(name)
+                if color:
+                    fh.write(f"{name}:{color[0]},{color[1]},{color[2]}\n")

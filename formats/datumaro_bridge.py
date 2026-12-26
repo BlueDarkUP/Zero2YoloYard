@@ -1,0 +1,527 @@
+"""Datumaro bridge — the same format layer CVAT uses for industrial formats.
+
+Z2YY keeps a native CVAT XML/JSON implementation (for ellipse/cuboid/rotation
+and full attribute fidelity) and delegates the long tail of 40+ industry
+formats to Datumaro, converting to/from the Z2YY annotation model.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+
+from annotation_model import (
+    AnnotationData,
+    AnnotationObject,
+    ellipse_from_points,
+    ellipse_to_polygon,
+)
+
+from .base import (
+    BaseFormatExporter,
+    BaseImporter,
+    ImportBundle,
+    ImportedFrame,
+    ImportedObject,
+    ImportedSequence,
+    guess_annotation_type,
+    image_size,
+    natural_key,
+)
+
+try:
+    import datumaro as dm
+    from datumaro.components.annotation import (
+        AnnotationType,
+        Bbox,
+        Caption,
+        Cuboid2D,
+        Cuboid3d,
+        Ellipse,
+        Label,
+        LabelCategories,
+        Mask,
+        Points,
+        Polygon,
+        PolyLine,
+        RotatedBbox,
+    )
+    from datumaro.components.dataset import Dataset
+    from datumaro.components.media import Image, PointCloud
+    DATUMARO_AVAILABLE = True
+except Exception as exc:  # pragma: no cover
+    DATUMARO_AVAILABLE = False
+    _DATUMARO_IMPORT_ERROR = exc
+
+
+def _require_datumaro():
+    if not DATUMARO_AVAILABLE:
+        raise RuntimeError(f"Datumaro is not available: {_DATUMARO_IMPORT_ERROR}")
+
+
+def _label_name(label_cat, label_id) -> str:
+    if label_id is None:
+        return ""
+    try:
+        return label_cat[label_id].name
+    except Exception:
+        return str(label_id)
+
+
+def _flat(points) -> List[float]:
+    result = []
+    for p in points or []:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            result.extend([float(p[0]), float(p[1])])
+        else:
+            result.append(float(p))
+    return result
+
+
+def _point_pairs(points) -> List[List[float]]:
+    flat = _flat(points)
+    return [[round(flat[i], 2), round(flat[i + 1], 2)] for i in range(0, len(flat) - 1, 2)]
+
+
+def _mask_to_polygon(ann):
+    try:
+        from annotation_model import mask_to_polygon_and_holes
+        image = ann.image
+        mask = image if isinstance(image, np.ndarray) else np.array(image)
+        poly, holes = mask_to_polygon_and_holes(mask)
+        if len(poly) >= 3:
+            return poly, holes
+    except Exception:
+        pass
+    return [], []
+
+
+def datumaro_annotation_to_object(ann, label_cat) -> Optional[ImportedObject]:
+    """Convert one Datumaro annotation into a Z2YY ImportedObject."""
+    label = _label_name(label_cat, getattr(ann, "label", None))
+    attrs = dict(getattr(ann, "attributes", {}) or {})
+    z_order = int(getattr(ann, "z_order", 0) or 0)
+    group = int(getattr(ann, "group", 0) or 0)
+    occluded = bool(attrs.pop("occluded", False))
+    outside = bool(attrs.pop("outside", False))
+    track_id = attrs.pop("track_id", None)
+    rotation = float(attrs.pop("rotation", 0.0) or 0.0)
+    score = attrs.pop("score", None)
+
+    if isinstance(ann, Bbox):
+        x, y, w, h = float(ann.x), float(ann.y), float(ann.w), float(ann.h)
+        return ImportedObject(type="bbox", label=label, bbox=[x, y, x + w, y + h],
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id,
+                              rotation=rotation, score=score)
+    if isinstance(ann, RotatedBbox):
+        cx, cy, w, h, r = float(ann.cx), float(ann.cy), float(ann.w), float(ann.h), float(ann.r)
+        import math
+        theta = math.radians(r)
+        ex, ey = w / 2.0, h / 2.0
+        corners = []
+        for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            dx, dy = sx * ex, sy * ey
+            corners.append([round(cx + dx * math.cos(theta) - dy * math.sin(theta), 2),
+                            round(cy + dx * math.sin(theta) + dy * math.cos(theta), 2)])
+        return ImportedObject(type="obb", label=label, points=corners,
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id,
+                              rotation=r, score=score)
+    if isinstance(ann, Polygon):
+        points = _point_pairs(ann.points)
+        return ImportedObject(type="polygon", label=label, points=points,
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id, score=score)
+    if isinstance(ann, PolyLine):
+        return ImportedObject(type="polyline", label=label, points=_point_pairs(ann.points),
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id, score=score)
+    if isinstance(ann, Points):
+        return ImportedObject(type="points", label=label, points=_point_pairs(ann.points),
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id, score=score)
+    if isinstance(ann, Ellipse):
+        x1, y1, x2, y2 = float(ann.x1), float(ann.y1), float(ann.x2), float(ann.y2)
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        rx, ry = abs(x2 - x1) / 2.0, abs(y2 - y1) / 2.0
+        return ImportedObject(type="ellipse", label=label,
+                              ellipse=ellipse_from_points(cx, cy, rx, ry, rotation),
+                              points=[[round(cx, 2), round(cy, 2)]],
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id,
+                              rotation=rotation, score=score)
+    if isinstance(ann, Cuboid3d):
+        position = list(getattr(ann, "position", []) or [])
+        scale = list(getattr(ann, "scale", []) or [1, 1, 1])
+        rot = list(getattr(ann, "rotation", [0, 0, 0]) or [0, 0, 0])
+        ry = float(rot[1]) if len(rot) > 1 else 0.0
+        return ImportedObject(type="cuboid", label=label,
+                              cuboid={
+                                  "center": position,
+                                  "dimensions": scale,
+                                  "rotation": rot,
+                                  "rotation_y": ry,
+                              },
+                              attributes=attrs, z_order=z_order, occluded=occluded,
+                              outside=outside, group=group, track_id=track_id,
+                              rotation=ry, score=score)
+    if isinstance(ann, Cuboid2D):
+        pts = [[float(p[0]), float(p[1])] for p in ann.points]
+        return ImportedObject(type="cuboid", label=label, points=pts,
+                              cuboid={"points": pts}, attributes=attrs,
+                              z_order=z_order, occluded=occluded, outside=outside,
+                              group=group, track_id=track_id, score=score)
+    if isinstance(ann, Mask):
+        poly, holes = _mask_to_polygon(ann)
+        if poly:
+            return ImportedObject(type="polygon", label=label, points=poly, holes=holes,
+                                  attributes=attrs, z_order=z_order, occluded=occluded,
+                                  outside=outside, group=group, track_id=track_id, score=score)
+        return None
+    if isinstance(ann, (Label, Caption)):
+        return None
+    return None
+
+
+class DatumaroImporter(BaseImporter):
+    """Generic importer backed by a Datumaro extractor."""
+
+    def __init__(self, key: str, display_name: str, datumaro_key: str,
+                 *, extensions: Optional[List[str]] = None,
+                 media: str = "both", description: str = "",
+                 importer_options: Optional[Dict[str, Any]] = None,
+                 frame_offset: Optional[int] = None, labels: Optional[List[str]] = None):
+        self.key = key
+        self.display_name = display_name
+        self.datumaro_key = datumaro_key
+        self.extensions = extensions or []
+        self.media = media
+        self.description = description
+        self.importer_options = importer_options or {}
+        self.frame_offset = frame_offset
+        self.labels = labels or []
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        _require_datumaro()
+        options = options or {}
+        importer_opts = dict(self.importer_options)
+        importer_opts.update(options.get("datumaro_options", {}) or {})
+        dataset = Dataset.import_from(path, self.datumaro_key, **importer_opts)
+        label_cat = dataset.categories().get(AnnotationType.label)
+        class_names = [c.name for c in label_cat] if label_cat is not None else list(self.labels)
+        if self.labels and not class_names:
+            class_names = list(self.labels)
+
+        warnings: List[str] = []
+        items = list(dataset)
+        # Numeric item ids are frame numbers in video-oriented formats.
+        numeric_items = []
+        numeric_ids = []
+        for item in items:
+            try:
+                numeric_items.append((int(str(item.id).split(':')[-1]), item))
+                numeric_ids.append(int(str(item.id).split(':')[-1]))
+            except (TypeError, ValueError):
+                numeric_items = []
+                numeric_ids = []
+                break
+        if numeric_items:
+            numeric_items.sort(key=lambda pair: pair[0])
+            items = [item for _num, item in numeric_items]
+            numeric_ids = [num for num, _item in numeric_items]
+        all_objects: List[ImportedObject] = []
+        frames: List[ImportedFrame] = []
+        video_path = None
+        for order, item in enumerate(items):
+            if numeric_ids:
+                frame_number = numeric_ids[order]
+            else:
+                frame_number = order
+            if self.frame_offset is not None:
+                frame_number += int(self.frame_offset)
+            objects = []
+            classifications = []
+            for ann in item.annotations:
+                obj = datumaro_annotation_to_object(ann, label_cat)
+                if obj is not None:
+                    objects.append(obj)
+                    all_objects.append(obj)
+                elif isinstance(ann, Caption):
+                    text = getattr(ann, "caption", None) or getattr(ann, "text", None)
+                    if text:
+                        classifications.append(str(text))
+                elif isinstance(ann, Label) and getattr(ann, "label", None) is not None:
+                    cls = _label_name(label_cat, ann.label)
+                    if cls:
+                        classifications.append(cls)
+            image_path = None
+            image_bytes = None
+            point_cloud_path = None
+            media = item.media
+            if media is not None:
+                if isinstance(media, PointCloud):
+                    point_cloud_path = getattr(media, "path", None)
+                else:
+                    image_path = getattr(media, "path", None)
+                    if image_path is None:
+                        if hasattr(media, "video") and getattr(media, "video", None) is not None:
+                            video_path = getattr(media.video, "path", None)
+                        else:
+                            try:
+                                image_bytes = media.bytes()
+                            except Exception:
+                                image_bytes = None
+            width, height = image_size(image_path) if image_path else (0, 0)
+            frames.append(ImportedFrame(
+                frame_number=frame_number, objects=objects,
+                classifications=classifications, image_path=image_path,
+                image_bytes=image_bytes, width=width, height=height,
+                point_cloud_path=point_cloud_path,
+            ))
+        frames.sort(key=lambda f: f.frame_number)
+        annotation_type = guess_annotation_type(all_objects)
+        sequence = ImportedSequence(
+            name=os.path.basename(os.path.abspath(path)) or self.key,
+            frames=frames,
+            video_path=video_path,
+            width=frames[0].width if frames else 0,
+            height=frames[0].height if frames else 0,
+            annotation_type=annotation_type,
+            labels=class_names,
+        )
+        if not class_names:
+            class_names = sorted(
+                {o.label for o in all_objects if o.label}
+                | {c for f in frames for c in f.classifications if c}
+            )
+        return ImportBundle(
+            format_key=self.key,
+            sequences=[sequence],
+            classes=class_names,
+            warnings=warnings,
+            metadata={"datumaro_format": self.datumaro_key, "item_count": len(items)},
+        )
+
+
+def _category_attributes(frames_data: Sequence[Dict[str, Any]],
+                         class_list: Sequence[str],
+                         schemas: Optional[Dict[str, List[Dict[str, Any]]]] = None) -> Dict[str, set]:
+    attrs: Dict[str, set] = {name: set() for name in class_list}
+    attrs.setdefault("__global__", set())
+    for name, specs in (schemas or {}).items():
+        attrs.setdefault(name, set())
+        for spec in specs:
+            if spec.get("name"):
+                attrs[name].add(spec["name"])
+    for frame in frames_data:
+        ann = frame.get("annotations")
+        if isinstance(ann, dict):
+            ann = AnnotationData.from_dict(ann)
+        if not isinstance(ann, AnnotationData):
+            continue
+        for obj in ann.objects:
+            if obj.label in attrs:
+                attrs[obj.label].update(obj.attributes.keys())
+                if obj.occluded:
+                    attrs[obj.label].add("occluded")
+                if obj.outside:
+                    attrs[obj.label].add("outside")
+                if obj.track_id is not None:
+                    attrs[obj.label].add("track_id")
+    return attrs
+
+
+def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
+                                  annotation_type: str = "detection"):
+    attrs = dict(obj.attributes or {})
+    if obj.occluded:
+        attrs["occluded"] = True
+    if obj.outside:
+        attrs["outside"] = True
+    if obj.track_id is not None:
+        attrs["track_id"] = obj.track_id
+    common = dict(label=label_id, attributes=attrs, group=int(obj.group or 0),
+                  z_order=int(obj.z_order or 0))
+    if obj.type == "bbox" and obj.bbox:
+        x1, y1, x2, y2 = obj.bbox
+        return Bbox(float(x1), float(y1), float(x2) - float(x1), float(y2) - float(y1), **common)
+    if obj.type == "polygon" and obj.points:
+        return Polygon(_flat(obj.get_effective_polygon()), **common)
+    if obj.type == "polyline" and obj.points:
+        return PolyLine(_flat(obj.points), **common)
+    if obj.type == "points" and obj.points:
+        return Points(_flat(obj.points), **common)
+    if obj.type == "ellipse" and obj.ellipse:
+        cx = float(obj.ellipse.get("cx", 0)); cy = float(obj.ellipse.get("cy", 0))
+        rx = float(obj.ellipse.get("rx", 0)); ry = float(obj.ellipse.get("ry", 0))
+        if obj.ellipse.get("rotation"):
+            attrs["rotation"] = float(obj.ellipse["rotation"])
+        return Ellipse(cx - rx, cy - ry, cx + rx, cy + ry, **common)
+    if obj.type == "obb" and obj.points and len(obj.points) >= 4:
+        import math
+        xs = [p[0] for p in obj.points[:4]]; ys = [p[1] for p in obj.points[:4]]
+        cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        r = float(obj.angle_deg or obj.rotation or 0)
+        return RotatedBbox(cx, cy, w, h, r, **common)
+    if obj.type == "cuboid":
+        pts = obj.points if obj.points and len(obj.points) >= 8 else []
+        if pts:
+            return Cuboid2D([tuple(p) for p in pts[:8]], **common)
+        if obj.cuboid:
+            center = obj.cuboid.get("center") or obj.cuboid.get("location") or [0, 0, 0]
+            scale = obj.cuboid.get("dimensions") or obj.cuboid.get("scale") or [1, 1, 1]
+            return Cuboid3d(center, scale=scale, **common)
+    if obj.type == "keypoint" and obj.keypoints:
+        flat = []
+        for point in obj.keypoints:
+            flat.extend([float(point.get("x", 0)), float(point.get("y", 0))])
+        return Points(flat, **common)
+    return None
+
+
+class DatumaroExporter(BaseFormatExporter):
+    """Generic exporter backed by a Datumaro exporter."""
+
+    def __init__(self, key: str, display_name: str, datumaro_key: str,
+                 *, media: str = "images", description: str = "",
+                 exporter_options: Optional[Dict[str, Any]] = None,
+                 caption_mode: bool = False, mask_mode: bool = False,
+                 classification_mode: bool = False, require_val: bool = False):
+        self.key = key
+        self.display_name = display_name
+        self.datumaro_key = datumaro_key
+        self.media = media
+        self.description = description
+        self.exporter_options = exporter_options or {}
+        self.caption_mode = caption_mode
+        self.mask_mode = mask_mode
+        self.classification_mode = classification_mode
+        self.require_val = require_val
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        _require_datumaro()
+        os.makedirs(export_dir, exist_ok=True)
+        schemas = options.get("attribute_schemas") or {}
+        cat = LabelCategories()
+        attrs_by_class = _category_attributes(frames_data, class_list, schemas)
+        for name in class_list:
+            declared = set(attrs_by_class.get(name, set()))
+            declared.update({"occluded", "outside", "track_id"})
+            cat.add(name, attributes=declared)
+        label_index = {name: i for i, name in enumerate(class_list)}
+        annotation_type = options.get("annotation_type", "detection")
+        save_media = bool(options.get("save_media", True))
+        split = options.get("split", True)
+        from exporters.base import partition_dataset_frames
+        eval_percent = float(options.get("eval_percent", 0) or 0)
+        test_percent = float(options.get("test_percent", 0) or 0)
+        if split and (eval_percent > 0 or test_percent > 0):
+            train, val, test = partition_dataset_frames(
+                frames_data, eval_percent, test_percent,
+                options.get("split_strategy", "group_by_video"))
+        else:
+            train, val, test = list(frames_data), [], []
+        subset_map = {id(f): "train" for f in train}
+        subset_map.update({id(f): "val" for f in val})
+        subset_map.update({id(f): "test" for f in test})
+        if self.require_val and not val and len(frames_data) > 1:
+            moved = frames_data[-1]
+            subset_map[id(moved)] = "val"
+        effective_classification = self.classification_mode or annotation_type == "classification"
+
+        items = []
+        for frame in frames_data:
+            ann = frame.get("annotations")
+            if isinstance(ann, dict):
+                ann = AnnotationData.from_dict(ann)
+            if not isinstance(ann, AnnotationData):
+                ann = AnnotationData.empty()
+            image_path = _frame_image_path(frame)
+            media_obj = None
+            if image_path and os.path.exists(image_path):
+                try:
+                    media_obj = Image.from_file(path=image_path)
+                except Exception:
+                    media_obj = None
+            if media_obj is None:
+                width = int(frame.get("width") or 640)
+                height = int(frame.get("height") or 480)
+                media_obj = Image.from_numpy(np.zeros((height, width, 3), dtype=np.uint8))
+            annotations = []
+            if effective_classification:
+                labels = list(ann.classifications)
+                if not labels:
+                    labels = [o.label for o in ann.sorted_objects() if o.label][:1]
+                for cls in labels:
+                    if cls in label_index:
+                        annotations.append(Label(label_index[cls]))
+                if not annotations:
+                    # Datumaro classification exporters reject empty items.
+                    fallback = class_list[0] if class_list else None
+                    if fallback is not None:
+                        annotations.append(Label(label_index[fallback]))
+            elif self.mask_mode:
+                import cv2
+                mask = np.zeros((int(frame.get("height") or media_obj.height or 480),
+                                 int(frame.get("width") or media_obj.width or 640)), dtype=np.uint8)
+                for obj in ann.sorted_objects():
+                    label_id = label_index.get(obj.label)
+                    if label_id is None:
+                        continue
+                    layer = np.zeros_like(mask)
+                    if obj.type == "polygon" and obj.points:
+                        pts = np.array(obj.get_effective_polygon(), dtype=np.int32)
+                        cv2.fillPoly(layer, [pts], 1)
+                    elif obj.type == "bbox" and obj.bbox:
+                        x1, y1, x2, y2 = [int(v) for v in obj.bbox]
+                        layer[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = 1
+                    elif obj.type == "ellipse" and obj.ellipse:
+                        cv2.ellipse(layer, (int(obj.ellipse.get("cx", 0)), int(obj.ellipse.get("cy", 0))),
+                                    (max(1, int(obj.ellipse.get("rx", 1))), max(1, int(obj.ellipse.get("ry", 1)))),
+                                    float(obj.ellipse.get("rotation", 0) or 0), 0, 360, 1, -1)
+                    elif obj.type == "cuboid" and obj.points and len(obj.points) >= 8:
+                        pts = np.array(obj.points[:8], dtype=np.int32)
+                        cv2.fillPoly(layer, [pts], 1)
+                    if layer.any():
+                        mask[layer > 0] = 1
+                        annotations.append(Mask(layer.astype(bool), label=label_id,
+                                                attributes=dict(obj.attributes or {}),
+                                                z_order=int(obj.z_order or 0)))
+            else:
+                for obj in ann.sorted_objects():
+                    label_id = label_index.get(obj.label)
+                    if label_id is None:
+                        continue
+                    dm_ann = annotation_object_to_datumaro(obj, label_id, annotation_type)
+                    if dm_ann is not None:
+                        annotations.append(dm_ann)
+                if self.caption_mode:
+                    for cls in ann.classifications:
+                        annotations.append(Caption(cls))
+            items.append(dm.DatasetItem(
+                id=str(frame.get("frame_number", 0)),
+                subset=subset_map.get(id(frame), "train"),
+                media=media_obj,
+                annotations=annotations,
+            ))
+        dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
+        export_opts = dict(self.exporter_options)
+        export_opts.update(options.get("datumaro_options", {}) or {})
+        dataset.export(export_dir, self.datumaro_key, save_media=save_media, **export_opts)
+
+
+def _frame_image_path(frame: Dict[str, Any]) -> Optional[str]:
+    if frame.get("image_path") and os.path.exists(frame["image_path"]):
+        return frame["image_path"]
+    try:
+        import file_storage
+        path = file_storage.get_frame_path(frame["video_uuid"], frame["frame_number"])
+        return path if os.path.exists(path) else None
+    except Exception:
+        return None

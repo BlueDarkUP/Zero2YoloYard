@@ -1,0 +1,384 @@
+"""KITTI 2D/3D detection and tracking importer & exporter."""
+
+from __future__ import annotations
+
+import math
+import os
+import shutil
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from annotation_model import cuboid3d_corners
+from .base import (
+    BaseFormatExporter,
+    BaseImporter,
+    ImportBundle,
+    ImportedFrame,
+    ImportedObject,
+    ImportedSequence,
+    natural_key,
+)
+
+
+def _find_label_dir(root: str) -> Tuple[Optional[str], str]:
+    for rel in ("label_2", "label_02", "labels", "label"):
+        candidate = os.path.join(root, rel)
+        if os.path.isdir(candidate):
+            return candidate, rel
+    # Labels directly in the folder
+    if any(name.endswith(".txt") for name in os.listdir(root)) if os.path.isdir(root) else False:
+        return root, "."
+    return None, ""
+
+
+def _image_candidates(root: str, stem: str, subdirs: Sequence[str] = ("image_2", "image_02", "images", "image")):
+    for sub in subdirs:
+        base = os.path.join(root, sub)
+        if not os.path.isdir(base):
+            continue
+        for ext in (".png", ".jpg", ".jpeg", ".bmp"):
+            direct = os.path.join(base, stem + ext)
+            if os.path.exists(direct):
+                return direct
+        for dirpath, _dirs, files in os.walk(base):
+            for ext in (".png", ".jpg", ".jpeg"):
+                candidate = os.path.join(dirpath, stem + ext)
+                if os.path.exists(candidate):
+                    return candidate
+    return None
+
+
+def _load_calib_p2(root: str, stem: str) -> Optional[List[float]]:
+    candidates = [os.path.join(root, "calib", stem + ".txt"),
+                  os.path.join(root, "calib_2", stem + ".txt"),
+                  os.path.join(root, "calib", "calib_cam_to_cam.txt")]
+    for path in candidates:
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip().startswith("P2:"):
+                    values = [float(v) for v in line.split(":", 1)[1].split() if v.strip()]
+                    if len(values) >= 12:
+                        return values[:12]
+    return None
+
+
+def _project_box(corners3d: Sequence[Sequence[float]], p2: Sequence[float]) -> List[List[float]]:
+    projected = []
+    for x, y, z in corners3d:
+        zz = z if abs(z) > 1e-6 else 1e-6
+        u = (p2[0] * x + p2[1] * y + p2[2] * zz + p2[3]) / (p2[8] * x + p2[9] * y + p2[10] * zz + p2[11])
+        v = (p2[4] * x + p2[5] * y + p2[6] * zz + p2[7]) / (p2[8] * x + p2[9] * y + p2[10] * zz + p2[11])
+        projected.append([round(u, 2), round(v, 2)])
+    return projected
+
+
+def _kitti_corners(location: Sequence[float], dims: Sequence[float], ry: float) -> List[List[float]]:
+    x, y, z = float(location[0]), float(location[1]), float(location[2])
+    h, w, l = float(dims[0]), float(dims[1]), float(dims[2])
+    cos_r, sin_r = math.cos(float(ry)), math.sin(float(ry))
+    corners = []
+    for dx in (-l / 2.0, l / 2.0):
+        for dy in (-h, 0.0):
+            for dz in (-w / 2.0, w / 2.0):
+                rx = dx * cos_r - dz * sin_r
+                rz = dx * sin_r + dz * cos_r
+                corners.append([x + rx, y + dy, z + rz])
+    return corners
+
+
+def _parse_kitti_line(parts: Sequence[str]) -> Optional[Dict[str, Any]]:
+    if len(parts) < 15:
+        return None
+    try:
+        return {
+            "type": parts[0],
+            "truncated": float(parts[1]),
+            "occluded": int(float(parts[2])),
+            "alpha": float(parts[3]),
+            "bbox": [float(parts[4]), float(parts[5]), float(parts[6]), float(parts[7])],
+            "dimensions": [float(parts[8]), float(parts[9]), float(parts[10])],  # h,w,l
+            "location": [float(parts[11]), float(parts[12]), float(parts[13])],
+            "rotation_y": float(parts[14]),
+            "score": float(parts[15]) if len(parts) > 15 and parts[15] not in ("", "-1") else None,
+        }
+    except (TypeError, ValueError):
+        return None
+
+
+class KittiImporter(BaseImporter):
+    key = "kitti_2d"
+    display_name = "KITTI 2D Detection (label_2)"
+    extensions = [".txt"]
+    media = "both"
+    description = "KITTI object detection labels and image_2 frames; 3D fields preserved as attributes."
+    mode = "2d"
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        options = options or {}
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        label_dir, label_name = _find_label_dir(root)
+        if label_dir is None:
+            label_dir = root
+        label_files = []
+        for dirpath, _dirs, files in os.walk(label_dir):
+            for name in files:
+                if name.lower().endswith(".txt") and name.lower() not in ("classes.txt", "readme.txt"):
+                    label_files.append(os.path.join(dirpath, name))
+        label_files.sort(key=lambda p: natural_key(os.path.relpath(p, label_dir)))
+        if not label_files:
+            raise ValueError(f"No KITTI label_2 .txt files found under {root}")
+        frames: List[ImportedFrame] = []
+        classes = set()
+        is_3d = self.mode == "3d"
+        for index, label_path in enumerate(label_files):
+            stem = os.path.splitext(os.path.basename(label_path))[0]
+            try:
+                frame_number = int(stem)
+            except ValueError:
+                frame_number = index
+            image_path = _image_candidates(root, stem)
+            frame = ImportedFrame(frame_number=frame_number, image_path=image_path)
+            p2 = _load_calib_p2(root, stem) if is_3d else None
+            with open(label_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.strip().split()
+                    if not parts:
+                        continue
+                    parsed = _parse_kitti_line(parts)
+                    if not parsed:
+                        continue
+                    label = parsed["type"]
+                    if label.lower() in ("dontcare", "misc", "void"):
+                        continue
+                    classes.add(label)
+                    h, w, l = parsed["dimensions"]
+                    location = parsed["location"]
+                    ry = parsed["rotation_y"]
+                    base_attrs = {
+                        "truncated": parsed["truncated"],
+                        "occlusion": parsed["occluded"],
+                        "alpha": parsed["alpha"],
+                        "kitti_type": label,
+                        "dimensions_hwl": parsed["dimensions"],
+                        "location_xyz": location,
+                        "rotation_y": ry,
+                    }
+                    if is_3d:
+                        points = []
+                        if p2:
+                            points = _project_box(_kitti_corners(location, [h, w, l], ry), p2)
+                        obj = ImportedObject(
+                            type="cuboid", label=label, bbox=parsed["bbox"],
+                            points=points,
+                            cuboid={
+                                "center": location,
+                                "dimensions": [l, w, h],
+                                "rotation_y": ry,
+                                "calib": {"P2": p2} if p2 else {},
+                                "coordinate_system": "camera",
+                            },
+                            attributes=base_attrs,
+                            score=parsed["score"],
+                            occluded=parsed["occluded"] > 0,
+                        )
+                    else:
+                        obj = ImportedObject(
+                            type="bbox", label=label, bbox=parsed["bbox"],
+                            attributes=base_attrs, score=parsed["score"],
+                            occluded=parsed["occluded"] > 0,
+                        )
+                    frame.objects.append(obj)
+            frames.append(frame)
+        frames.sort(key=lambda f: f.frame_number)
+        class_list = sorted(classes)
+        sequence = ImportedSequence(
+            name=options.get("name") or os.path.basename(os.path.abspath(root)),
+            frames=frames,
+            width=next((_img_size(f.image_path)[0] for f in frames if f.image_path), 0),
+            height=next((_img_size(f.image_path)[1] for f in frames if f.image_path), 0),
+            annotation_type="mixed" if is_3d else "detection",
+            labels=class_list,
+        )
+        return ImportBundle(
+            format_key=self.key, sequences=[sequence], classes=class_list,
+            metadata={"label_dir": label_dir, "label_name": label_name,
+                      "mode": self.mode, "frame_count": len(frames)},
+        )
+
+
+class Kitti3DImporter(KittiImporter):
+    key = "kitti_3d"
+    display_name = "KITTI 3D Detection (label_2 + calib)"
+    mode = "3d"
+
+
+class KittiTrackingImporter(BaseImporter):
+    key = "kitti_tracking"
+    display_name = "KITTI Tracking (label_02 / image_02)"
+    extensions = [".txt"]
+    media = "both"
+    description = "KITTI multi-object tracking sequences with track ids and 3D boxes."
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        options = options or {}
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        label_root = None
+        for rel in ("label_02", "label_2", "labels", "label"):
+            if os.path.isdir(os.path.join(root, rel)):
+                label_root = os.path.join(root, rel)
+                break
+        if label_root is None:
+            label_root = root
+        sequences = []
+        all_classes = set()
+        for dirpath, _dirs, files in os.walk(label_root):
+            for name in sorted(files, key=natural_key):
+                if not name.endswith(".txt"):
+                    continue
+                sequence_name = os.path.splitext(name)[0]
+                frames: Dict[int, ImportedFrame] = {}
+                with open(os.path.join(dirpath, name), "r", encoding="utf-8") as fh:
+                    for line in fh:
+                        parts = line.strip().split()
+                        if len(parts) < 17:
+                            continue
+                        try:
+                            frame_number = int(parts[0])
+                            track_id = int(parts[1])
+                            label = parts[2]
+                            bbox = [float(parts[6]), float(parts[7]), float(parts[8]), float(parts[9])]
+                            dims = [float(parts[10]), float(parts[11]), float(parts[12])]
+                            location = [float(parts[13]), float(parts[14]), float(parts[15])]
+                            ry = float(parts[16])
+                        except (TypeError, ValueError):
+                            continue
+                        if label.lower() in ("dontcare", "misc"):
+                            continue
+                        all_classes.add(label)
+                        frame = frames.setdefault(frame_number, ImportedFrame(frame_number=frame_number))
+                        frame.objects.append(ImportedObject(
+                            type="cuboid", label=label, bbox=bbox,
+                            cuboid={"center": location, "dimensions": [dims[2], dims[1], dims[0]],
+                                    "rotation_y": ry, "coordinate_system": "camera"},
+                            attributes={"kitti_type": label, "truncated": float(parts[3]) if len(parts) > 3 else 0.0,
+                                        "occlusion": int(float(parts[4])) if len(parts) > 4 else 0},
+                            track_id=track_id,
+                            occluded=(int(float(parts[4])) > 0) if len(parts) > 4 else False,
+                        ))
+                if not frames:
+                    continue
+                for number in range(max(frames) + 1):
+                    frames.setdefault(number, ImportedFrame(frame_number=number))
+                image_paths = []
+                for sub in ("image_02", "image_2", "images"):
+                    base = os.path.join(root, sub, sequence_name)
+                    if os.path.isdir(base):
+                        image_paths = sorted(
+                            [os.path.join(base, f) for f in os.listdir(base) if f.lower().endswith((".png", ".jpg"))],
+                            key=natural_key)
+                        break
+                for i, ipath in enumerate(image_paths):
+                    frames.setdefault(i, ImportedFrame(frame_number=i)).image_path = ipath
+                width, height = _img_size(image_paths[0]) if image_paths else (0, 0)
+                sequences.append(ImportedSequence(
+                    name=sequence_name, frames=[frames[k] for k in sorted(frames)],
+                    width=width, height=height, annotation_type="mixed",
+                    labels=sorted({o.label for f in frames.values() for o in f.objects}),
+                ))
+        if not sequences:
+            raise ValueError(f"No KITTI tracking labels found under {root}")
+        class_list = sorted(all_classes)
+        return ImportBundle(
+            format_key=self.key, sequences=sequences, classes=class_list,
+            metadata={"label_root": label_root, "sequence_count": len(sequences)},
+        )
+
+
+def _img_size(path: Optional[str]) -> Tuple[int, int]:
+    if not path or not os.path.exists(path):
+        return 0, 0
+    try:
+        import cv2
+        img = cv2.imread(path)
+        if img is not None:
+            return int(img.shape[1]), int(img.shape[0])
+    except Exception:
+        pass
+    return 0, 0
+
+
+class KittiExporter(BaseFormatExporter):
+    key = "kitti_2d"
+    display_name = "KITTI 2D Detection (label_2 + image_2)"
+    media = "images"
+    mode = "2d"
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        from annotation_model import AnnotationData
+        label_dir = os.path.join(export_dir, "label_2")
+        image_dir = os.path.join(export_dir, "image_2")
+        os.makedirs(label_dir, exist_ok=True)
+        save_media = bool(options.get("save_media", True))
+        if save_media:
+            os.makedirs(image_dir, exist_ok=True)
+        max_frame = 0
+        for idx, frame_info in enumerate(frames_data):
+            frame_number = int(frame_info.get("frame_number", idx))
+            max_frame = max(max_frame, frame_number)
+            lines = []
+            ann = frame_info.get("annotations")
+            if isinstance(ann, dict):
+                ann = AnnotationData.from_dict(ann)
+            if isinstance(ann, AnnotationData):
+                for obj in ann.sorted_objects():
+                    line = _object_to_kitti_line(obj, self.mode)
+                    if line:
+                        lines.append(line)
+            with open(os.path.join(label_dir, f"{frame_number:06d}.txt"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            if save_media:
+                image_path = frame_info.get("image_path")
+                if not image_path:
+                    try:
+                        import file_storage
+                        image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    except Exception:
+                        image_path = None
+                if image_path and os.path.exists(image_path):
+                    ext = os.path.splitext(image_path)[1].lower() or ".png"
+                    dest = os.path.join(image_dir, f"{frame_number:06d}{ext}")
+                    if not os.path.exists(dest):
+                        shutil.copy2(image_path, dest)
+        with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(class_list))
+
+
+class Kitti3DExporter(KittiExporter):
+    key = "kitti_3d"
+    display_name = "KITTI 3D Detection (label_2 3D boxes + calib)"
+    mode = "3d"
+
+
+def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
+    bbox = obj.get_bbox()
+    if not bbox:
+        return None
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    attrs = obj.attributes or {}
+    trunc = float(attrs.get("truncated", 0.0) or 0.0)
+    occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
+    alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
+    cuboid = obj.cuboid or {}
+    dims = cuboid.get("dimensions") or attrs.get("dimensions_hwl") or [0.0, 0.0, 0.0]
+    loc = cuboid.get("center") or attrs.get("location_xyz") or [0.0, 0.0, 0.0]
+    ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
+    if mode == "3d" and obj.type == "cuboid":
+        h, w, l = float(dims[0]), float(dims[1]), float(dims[2])
+        x, y, z = float(loc[0]), float(loc[1]), float(loc[2])
+        return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
+                f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} "
+                f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
+    return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
+            f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")

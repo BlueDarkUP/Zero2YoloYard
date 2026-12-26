@@ -1,0 +1,228 @@
+"""ImageNet classification folder / TXT importer & exporter."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from typing import Any, Dict, List, Optional
+
+from .base import (
+    BaseFormatExporter,
+    BaseImporter,
+    ImportBundle,
+    ImportedFrame,
+    ImportedSequence,
+    image_size,
+    natural_key,
+)
+
+
+def _load_synset_words(root: str) -> Dict[str, str]:
+    mapping = {}
+    candidates = [os.path.join(root, "synset_words.txt"),
+                  os.path.join(root, "LOC_synset_mapping.txt"),
+                  os.path.join(root, "classes.txt")]
+    for path in candidates:
+        if not os.path.exists(path):
+            continue
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split(" ", 1)
+                if len(parts) == 2:
+                    code, description = parts
+                    name = description.split(",")[0].strip().replace(" ", "_")
+                    mapping[code] = name or code
+                else:
+                    mapping[parts[0]] = parts[0]
+        break
+    return mapping
+
+
+class ImageNetImporter(BaseImporter):
+    key = "imagenet"
+    display_name = "ImageNet (class folders / synset dirs)"
+    extensions = [".jpg", ".jpeg", ".png", ".JPEG"]
+    media = "images"
+    description = "ImageNet-style classification folders (optionally with synset_words.txt)."
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        options = options or {}
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        mapping = _load_synset_words(root)
+        max_images = int(options.get("max_images") or 0)
+        extensions = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".jpeg")
+        images = []
+        for dirpath, _dirs, files in os.walk(root):
+            for name in files:
+                if name.lower().endswith(extensions):
+                    images.append(os.path.join(dirpath, name))
+        images.sort(key=lambda p: natural_key(os.path.relpath(p, root)))
+        if not images:
+            raise ValueError(f"No ImageNet images found under {root}")
+        if max_images:
+            images = images[:max_images]
+        frames = []
+        class_names = []
+        for index, image_path in enumerate(images):
+            rel = os.path.relpath(image_path, root).replace("\\", "/")
+            parts = rel.split("/")
+            raw_class = parts[-2] if len(parts) >= 2 else os.path.splitext(os.path.basename(image_path))[0]
+            class_name = mapping.get(raw_class, raw_class)
+            if class_name not in class_names:
+                class_names.append(class_name)
+            width, height = image_size(image_path)
+            frames.append(ImportedFrame(
+                frame_number=index, image_path=image_path,
+                classifications=[class_name], width=width, height=height,
+            ))
+        class_names = sorted(class_names)
+        sequence = ImportedSequence(
+            name=options.get("name") or os.path.basename(os.path.abspath(root)),
+            frames=frames, width=frames[0].width if frames else 0,
+            height=frames[0].height if frames else 0,
+            annotation_type="classification", labels=class_names,
+        )
+        return ImportBundle(format_key=self.key, sequences=[sequence], classes=class_names,
+                            metadata={"image_count": len(images), "root": root})
+
+
+class ImageNetTxtImporter(BaseImporter):
+    key = "imagenet_txt"
+    display_name = "ImageNet TXT labels (path class)"
+    extensions = [".txt", ".csv"]
+    media = "images"
+    description = "ImageNet TXT file with one 'path class' pair per line."
+
+    def parse(self, path: str, options: Optional[Dict[str, Any]] = None) -> ImportBundle:
+        root = path if os.path.isdir(path) else os.path.dirname(path)
+        txt_path = path
+        if os.path.isdir(path):
+            candidates = [os.path.join(path, "labels.txt"), os.path.join(path, "imagenet_txt.txt")]
+            txt_path = next((c for c in candidates if os.path.exists(c)), None)
+            if txt_path is None:
+                for dirpath, _dirs, files in os.walk(path):
+                    for name in files:
+                        if name.lower().endswith(".txt"):
+                            txt_path = os.path.join(dirpath, name)
+                            break
+                    if txt_path:
+                        break
+        if not txt_path or not os.path.exists(txt_path):
+            raise ValueError(f"No ImageNet TXT labels found under {path}")
+        frames = []
+        classes = []
+        with open(txt_path, "r", encoding="utf-8") as fh:
+            for index, line in enumerate(fh):
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.rsplit(" ", 1)
+                if len(parts) != 2:
+                    continue
+                rel_path, class_name = parts
+                image_path = os.path.join(root, rel_path)
+                if not os.path.exists(image_path):
+                    image_path = os.path.join(root, "images", rel_path)
+                if class_name not in classes:
+                    classes.append(class_name)
+                width, height = image_size(image_path)
+                frames.append(ImportedFrame(
+                    frame_number=index, image_path=image_path if os.path.exists(image_path) else None,
+                    classifications=[class_name], width=width, height=height,
+                ))
+        classes = sorted(classes)
+        sequence = ImportedSequence(
+            name=os.path.basename(os.path.abspath(root)),
+            frames=frames, annotation_type="classification", labels=classes,
+            width=frames[0].width if frames else 0, height=frames[0].height if frames else 0,
+        )
+        return ImportBundle(format_key=self.key, sequences=[sequence], classes=classes,
+                            metadata={"txt_path": txt_path, "image_count": len(frames)})
+
+
+def _frame_class(frame: Dict[str, Any]) -> Optional[str]:
+    from annotation_model import AnnotationData
+    ann = frame.get("annotations")
+    if isinstance(ann, dict):
+        ann = AnnotationData.from_dict(ann)
+    if isinstance(ann, AnnotationData):
+        if ann.classifications:
+            return ann.classifications[0]
+        labels = [o.label for o in ann.objects if o.label]
+        if len(set(labels)) == 1:
+            return labels[0]
+    return None
+
+
+class ImageNetExporter(BaseFormatExporter):
+    key = "imagenet"
+    display_name = "ImageNet (class folders)"
+    media = "images"
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        save_media = bool(options.get("save_media", True))
+        os.makedirs(export_dir, exist_ok=True)
+        classes_used = set()
+        for idx, frame_info in enumerate(frames_data):
+            cls = _frame_class(frame_info)
+            if not cls:
+                continue
+            classes_used.add(cls)
+            target_dir = os.path.join(export_dir, cls)
+            os.makedirs(target_dir, exist_ok=True)
+            if not save_media:
+                continue
+            image_path = frame_info.get("image_path")
+            if not image_path:
+                try:
+                    import file_storage
+                    image_path = file_storage.get_frame_path(frame_info["video_uuid"],
+                                                             int(frame_info.get("frame_number", idx)))
+                except Exception:
+                    image_path = None
+            if image_path and os.path.exists(image_path):
+                ext = os.path.splitext(image_path)[1].lower() or ".jpg"
+                dest = os.path.join(target_dir, f"{int(frame_info.get('frame_number', idx)):08d}{ext}")
+                if not os.path.exists(dest):
+                    shutil.copy2(image_path, dest)
+        with open(os.path.join(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(classes_used)))
+
+
+class ImageNetTxtExporter(BaseFormatExporter):
+    key = "imagenet_txt"
+    display_name = "ImageNet TXT labels (path class)"
+    media = "images"
+
+    def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
+               class_list: List[str], **options) -> None:
+        save_media = bool(options.get("save_media", True))
+        images_dir = os.path.join(export_dir, "images")
+        os.makedirs(images_dir, exist_ok=True)
+        lines = []
+        classes = []
+        for idx, frame_info in enumerate(frames_data):
+            cls = _frame_class(frame_info)
+            if not cls:
+                continue
+            if cls not in classes:
+                classes.append(cls)
+            image_path = frame_info.get("image_path")
+            if not image_path:
+                try:
+                    import file_storage
+                    image_path = file_storage.get_frame_path(frame_info["video_uuid"],
+                                                             int(frame_info.get("frame_number", idx)))
+                except Exception:
+                    image_path = None
+            rel = f"images/{int(frame_info.get('frame_number', idx)):08d}.jpg"
+            if save_media and image_path and os.path.exists(image_path):
+                shutil.copy2(image_path, os.path.join(export_dir, rel))
+            lines.append(f"{rel} {cls}")
+        with open(os.path.join(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
