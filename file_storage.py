@@ -1,6 +1,7 @@
 import logging
 import os
 import random
+import re
 import shutil
 
 import cv2
@@ -9,6 +10,33 @@ import yaml
 
 import config
 from bbox_writer import convert_text_to_rects_and_labels
+
+SAFE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+ALLOWED_POINTCLOUD_EXTS = {'.pcd', '.ply', '.bin', '.las', '.laz', '.xyz'}
+ALLOWED_MODEL_EXTS = {'.pt', '.pth', '.onnx', '.tflite', '.engine', '.safetensors', '.bin', '.weights'}
+
+
+def validate_safe_id(value, field_name='id'):
+    """Validate that an identifier (video_uuid, dataset_uuid, model_uuid, etc.) cannot traverse paths."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Invalid {field_name}: must be a non-empty string.")
+    if '..' in value or '/' in value or '\\' in value or ':' in value or '\x00' in value:
+        raise ValueError(f"Invalid {field_name}: unsafe path characters detected.")
+    if not SAFE_ID_RE.match(value):
+        raise ValueError(f"Invalid {field_name}: contains disallowed characters.")
+    return value
+
+
+def safe_join(base_dir, *parts):
+    """Join paths under base_dir and guarantee the resolved target stays within base_dir."""
+    abs_base = os.path.abspath(base_dir)
+    for part in parts:
+        if not isinstance(part, str) or '\x00' in part:
+            raise ValueError("Unsafe path segment.")
+    target = os.path.abspath(os.path.join(abs_base, *parts))
+    if os.path.commonpath([abs_base, target]) != abs_base:
+        raise ValueError(f"Path traversal blocked: {parts!r}")
+    return target
 
 
 def init_storage():
@@ -30,7 +58,8 @@ def init_storage():
 
 
 def get_video_path(video_uuid):
-    return os.path.join(config.STORAGE_DIR, 'videos', f"{video_uuid}.mp4")
+    safe_uuid = validate_safe_id(video_uuid, 'video_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'videos'), f"{safe_uuid}.mp4")
 
 
 def save_uploaded_video(file_storage_obj, video_uuid):
@@ -60,13 +89,14 @@ def delete_pointclouds_for_video(video_uuid):
 
 def delete_video_index_files(video_uuid):
     """Remove GOP manifest + hot frame chunk caches for an indexed video."""
+    safe_uuid = validate_safe_id(video_uuid, 'video_uuid')
     try:
         from video_index.service import get_video_index_service
-        get_video_index_service().delete_index(video_uuid)
+        get_video_index_service().delete_index(safe_uuid)
     except Exception as exc:
-        logging.warning(f"Failed to delete GOP index caches for {video_uuid}: {exc}")
+        logging.warning(f"Failed to delete GOP index caches for {safe_uuid}: {exc}")
     for sub in ('video_index', 'video_cache'):
-        target = os.path.join(config.STORAGE_DIR, sub, video_uuid)
+        target = safe_join(os.path.join(config.STORAGE_DIR, sub), safe_uuid)
         if os.path.isdir(target):
             shutil.rmtree(target, ignore_errors=True)
 
@@ -88,20 +118,27 @@ def ensure_frame_image(video_uuid, frame_number):
 
 
 def get_pointcloud_dir(video_uuid):
-    return os.path.join(config.STORAGE_DIR, 'pointclouds', video_uuid)
+    safe_uuid = validate_safe_id(video_uuid, 'video_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'pointclouds'), safe_uuid)
 
 
 def get_pointcloud_path(video_uuid, frame_number, ext='.pcd'):
-    return os.path.join(get_pointcloud_dir(video_uuid), f"frame_{int(frame_number):05d}{ext}")
+    safe_ext = str(ext or '.pcd').strip().lower()
+    if not safe_ext.startswith('.'):
+        safe_ext = f'.{safe_ext}'
+    if safe_ext not in ALLOWED_POINTCLOUD_EXTS:
+        raise ValueError(f"Unsupported pointcloud extension: {ext!r}")
+    return safe_join(get_pointcloud_dir(video_uuid), f"frame_{int(frame_number):05d}{safe_ext}")
 
 
 def get_frame_dir(video_uuid):
-    return os.path.join(config.STORAGE_DIR, 'frames', video_uuid)
+    safe_uuid = validate_safe_id(video_uuid, 'video_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'frames'), safe_uuid)
 
 
 def get_frame_path(video_uuid, frame_number):
     frame_dir = get_frame_dir(video_uuid)
-    return os.path.join(frame_dir, f"frame_{frame_number:05d}.jpg")
+    return safe_join(frame_dir, f"frame_{int(frame_number):05d}.jpg")
 
 
 def save_frame_image(video_uuid, frame_number, image_data_bytes):
@@ -119,11 +156,13 @@ def delete_frames_for_video(video_uuid):
 
 
 def get_dataset_dir(dataset_uuid):
-    return os.path.join(config.STORAGE_DIR, 'datasets', dataset_uuid)
+    safe_uuid = validate_safe_id(dataset_uuid, 'dataset_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'datasets'), safe_uuid)
 
 
 def get_dataset_zip_path(dataset_uuid):
-    return os.path.join(config.STORAGE_DIR, 'datasets', f"{dataset_uuid}.zip")
+    safe_uuid = validate_safe_id(dataset_uuid, 'dataset_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'datasets'), f"{safe_uuid}.zip")
 
 
 def _clip_yolo_bbox(x_center, y_center, box_w, box_h):
@@ -425,23 +464,30 @@ def delete_dataset_files(dataset_uuid):
 
 
 def get_model_path(model_uuid):
-    base_dir = os.path.join(config.STORAGE_DIR, 'models', model_uuid)
-    for ext in ['.tflite', '.pt']:
-        path = f"{base_dir}{ext}"
+    safe_uuid = validate_safe_id(model_uuid, 'model_uuid')
+    models_dir = os.path.join(config.STORAGE_DIR, 'models')
+    for ext in ['.tflite', '.pt', '.pth', '.onnx', '.engine', '.safetensors', '.bin', '.weights']:
+        path = safe_join(models_dir, f"{safe_uuid}{ext}")
         if os.path.exists(path):
             return path
-    return f"{base_dir}.tflite"
+    return safe_join(models_dir, f"{safe_uuid}.tflite")
 
 
 def get_label_file_path(model_uuid):
-    return os.path.join(config.STORAGE_DIR, 'models', f"{model_uuid}.txt")
+    safe_uuid = validate_safe_id(model_uuid, 'model_uuid')
+    return safe_join(os.path.join(config.STORAGE_DIR, 'models'), f"{safe_uuid}.txt")
 
 
 def save_imported_model(file_storage_obj, model_uuid):
-    ext = os.path.splitext(file_storage_obj.filename)[1].lower()
+    safe_uuid = validate_safe_id(model_uuid, 'model_uuid')
+    ext = os.path.splitext(file_storage_obj.filename or '')[1].lower()
     if not ext:
         ext = '.tflite'
-    model_path = os.path.join(config.STORAGE_DIR, 'models', f"{model_uuid}{ext}")
+    if ext not in ALLOWED_MODEL_EXTS:
+        raise ValueError(f"Unsupported model file extension: {ext!r}. Allowed: {sorted(ALLOWED_MODEL_EXTS)}")
+    models_dir = os.path.join(config.STORAGE_DIR, 'models')
+    os.makedirs(models_dir, exist_ok=True)
+    model_path = safe_join(models_dir, f"{safe_uuid}{ext}")
     file_storage_obj.save(model_path)
     return model_path
 
@@ -453,8 +499,10 @@ def save_imported_label_file(file_storage_obj, model_uuid):
 
 
 def delete_model_file(model_uuid):
-    for ext in ['.tflite', '.pt']:
-        path = os.path.join(config.STORAGE_DIR, 'models', f"{model_uuid}{ext}")
+    safe_uuid = validate_safe_id(model_uuid, 'model_uuid')
+    models_dir = os.path.join(config.STORAGE_DIR, 'models')
+    for ext in ['.tflite', '.pt', '.pth', '.onnx', '.engine', '.safetensors', '.bin', '.weights']:
+        path = safe_join(models_dir, f"{safe_uuid}{ext}")
         if os.path.exists(path):
             os.remove(path)
 

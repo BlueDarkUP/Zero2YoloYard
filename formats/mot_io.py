@@ -188,12 +188,15 @@ class MotExporter(BaseFormatExporter):
         os.makedirs(os.path.join(export_dir, "gt"), exist_ok=True)
         os.makedirs(os.path.join(export_dir, "img1"), exist_ok=True)
         save_media = bool(options.get("save_media", True))
+        from .base import is_multi_video
+        multi = is_multi_video(frames_data)
         class_index = {name: i + 1 for i, name in enumerate(class_list)}
         rows = []
         max_frame = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            max_frame = max(max_frame, frame_number)
+            out_frame_num = idx if multi else frame_number
+            max_frame = max(max_frame, out_frame_num)
             ann = frame_info.get("annotations")
             from annotation_model import AnnotationData
             if isinstance(ann, dict):
@@ -215,7 +218,7 @@ class MotExporter(BaseFormatExporter):
                 class_id = class_index.get(obj.label, 0)
                 conf = obj.score if obj.score is not None else 1.0
                 visibility = (obj.attributes or {}).get("visibility", 1.0)
-                rows.append((frame_number + 1, int(track_id), x1, y1,
+                rows.append((out_frame_num + 1, int(track_id), x1, y1,
                              float(x2) - float(x1), float(y2) - float(y1),
                              float(conf), class_id, float(visibility)))
             if save_media:
@@ -227,7 +230,7 @@ class MotExporter(BaseFormatExporter):
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
-                    dest = os.path.join(export_dir, "img1", f"{frame_number + 1:06d}.jpg")
+                    dest = os.path.join(export_dir, "img1", f"{out_frame_num + 1:06d}.jpg")
                     if not os.path.exists(dest):
                         shutil.copy2(image_path, dest)
         rows.sort(key=lambda r: (r[0], r[1]))

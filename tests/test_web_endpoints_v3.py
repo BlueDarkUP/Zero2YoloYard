@@ -24,6 +24,7 @@ class TestNewWebEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = application.app.test_client()
+        cls.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
         cls.tmp = tempfile.mkdtemp(prefix='z2yy_web_')
         cls.description = unique_desc('z2yy_web')
         cls.video_uuid = create_frame_project(cls.description, frames=3)

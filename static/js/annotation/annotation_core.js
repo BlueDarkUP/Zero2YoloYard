@@ -462,7 +462,9 @@ class AnnotationCore {
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
             window.suggestionBboxes.forEach((sug) => {
                 if (sug.score >= threshold) {
-                    let polyPoints = sug.polygon;
+                    let polyPoints = (this.annotationType === 'obb' && sug.obb && Array.isArray(sug.obb.corners) && sug.obb.corners.length >= 4)
+                        ? sug.obb.corners
+                        : sug.polygon;
                     if (!polyPoints || polyPoints.length < 3) {
                         const b = sug.box;
                         polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
@@ -473,7 +475,7 @@ class AnnotationCore {
                         this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
                     }
                     this.ctx.closePath();
-                    if (sug.holes && sug.holes.length > 0) {
+                    if (this.annotationType !== 'obb' && sug.holes && sug.holes.length > 0) {
                         for (let hole of sug.holes) {
                             if (hole && hole.length >= 3) {
                                 this.ctx.moveTo(hole[0][0], hole[0][1]);
@@ -498,7 +500,8 @@ class AnnotationCore {
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
             window.interactivePreviewBboxes.forEach((res, index) => {
                 if (res.score >= threshold) {
-                    let polyPoints = res.polygon;
+                    const useObbPreview = this.annotationType === 'obb' && res.obb && Array.isArray(res.obb.corners) && res.obb.corners.length >= 4;
+                    let polyPoints = useObbPreview ? res.obb.corners : res.polygon;
                     if (!polyPoints || polyPoints.length < 3) {
                         const b = res.box;
                         polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
@@ -509,7 +512,7 @@ class AnnotationCore {
                         this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
                     }
                     this.ctx.closePath();
-                    if (res.holes && res.holes.length > 0) {
+                    if (!useObbPreview && res.holes && res.holes.length > 0) {
                         for (let hole of res.holes) {
                             if (hole && hole.length >= 3) {
                                 this.ctx.moveTo(hole[0][0], hole[0][1]);
@@ -533,6 +536,19 @@ class AnnotationCore {
 
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
+
+                    if (useObbPreview && res.obb.orientation_axis && res.obb.orientation_axis.length >= 2) {
+                        const axis = res.obb.orientation_axis;
+                        this.ctx.save();
+                        this.ctx.beginPath();
+                        this.ctx.moveTo(axis[0][0], axis[0][1]);
+                        this.ctx.lineTo(axis[1][0], axis[1][1]);
+                        this.ctx.strokeStyle = '#FFD000';
+                        this.ctx.lineWidth = this.screenToCanvasPx(1.5);
+                        this.ctx.setLineDash([this.screenToCanvasPx(4), this.screenToCanvasPx(3)]);
+                        this.ctx.stroke();
+                        this.ctx.restore();
+                    }
                 }
             });
         }

@@ -72,7 +72,8 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _backup_path(backup_uuid: str) -> str:
-    return os.path.join(config.STORAGE_DIR, "backups", f"{backup_uuid}.zip")
+    safe_uuid = file_storage.validate_safe_id(backup_uuid, "backup_uuid")
+    return file_storage.safe_join(os.path.join(config.STORAGE_DIR, "backups"), f"{safe_uuid}.zip")
 
 
 def _row_for_json(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -146,6 +147,8 @@ def _iter_frame_rows(video_uuid: str):
 def _select_entities(scope: str, video_uuids: Optional[List[str]],
                      task_uuids: Optional[List[str]]) -> Tuple[List[Dict], List[Dict], List[Dict]]:
     videos = []
+    explicit_videos = bool(video_uuids)
+    explicit_tasks = bool(task_uuids)
     if video_uuids:
         for vu in video_uuids:
             v = database.get_video_entity(vu)
@@ -159,13 +162,18 @@ def _select_entities(scope: str, video_uuids: Optional[List[str]],
                 if v and v["video_uuid"] not in {x["video_uuid"] for x in videos}:
                     videos.append(v)
     if not videos:
+        if explicit_videos or explicit_tasks:
+            raise ValueError("No matching videos/tasks found for specified backup scope.")
         videos = database.get_all_video_list()
     video_ids = {v["video_uuid"] for v in videos}
 
     tasks = [t for t in database.get_all_tasks() if t["video_uuid"] in video_ids]
     if task_uuids:
         wanted = set(task_uuids)
-        tasks = [t for t in tasks if t["task_uuid"] in wanted] or tasks
+        matched_tasks = [t for t in tasks if t["task_uuid"] in wanted]
+        if not matched_tasks:
+            raise ValueError("No matching tasks found for specified task_uuids.")
+        tasks = matched_tasks
 
     datasets = []
     for ds in database.get_dataset_list():
@@ -414,8 +422,19 @@ def _map_uuid(old: str, policy: str, existing: Set[str]) -> Optional[str]:
 
 
 def _safe_arcname(name: str) -> bool:
+    if not isinstance(name, str) or not name or "\x00" in name:
+        return False
+    if os.path.isabs(name):
+        return False
     normalized = name.replace("\\", "/")
-    return not (normalized.startswith("/") or ".." in normalized.split("/"))
+    if normalized.startswith("/") or normalized.startswith("\\"):
+        return False
+    parts = normalized.split("/")
+    if ".." in parts:
+        return False
+    if parts and ":" in parts[0]:
+        return False
+    return True
 
 
 def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
@@ -460,11 +479,13 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
         video_map: Dict[str, str] = {}
         skipped_videos: Set[str] = set()
         for video in source_videos:
-            old = video["video_uuid"]
+            old = video.get("video_uuid")
+            file_storage.validate_safe_id(old, "video_uuid")
             new = _map_uuid(old, policy, existing_video_ids)
             if new is None:
                 skipped_videos.add(old)
                 continue
+            file_storage.validate_safe_id(new, "video_uuid")
             video_map[old] = new
 
         # Remove overwritten videos first (DB + media).
@@ -520,20 +541,27 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         with open(dest, "wb") as fh:
                             fh.write(zf.read(arcname))
                     elif arcname.startswith(f"data/frames/{old}/"):
-                        dest = os.path.join(file_storage.get_frame_dir(new),
-                                            os.path.basename(arcname))
+                        fname = os.path.basename(arcname)
+                        if not fname:
+                            continue
+                        dest = file_storage.safe_join(file_storage.get_frame_dir(new), fname)
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         with open(dest, "wb") as fh:
                             fh.write(zf.read(arcname))
                     elif arcname.startswith(f"data/video_index/{old}/"):
-                        dest = os.path.join(config.STORAGE_DIR, "video_index", new,
-                                            os.path.basename(arcname))
+                        fname = os.path.basename(arcname)
+                        if not fname:
+                            continue
+                        base_idx = file_storage.safe_join(os.path.join(config.STORAGE_DIR, "video_index"), new)
+                        dest = file_storage.safe_join(base_idx, fname)
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         with open(dest, "wb") as fh:
                             fh.write(zf.read(arcname))
                     elif arcname.startswith(f"data/pointclouds/{old}/"):
-                        dest = os.path.join(config.STORAGE_DIR, "pointclouds", new,
-                                            os.path.basename(arcname))
+                        fname = os.path.basename(arcname)
+                        if not fname:
+                            continue
+                        dest = file_storage.safe_join(file_storage.get_pointcloud_dir(new), fname)
                         os.makedirs(os.path.dirname(dest), exist_ok=True)
                         with open(dest, "wb") as fh:
                             fh.write(zf.read(arcname))
@@ -558,8 +586,8 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         "version", "updated_at_ms", "last_modified_by") if k in row}
                     pc_old = row.get("pointcloud_path")
                     if pc_old:
-                        updates["pointcloud_path"] = os.path.join(
-                            config.STORAGE_DIR, "pointclouds", new, os.path.basename(pc_old))
+                        updates["pointcloud_path"] = file_storage.safe_join(
+                            file_storage.get_pointcloud_dir(new), os.path.basename(pc_old))
                     sets = ", ".join(f"{k} = :{k}" for k in updates)
                     params = {**updates, "u": new, "fn": frame_number}
                     with database.engine.begin() as conn:
@@ -582,9 +610,11 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
             if old_video not in video_map:
                 continue
             old_task = task.get("task_uuid")
+            file_storage.validate_safe_id(old_task, "task_uuid")
             new_task = _map_uuid(old_task, policy, existing_task_ids)
             if new_task is None:
                 continue
+            file_storage.validate_safe_id(new_task, "task_uuid")
             task_map[old_task] = new_task
             row = {k: task.get(k) for k in TASK_FIELDS if k in task}
             row["task_uuid"] = new_task

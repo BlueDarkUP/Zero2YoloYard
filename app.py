@@ -28,6 +28,7 @@ import torch.nn.functional as F
 import atexit
 import settings_manager
 import config
+import auth_tokens
 import database
 import file_storage
 import background_tasks
@@ -112,16 +113,21 @@ if getattr(sys, 'frozen', False):
     )
 else:
     app = flask.Flask(__name__)
-app.secret_key = os.environ.get('Z2Y_SECRET_KEY', 'zero2yoloyard_commercial_pro_secret_key_2026')
+app.secret_key = auth_tokens.get_secret_key(config.STORAGE_DIR)
 APP_BOOT_ID = uuid.uuid4().hex
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(threadName)s - %(message)s')
 
 
 # ==================== RBAC & AUTHENTICATION INFRASTRUCTURE ====================
 
+_ALLOWED_MEDIA_PREFIXES = ('frames/', 'videos/', 'pointclouds/', 'datasets/')
+_BLOCKED_MEDIA_PARTS = {'.agent_session.json', '.secret_key', 'backups'}
+
+
 def get_current_user():
     """
-    Resolves authenticated user from session or Bearer Authorization token.
+    Resolves authenticated user from session or signed Bearer Authorization token.
+    Supports optional Z2Y_LOCAL_NO_AUTH=1 override for local loopback desktop usage only.
     """
     # 1. Flask session
     if 'user' in session:
@@ -130,15 +136,63 @@ def get_current_user():
             return u
         session.pop('user', None)
 
-    # 2. Authorization header (Bearer <token_or_username>)
+    # 2. Authorization header (Bearer <signed-token>)
     auth = request.headers.get('Authorization', '')
     if auth.startswith('Bearer '):
         token = auth[7:].strip()
-        u = database.get_user_by_username(token)
+        u = auth_tokens.verify_auth_token(
+            token,
+            config.STORAGE_DIR,
+            database.get_user_with_hash_by_username,
+        )
         if u and u.get('is_active', 1):
             return u
+        # Explicit invalid bearer token MUST fail rather than falling back
+        return None
+
+    # 3. Explicit local desktop no-auth mode (off by default)
+    if auth_tokens.is_local_no_auth_enabled():
+        remote = request.remote_addr
+        if remote in ('127.0.0.1', '::1', None):
+            u = database.get_user_by_username('admin')
+            if u and u.get('is_active', 1):
+                return u
 
     return None
+
+
+@app.before_request
+def enforce_global_auth():
+    path = request.path or '/'
+
+    # Always-public auth & static routes
+    if path in ('/login', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/favicon.ico'):
+        return None
+    if path.startswith('/static/'):
+        return None
+
+    # Setup wizard allowed only before initial setup is completed
+    if path in ('/setup', '/api/complete_setup', '/api/detect_hardware'):
+        try:
+            if not settings_manager.load_settings().get('initial_setup_done', False):
+                return None
+        except Exception:
+            return None
+
+    # /api/agent/execute performs its own auth check for z2yy_login / public tools
+    if path == '/api/agent/execute':
+        payload = request.get_json(force=False, silent=True) or {}
+        if isinstance(payload, dict) and payload.get('tool') in ('z2yy_login', 'z2yy_logout', 'z2yy_get_current_user', 'z2yy_list_tools'):
+            return None
+
+    user = get_current_user()
+    if user:
+        g.user = user
+        return None
+
+    if request.is_json or path.startswith('/api/') or path.startswith('/media/') or request.method != 'GET':
+        return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
+    return redirect(url_for('login_view', next=path))
 
 
 def login_required(f):
@@ -499,28 +553,37 @@ def label_video():
 
 @app.route('/media/<path:path>')
 def send_media(path):
-    full_path = os.path.join(config.STORAGE_DIR, path)
+    if not path or '\x00' in path or '\\' in path or path.startswith('/'):
+        return "Forbidden", 403
+    normalized = path.strip()
+    parts = normalized.split('/')
+    if '..' in parts or any(part in _BLOCKED_MEDIA_PARTS for part in parts):
+        return "Forbidden", 403
+    if not normalized.startswith(_ALLOWED_MEDIA_PREFIXES):
+        return "Forbidden", 403
+    try:
+        full_path = file_storage.safe_join(config.STORAGE_DIR, *parts)
+    except ValueError:
+        return "Forbidden", 403
     if not os.path.exists(full_path):
         # Indexed videos have no extracted JPEGs.  Decode the requested frame
         # from the GOP manifest on demand.
-        normalized = path.replace('\\', '/')
-        if normalized.startswith('frames/'):
-            parts = normalized.split('/')
-            if len(parts) >= 3:
-                video_uuid = parts[1]
-                filename = parts[2]
-                import re
-                match = re.match(r'frame_(\d+)\.jpg$', filename)
-                if match:
-                    try:
-                        data = video_index.get_video_index_service().get_frame_jpeg(
-                            video_uuid, int(match.group(1)))
-                        return Response(data, mimetype='image/jpeg',
-                                        headers={'Cache-Control': 'private, max-age=3600'})
-                    except Exception as exc:
-                        logging.debug(f"On-demand frame decode failed for {path}: {exc}")
+        if normalized.startswith('frames/') and len(parts) >= 3:
+            video_uuid = parts[1]
+            filename = parts[2]
+            import re
+            match = re.match(r'frame_(\d+)\.jpg$', filename)
+            if match:
+                try:
+                    file_storage.validate_safe_id(video_uuid, 'video_uuid')
+                    data = video_index.get_video_index_service().get_frame_jpeg(
+                        video_uuid, int(match.group(1)))
+                    return Response(data, mimetype='image/jpeg',
+                                    headers={'Cache-Control': 'private, max-age=3600'})
+                except Exception as exc:
+                    logging.debug(f"On-demand frame decode failed for {path}: {exc}")
         return "Media not found", 404
-    return send_from_directory(config.STORAGE_DIR, path)
+    return send_from_directory(config.STORAGE_DIR, normalized)
 
 
 @app.route('/api/frame/<video_uuid>/<int:frame_number>.jpg', methods=['GET'])
@@ -934,16 +997,25 @@ def retrieve_video_frames():
 
 @app.route('/storeVideoFrameBboxesText', methods=['POST'])
 def store_video_frame_bboxes_text():
-    data = request.json
+    data = request.get_json(silent=True) or {}
     video_uuid = data.get('video_uuid')
-    frame_number = int(data.get('frame_number'))
+    frame_num_raw = data.get('frame_number')
+    if not video_uuid or frame_num_raw is None:
+        return jsonify({'success': False, 'message': 'Missing required parameters.'}), 400
+    try:
+        frame_number = int(frame_num_raw)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
     bboxes_text = validate_bboxes_text(data.get('bboxes_text'))
 
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'
-    database.save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=username)
+    res = database.save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=username)
+    if isinstance(res, dict) and not res.get('success', False):
+        status_code = 404 if res.get('not_found') else 400
+        return jsonify(res), status_code
 
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None})
 
 
 
@@ -954,7 +1026,10 @@ def save_frame_annotations():
     frame_num_raw = data.get('frame_number')
     if not video_uuid or frame_num_raw is None:
         return jsonify({'success': False, 'message': 'Missing required parameters.'}), 400
-    frame_number = int(frame_num_raw)
+    try:
+        frame_number = int(frame_num_raw)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
     annotations_json = data.get('annotations_json')
     expected_version = data.get('expected_version')
     if expected_version is None:
@@ -963,15 +1038,18 @@ def save_frame_annotations():
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'
 
-    if annotations_json:
+    if annotations_json is not None and str(annotations_json).strip() != '':
         try:
-            from annotation_model import AnnotationData
-            ann = AnnotationData.from_json(annotations_json)
-            ann.sanitize_classifications()
-            ann.assign_z_orders()
-            annotations_json = ann.to_json()
-        except Exception:
-            pass
+            parsed_ann = annotations_json if isinstance(annotations_json, dict) else json.loads(annotations_json)
+        except (TypeError, ValueError) as exc:
+            return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
+        if not isinstance(parsed_ann, dict):
+            return jsonify({'success': False, 'message': 'Invalid annotations_json: expected a JSON object.'}), 400
+        from annotation_model import AnnotationData
+        ann = AnnotationData.from_dict(parsed_ann)
+        ann.sanitize_classifications()
+        ann.assign_z_orders()
+        annotations_json = ann.to_json()
 
     res = database.save_frame_annotations(
         video_uuid, frame_number, annotations_json,
@@ -979,8 +1057,12 @@ def save_frame_annotations():
         user=username
     )
 
-    if isinstance(res, dict) and res.get('conflict'):
-        return jsonify(res), 409
+    if isinstance(res, dict) and not res.get('success', False):
+        if res.get('conflict'):
+            return jsonify(res), 409
+        if res.get('not_found'):
+            return jsonify(res), 404
+        return jsonify(res), 400
 
     new_version = res.get('version', 1) if isinstance(res, dict) else 1
     return jsonify({
@@ -1131,12 +1213,15 @@ def api_auth_login():
     if not user:
         return jsonify({'success': False, 'message': 'Invalid username or password.'}), 401
 
+    user_with_hash = database.get_user_with_hash_by_username(user['username']) or user
+    token = auth_tokens.generate_auth_token(user_with_hash, config.STORAGE_DIR)
     session['user'] = user
     return jsonify({
         'success': True,
         'message': 'Login successful.',
         'user': user,
-        'token': user['username']
+        'token': token,
+        'must_change_password': bool(user.get('must_change_password', 0)),
     })
 
 
@@ -4482,7 +4567,7 @@ def api_agent_execute():
     elif tool_name == 'z2yy_logout':
         session.pop('user', None)
 
-    status_code = 200 if res.get('success') else 400
+    status_code = 200 if res.get('success') else (403 if res.get('message') == 'Permission denied.' else 400)
     return jsonify(res), status_code
 
 

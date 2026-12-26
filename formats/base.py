@@ -100,6 +100,28 @@ def guess_annotation_type(objects: Sequence[ImportedObject]) -> str:
     return "mixed"
 
 
+def is_multi_video(frames_data: Sequence[Dict[str, Any]]) -> bool:
+    """Return True if frames_data spans more than one distinct video_uuid."""
+    uuids = {str(f.get("video_uuid")) for f in frames_data if f.get("video_uuid")}
+    return len(uuids) > 1
+
+
+def unique_frame_stem(
+    frame_info: Dict[str, Any],
+    idx: int = 0,
+    multi_video: bool = False,
+    pad: int = 6,
+    prefix: str = "frame_",
+    frame_offset: int = 0,
+) -> str:
+    """Return a collision-free frame filename stem for single- or multi-video exports."""
+    frame_number = int(frame_info.get("frame_number", idx)) + int(frame_offset)
+    if multi_video and frame_info.get("video_uuid"):
+        vid = str(frame_info["video_uuid"]).replace("/", "_").replace("\\", "_")[:8]
+        return f"{vid}_{prefix}{frame_number:0{pad}d}"
+    return f"{prefix}{frame_number:0{pad}d}"
+
+
 def list_images(root: str, extensions: Optional[Sequence[str]] = None) -> List[str]:
     exts = tuple(extensions or (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"))
     result = []

@@ -167,16 +167,18 @@ def migrate_db():
         conn.execute(text('''
                           CREATE TABLE IF NOT EXISTS users
                           (
-                              user_id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                              username       TEXT NOT NULL UNIQUE,
-                              password_hash  TEXT NOT NULL,
-                              display_name   TEXT,
-                              role           TEXT NOT NULL DEFAULT 'annotator',
-                              email          TEXT,
-                              is_active      INTEGER DEFAULT 1,
-                              created_at     INTEGER
+                              user_id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                              username             TEXT NOT NULL UNIQUE,
+                              password_hash        TEXT NOT NULL,
+                              display_name         TEXT,
+                              role                 TEXT NOT NULL DEFAULT 'annotator',
+                              email                TEXT,
+                              is_active            INTEGER DEFAULT 1,
+                              must_change_password INTEGER DEFAULT 0,
+                              created_at           INTEGER
                           )
                           '''))
+        add_column('users', 'must_change_password', 'INTEGER DEFAULT 0')
         conn.execute(text('CREATE INDEX IF NOT EXISTS idx_users_username ON users (username)'))
         conn.execute(text('CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)'))
 
@@ -261,14 +263,14 @@ def migrate_db():
         if user_cnt == 0:
             now_ms = int(time.time() * 1000)
             default_users = [
-                ('admin', generate_password_hash('admin123'), 'System Administrator', 'admin', 'admin@zero2yolo.local', 1, now_ms),
-                ('reviewer', generate_password_hash('reviewer123'), 'Senior QA Reviewer', 'reviewer', 'reviewer@zero2yolo.local', 1, now_ms),
-                ('annotator', generate_password_hash('annotator123'), 'Primary Annotator', 'annotator', 'annotator@zero2yolo.local', 1, now_ms)
+                ('admin', generate_password_hash('admin123'), 'System Administrator', 'admin', 'admin@zero2yolo.local', 1, 1, now_ms),
+                ('reviewer', generate_password_hash('reviewer123'), 'Senior QA Reviewer', 'reviewer', 'reviewer@zero2yolo.local', 1, 1, now_ms),
+                ('annotator', generate_password_hash('annotator123'), 'Primary Annotator', 'annotator', 'annotator@zero2yolo.local', 1, 1, now_ms)
             ]
             for u in default_users:
                 conn.execute(
-                    text("INSERT INTO users (username, password_hash, display_name, role, email, is_active, created_at) VALUES (:u, :p, :d, :r, :e, :a, :c)"),
-                    {"u": u[0], "p": u[1], "d": u[2], "r": u[3], "e": u[4], "a": u[5], "c": u[6]}
+                    text("INSERT INTO users (username, password_hash, display_name, role, email, is_active, must_change_password, created_at) VALUES (:u, :p, :d, :r, :e, :a, :mcp, :c)"),
+                    {"u": u[0], "p": u[1], "d": u[2], "r": u[3], "e": u[4], "a": u[5], "mcp": u[6], "c": u[7]}
                 )
 
         conn.execute(text('''
@@ -669,22 +671,72 @@ def update_pre_annotation_info(video_uuid, model_uuid, model_desc):
                      {"i": json.dumps(info), "u": video_uuid})
 
 
-def update_video_after_extraction_start(video_uuid, width, height, fps, frame_count):
+def update_video_after_extraction_start(video_uuid, width, height, fps, frame_count, preserve_annotations=True):
+    total = int(frame_count)
+    if total < 0:
+        raise ValueError("frame_count must be >= 0")
     with engine.begin() as conn:
-        conn.execute(text('DELETE FROM video_frames WHERE video_uuid = :u'), {"u": video_uuid})
-        conn.execute(
-            text(
-                "UPDATE videos SET width=:w, height=:h, fps=:f, frame_count=:fc, included_frame_count=:fc, status=:st WHERE video_uuid=:u"),
-            {"w": width, "h": height, "f": fps, "fc": frame_count, "st": 'EXTRACTING', "u": video_uuid}
-        )
-        frames_to_insert = [{"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1} for i in
-                            range(frame_count)]
+        if preserve_annotations:
+            conn.execute(
+                text('DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u AND frame_number >= :fc)'),
+                {"u": video_uuid, "fc": total}
+            )
+            conn.execute(
+                text('DELETE FROM video_frames WHERE video_uuid = :u AND frame_number >= :fc'),
+                {"u": video_uuid, "fc": total}
+            )
+            existing = {
+                int(r[0]) for r in conn.execute(
+                    text('SELECT frame_number FROM video_frames WHERE video_uuid = :u'),
+                    {"u": video_uuid}
+                ).fetchall()
+            }
+            frames_to_insert = [
+                {"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
+                for i in range(total) if i not in existing
+            ]
+        else:
+            conn.execute(
+                text('DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u)'),
+                {"u": video_uuid}
+            )
+            conn.execute(text('DELETE FROM video_frames WHERE video_uuid = :u'), {"u": video_uuid})
+            frames_to_insert = [
+                {"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
+                for i in range(total)
+            ]
 
+        if frames_to_insert:
+            conn.execute(
+                text('INSERT INTO video_frames (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags, annotations_json, include_frame_in_dataset) VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)'),
+                frames_to_insert
+            )
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid)
         conn.execute(
             text(
-                'INSERT INTO video_frames (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags, annotations_json, include_frame_in_dataset) VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)'),
-            frames_to_insert
+                "UPDATE videos SET width=:w, height=:h, fps=:f, frame_count=:fc, included_frame_count=:fc, labeled_frame_count=:lc, status=:st WHERE video_uuid=:u"),
+            {"w": width, "h": height, "f": fps, "fc": total, "lc": new_labeled_count, "st": 'EXTRACTING', "u": video_uuid}
         )
+
+
+def trim_video_frames_after(video_uuid, kept_count):
+    """Remove orphan frame rows at or beyond kept_count and reconcile counts."""
+    kept = max(0, int(kept_count))
+    with engine.begin() as conn:
+        conn.execute(
+            text('DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u AND frame_number >= :k)'),
+            {"u": video_uuid, "k": kept}
+        )
+        conn.execute(
+            text('DELETE FROM video_frames WHERE video_uuid = :u AND frame_number >= :k'),
+            {"u": video_uuid, "k": kept}
+        )
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid)
+        conn.execute(
+            text('UPDATE videos SET frame_count=:fc, extracted_frame_count=:fc, included_frame_count=:fc, labeled_frame_count=:lc WHERE video_uuid=:u'),
+            {"fc": kept, "lc": new_labeled_count, "u": video_uuid}
+        )
+    return kept
 
 
 def update_extracted_frame_count(video_uuid, count):
@@ -758,8 +810,64 @@ def delete_unlabeled_video_frames(video_uuid):
         )
 
 
+def _recompute_labeled_count(conn, video_uuid):
+    return conn.execute(
+        text("""
+            SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
+            WHERE vf.video_uuid = :u 
+              AND (
+                  vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
+                  OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != '')
+                  OR (vf.tags IS NOT NULL AND vf.tags != '[]' AND TRIM(vf.tags) != '')
+                  OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != '' AND
+                      vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
+              )
+        """),
+        {"u": video_uuid}
+    ).scalar()
+
+
+def _format_bbox_line(obj):
+    bbox = obj.get_bbox() if hasattr(obj, 'get_bbox') else None
+    if not bbox or len(bbox) != 4:
+        return None
+    x1, y1, x2, y2 = [int(round(float(v))) for v in bbox]
+    label = str(getattr(obj, 'label', '') or '')
+    obj_id = str(getattr(obj, 'id', '') or '')
+    return f"{x1},{y1},{x2},{y2},{label},{obj_id}" if obj_id else f"{x1},{y1},{x2},{y2},{label}"
+
+
 @db_retry()
 def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None):
+    # Validate JSON shape strictly before touching the database
+    import json as _json
+    from annotation_model import AnnotationData
+    if annotations_json_str is not None and str(annotations_json_str).strip() != '':
+        if isinstance(annotations_json_str, dict):
+            parsed = annotations_json_str
+            annotations_json_str = _json.dumps(parsed, ensure_ascii=False)
+        else:
+            try:
+                parsed = _json.loads(annotations_json_str)
+            except (TypeError, ValueError) as exc:
+                return {"success": False, "message": f"Invalid annotations_json: {exc}"}
+            if not isinstance(parsed, dict):
+                return {"success": False, "message": "Invalid annotations_json: expected a JSON object."}
+        ann_data = AnnotationData.from_dict(parsed)
+    else:
+        ann_data = AnnotationData.empty()
+        annotations_json_str = ''
+
+    # Keep legacy dual-track columns synchronized so deleted items cannot resurrect
+    synced_tags = _json.dumps(ann_data.classifications, ensure_ascii=False) if ann_data.classifications else ''
+    bbox_lines = []
+    for obj in ann_data.objects:
+        if getattr(obj, 'type', None) == 'bbox':
+            line = _format_bbox_line(obj)
+            if line:
+                bbox_lines.append(line)
+    synced_bboxes_text = "\n".join(bbox_lines)
+
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
@@ -769,7 +877,7 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
 
         if not frame:
             logging.error(f"Failed to find frame_id for video {video_uuid}, frame {frame_number}")
-            return {"success": False, "message": "Frame not found."}
+            return {"success": False, "not_found": True, "message": "Frame not found."}
 
         frame_id = frame._mapping['frame_id']
         curr_ver = frame._mapping.get('version')
@@ -790,7 +898,9 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
             res = conn.execute(
                 text("""
                     UPDATE video_frames 
-                    SET annotations_json = :aj, 
+                    SET annotations_json = :aj,
+                        bboxes_text = :bt,
+                        tags = :tg,
                         version = COALESCE(version, 1) + 1, 
                         updated_at_ms = :t, 
                         last_modified_by = :u 
@@ -799,6 +909,8 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                 """),
                 {
                     "aj": annotations_json_str,
+                    "bt": synced_bboxes_text,
+                    "tg": synced_tags,
                     "t": now_ms,
                     "u": user or 'system',
                     "fid": frame_id,
@@ -823,13 +935,11 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
         else:
             new_version = curr_ver + 1
             conn.execute(
-                text('UPDATE video_frames SET annotations_json = :aj, version = :v, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
-                {"aj": annotations_json_str, "v": new_version, "t": now_ms, "u": user or 'system', "fid": frame_id}
+                text('UPDATE video_frames SET annotations_json = :aj, bboxes_text = :bt, tags = :tg, version = :v, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
+                {"aj": annotations_json_str, "bt": synced_bboxes_text, "tg": synced_tags, "v": new_version, "t": now_ms, "u": user or 'system', "fid": frame_id}
             )
 
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
-        from annotation_model import AnnotationData
-        ann_data = AnnotationData.from_json(annotations_json_str)
         unique_labels = ann_data.get_unique_labels()
         if unique_labels:
             labels_to_insert = [{"fid": frame_id, "ln": label} for label in unique_labels]
@@ -842,20 +952,7 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                     {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
                 )
 
-        new_labeled_count = conn.execute(
-            text("""
-                SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
-                WHERE vf.video_uuid = :u 
-                  AND (
-                      vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
-                      OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != '')
-                      OR (vf.tags IS NOT NULL AND vf.tags != '[]' AND TRIM(vf.tags) != '')
-                      OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != '' AND
-                          vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
-                  )
-            """),
-            {"u": video_uuid}
-        ).scalar()
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid)
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
 
@@ -934,25 +1031,44 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=None):
 
         if not frame:
             logging.error(f"无法为 video {video_uuid}, frame {frame_number} 找到 frame_id。")
-            return {"success": False, "message": "Frame not found."}
+            return {"success": False, "not_found": True, "message": "Frame not found."}
 
         frame_id = frame._mapping['frame_id']
+        aj = frame._mapping.get('annotations_json')
+        from annotation_model import AnnotationData, AnnotationObject
+        from bbox_writer import convert_text_to_rects_and_labels
+
+        if aj and isinstance(aj, str) and aj.strip():
+            try:
+                ann_data = AnnotationData.from_json(aj)
+            except Exception:
+                ann_data = AnnotationData()
+        else:
+            ann_data = AnnotationData()
+
+        # Replace bbox objects in annotations_json to match bboxes_text (prevents resurrection)
+        ann_data.objects = [o for o in ann_data.objects if getattr(o, 'type', None) != 'bbox']
+        if bboxes_text and str(bboxes_text).strip():
+            rects, labels, ids = convert_text_to_rects_and_labels(bboxes_text)
+            for idx, rect in enumerate(rects):
+                lbl = labels[idx] if idx < len(labels) else ''
+                oid = ids[idx] if ids and idx < len(ids) and ids[idx] else f"bbox_{now_ms}_{idx}"
+                ann_data.objects.append(AnnotationObject(
+                    id=oid,
+                    type='bbox',
+                    label=lbl,
+                    bbox=[float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])],
+                ))
+
+        synced_aj = ann_data.to_json() if (ann_data.objects or ann_data.classifications or ann_data.is_ambiguous) else ''
         conn.execute(
-            text('UPDATE video_frames SET bboxes_text = :bt, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
-            {"bt": bboxes_text, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
+            text('UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
+            {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
         )
 
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
-        unique_labels = set(extract_labels(bboxes_text))
-
-        aj = frame._mapping.get('annotations_json')
-        if aj and isinstance(aj, str) and aj.strip():
-            try:
-                from annotation_model import AnnotationData
-                ann_data = AnnotationData.from_json(aj)
-                unique_labels.update(ann_data.get_unique_labels())
-            except Exception:
-                pass
+        unique_labels = set(extract_labels(bboxes_text or ''))
+        unique_labels.update(ann_data.get_unique_labels())
 
         if unique_labels:
             labels_to_insert = [{"fid": frame_id, "ln": label} for label in unique_labels]
@@ -965,20 +1081,7 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=None):
                     {"vu": video_uuid, "ln": label, "c": now_ms}
                 )
 
-        new_labeled_count = conn.execute(
-            text("""
-                SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
-                WHERE vf.video_uuid = :u 
-                  AND (
-                      vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
-                      OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != '')
-                      OR (vf.tags IS NOT NULL AND vf.tags != '[]' AND TRIM(vf.tags) != '')
-                      OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != '' AND
-                          vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
-                  )
-            """),
-            {"u": video_uuid}
-        ).scalar()
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid)
 
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
@@ -1107,27 +1210,44 @@ def save_frame_suggestions(video_uuid, frame_number, suggested_bboxes_text):
 
 
 def save_frame_tags(video_uuid, frame_number, tags_json_string):
+    import json as _json
+    from annotation_model import AnnotationData
+    tags_list = []
+    if tags_json_string and str(tags_json_string).strip():
+        try:
+            parsed_tags = _json.loads(tags_json_string) if isinstance(tags_json_string, str) else tags_json_string
+            if isinstance(parsed_tags, list):
+                tags_list = [str(t) for t in parsed_tags if str(t).strip()]
+            else:
+                return {"success": False, "message": "Invalid tags: expected a JSON array."}
+        except (TypeError, ValueError) as exc:
+            return {"success": False, "message": f"Invalid tags JSON: {exc}"}
+
     with engine.begin() as conn:
+        frame = conn.execute(
+            text('SELECT frame_id, annotations_json FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            {"u": video_uuid, "fn": frame_number}
+        ).fetchone()
+        if not frame:
+            return {"success": False, "not_found": True, "message": "Frame not found."}
+
+        aj = frame._mapping.get('annotations_json')
+        try:
+            ann_data = AnnotationData.from_json(aj) if (aj and str(aj).strip()) else AnnotationData()
+        except Exception:
+            ann_data = AnnotationData()
+        ann_data.classifications = tags_list
+        synced_aj = ann_data.to_json() if (ann_data.objects or ann_data.classifications or ann_data.is_ambiguous) else ''
+        synced_tags = _json.dumps(tags_list, ensure_ascii=False) if tags_list else ''
+
         conn.execute(
-            text('UPDATE video_frames SET tags = :t WHERE video_uuid = :u AND frame_number = :fn'),
-            {"t": tags_json_string, "u": video_uuid, "fn": frame_number}
+            text('UPDATE video_frames SET tags = :t, annotations_json = :aj WHERE video_uuid = :u AND frame_number = :fn'),
+            {"t": synced_tags, "aj": synced_aj, "u": video_uuid, "fn": frame_number}
         )
-        new_labeled_count = conn.execute(
-            text("""
-                SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
-                WHERE vf.video_uuid = :u 
-                  AND (
-                      vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
-                      OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != '')
-                      OR (vf.tags IS NOT NULL AND vf.tags != '[]' AND TRIM(vf.tags) != '')
-                      OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != '' AND
-                          vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
-                  )
-            """),
-            {"u": video_uuid}
-        ).scalar()
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid)
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
+        return {"success": True, "labeled_count": new_labeled_count}
 
 
 def get_next_safe_frame_number(video_uuid):
@@ -1416,7 +1536,7 @@ def authenticate_user(username, password):
         return None
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT user_id, username, password_hash, display_name, role, email, is_active, created_at FROM users WHERE username = :u"),
+            text("SELECT user_id, username, password_hash, display_name, role, email, is_active, COALESCE(must_change_password, 0) AS must_change_password, created_at FROM users WHERE username = :u"),
             {"u": username.strip()}
         ).fetchone()
         if not row:
@@ -1430,10 +1550,22 @@ def authenticate_user(username, password):
         return None
 
 
+def get_user_with_hash_by_username(username):
+    """Internal helper for auth token verification; never expose directly in API responses."""
+    if not username:
+        return None
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT user_id, username, password_hash, display_name, role, email, is_active, COALESCE(must_change_password, 0) AS must_change_password, created_at FROM users WHERE username = :u"),
+            {"u": username}
+        ).fetchone()
+        return dict(row._mapping) if row else None
+
+
 def get_user_by_username(username):
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT user_id, username, display_name, role, email, is_active, created_at FROM users WHERE username = :u"),
+            text("SELECT user_id, username, display_name, role, email, is_active, COALESCE(must_change_password, 0) AS must_change_password, created_at FROM users WHERE username = :u"),
             {"u": username}
         ).fetchone()
         return dict(row._mapping) if row else None
@@ -1442,7 +1574,7 @@ def get_user_by_username(username):
 def get_user_by_id(user_id):
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT user_id, username, display_name, role, email, is_active, created_at FROM users WHERE user_id = :id"),
+            text("SELECT user_id, username, display_name, role, email, is_active, COALESCE(must_change_password, 0) AS must_change_password, created_at FROM users WHERE user_id = :id"),
             {"id": user_id}
         ).fetchone()
         return dict(row._mapping) if row else None
@@ -1451,7 +1583,7 @@ def get_user_by_id(user_id):
 def list_users():
     with engine.connect() as conn:
         result = conn.execute(
-            text("SELECT user_id, username, display_name, role, email, is_active, created_at FROM users ORDER BY user_id ASC")
+            text("SELECT user_id, username, display_name, role, email, is_active, COALESCE(must_change_password, 0) AS must_change_password, created_at FROM users ORDER BY user_id ASC")
         )
         return _to_dict(result)
 
@@ -1496,7 +1628,7 @@ def change_user_password(user_id, new_password):
         raise ValueError("Password must be at least 6 characters long.")
     pw_hash = generate_password_hash(new_password)
     with engine.begin() as conn:
-        res = conn.execute(text("UPDATE users SET password_hash = :p WHERE user_id = :id"), {"p": pw_hash, "id": user_id})
+        res = conn.execute(text("UPDATE users SET password_hash = :p, must_change_password = 0 WHERE user_id = :id"), {"p": pw_hash, "id": user_id})
         if res.rowcount == 0:
             raise ValueError("User account not found.")
     return True
@@ -1520,7 +1652,7 @@ def change_self_password(user_id, old_password, new_password):
             raise ValueError("Current password is incorrect.")
         pw_hash = generate_password_hash(new_password)
         conn.execute(
-            text("UPDATE users SET password_hash = :p WHERE user_id = :id"),
+            text("UPDATE users SET password_hash = :p, must_change_password = 0 WHERE user_id = :id"),
             {"p": pw_hash, "id": user_id}
         )
     return True
@@ -2005,26 +2137,60 @@ def set_video_index_status(video_uuid, index_status, chunk_size=None):
                          {"ist": index_status, "u": video_uuid})
 
 
-def bulk_create_video_frames(video_uuid, frame_count, batch_size=5000):
+def bulk_create_video_frames(video_uuid, frame_count, batch_size=5000, preserve_annotations=False):
     """Create lightweight frame rows without extracting images (indexed video mode)."""
+    total = int(frame_count)
+    if total < 0:
+        raise ValueError("frame_count must be >= 0")
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM video_frames WHERE video_uuid = :u"), {"u": video_uuid})
-        total = int(frame_count)
-        for start in range(0, total, batch_size):
-            end = min(total, start + batch_size)
-            rows = [{"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
-                    for i in range(start, end)]
+        if preserve_annotations:
             conn.execute(
-                text('''INSERT INTO video_frames
-                        (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags,
-                         annotations_json, include_frame_in_dataset)
-                        VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)'''),
-                rows
+                text("DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u AND frame_number >= :fc)"),
+                {"u": video_uuid, "fc": total}
             )
+            conn.execute(
+                text("DELETE FROM video_frames WHERE video_uuid = :u AND frame_number >= :fc"),
+                {"u": video_uuid, "fc": total}
+            )
+            existing = {
+                int(r[0]) for r in conn.execute(
+                    text("SELECT frame_number FROM video_frames WHERE video_uuid = :u"),
+                    {"u": video_uuid}
+                ).fetchall()
+            }
+            missing = [i for i in range(total) if i not in existing]
+            for start in range(0, len(missing), batch_size):
+                rows = [{"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
+                        for i in missing[start:start + batch_size]]
+                conn.execute(
+                    text('''INSERT INTO video_frames
+                            (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags,
+                             annotations_json, include_frame_in_dataset)
+                            VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)'''),
+                    rows
+                )
+        else:
+            conn.execute(
+                text("DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u)"),
+                {"u": video_uuid}
+            )
+            conn.execute(text("DELETE FROM video_frames WHERE video_uuid = :u"), {"u": video_uuid})
+            for start in range(0, total, batch_size):
+                end = min(total, start + batch_size)
+                rows = [{"u": video_uuid, "fn": i, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
+                        for i in range(start, end)]
+                conn.execute(
+                    text('''INSERT INTO video_frames
+                            (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags,
+                             annotations_json, include_frame_in_dataset)
+                            VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)'''),
+                    rows
+                )
+        new_labeled_count = _recompute_labeled_count(conn, video_uuid) if preserve_annotations else 0
         conn.execute(
             text('''UPDATE videos SET frame_count = :fc, extracted_frame_count = 0,
-                    included_frame_count = :fc WHERE video_uuid = :u'''),
-            {"fc": total, "u": video_uuid}
+                    included_frame_count = :fc, labeled_frame_count = :lc WHERE video_uuid = :u'''),
+            {"fc": total, "lc": new_labeled_count, "u": video_uuid}
         )
     return total
 

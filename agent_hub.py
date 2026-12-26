@@ -19,6 +19,7 @@ import threading
 from typing import Dict, Any, List, Optional, Callable
 
 import config
+import auth_tokens
 import database
 import file_storage
 import settings_manager
@@ -86,11 +87,15 @@ def resolve_agent_user(arguments: Optional[Dict[str, Any]] = None, context: Opti
     """
     global _CURRENT_SESSION
 
-    # 1. Explicit argument token / username
+    # 1. Explicit argument token (must be a valid signed token)
     if arguments:
         token = arguments.get('auth_token') or arguments.get('token')
         if token:
-            u = database.get_user_by_username(str(token).strip())
+            u = auth_tokens.verify_auth_token(
+                str(token).strip(),
+                config.STORAGE_DIR,
+                database.get_user_with_hash_by_username,
+            )
             if u and u.get('is_active', 1):
                 return u
             # Explicit token was supplied but is invalid or inactive -> DO NOT fall back!
@@ -115,14 +120,18 @@ def resolve_agent_user(arguments: Optional[Dict[str, Any]] = None, context: Opti
             return u
         _CURRENT_SESSION = None
 
-    # 4. File session (CLI persistence fallback)
+    # 4. File session (CLI persistence fallback — MUST verify signed token, never trust raw username)
     if os.path.exists(AGENT_SESSION_FILE):
         try:
             with open(AGENT_SESSION_FILE, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            username = data.get('username')
-            if username:
-                u = database.get_user_by_username(username)
+            token = data.get('token') if isinstance(data, dict) else None
+            if token:
+                u = auth_tokens.verify_auth_token(
+                    str(token).strip(),
+                    config.STORAGE_DIR,
+                    database.get_user_with_hash_by_username,
+                )
                 if u and u.get('is_active', 1):
                     _CURRENT_SESSION = u
                     return u
@@ -131,16 +140,23 @@ def resolve_agent_user(arguments: Optional[Dict[str, Any]] = None, context: Opti
             logging.debug(f"[AgentHub] Could not load persisted agent session, clearing corrupted file: {e}")
             clear_agent_session()
 
+    # 5. Optional explicit local desktop override (off by default)
+    if auth_tokens.is_local_no_auth_enabled():
+        u = database.get_user_by_username('admin')
+        if u and u.get('is_active', 1):
+            return u
+
     return None
 
 
 def save_agent_session(user_dict: Dict[str, Any], persist: bool = True) -> str:
     """
-    Activates agent session for the given user, optionally persisting to disk for CLI continuity.
+    Activates agent session for the given user, optionally persisting a signed token to disk for CLI continuity.
     """
     global _CURRENT_SESSION
     _CURRENT_SESSION = dict(user_dict)
-    token = user_dict['username']
+    user_with_hash = database.get_user_with_hash_by_username(user_dict['username']) or user_dict
+    token = auth_tokens.generate_auth_token(user_with_hash, config.STORAGE_DIR)
 
     if persist:
         try:
@@ -155,6 +171,10 @@ def save_agent_session(user_dict: Dict[str, Any], persist: bool = True) -> str:
                     'token': token,
                     'timestamp_ms': int(time.time() * 1000)
                 }, f, indent=2)
+            try:
+                os.chmod(AGENT_SESSION_FILE, 0o600)
+            except OSError:
+                pass
         except Exception as e:
             logging.warning(f"[AgentHub] Failed to persist session file: {e}")
 
@@ -808,22 +828,44 @@ def handle_delete_trained_model(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "model_id": {"type": "string"}}}
 )
 def handle_delete_foundation_model(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    require_role(user, 'admin')
+
     m_id = args.get("model_id")
     registry = local_model_manager.get_model_registry()
     model_def = next((m for m in registry if m["id"] == m_id), None)
     if not model_def:
         raise ValueError(f"Foundation model not found: {m_id}")
-    
-    base_dir = config.BASE_DIR
-    target = os.path.join(base_dir, model_def.get("dest", ""))
+
+    rel_path = (model_def.get("path") or model_def.get("dest") or "").strip()
+    if not rel_path or os.path.isabs(rel_path):
+        raise ValueError("Refusing to delete unsafe model path.")
+
+    abs_base = os.path.abspath(config.BASE_DIR)
+    allowed_roots = (
+        os.path.abspath(os.path.join(abs_base, "checkpoints")),
+        os.path.abspath(os.path.join(abs_base, "gkdt_engine")),
+    )
+    target = os.path.abspath(os.path.join(abs_base, rel_path))
+    in_allowed_root = False
+    for root in allowed_roots:
+        try:
+            if os.path.commonpath([root, target]) == root and target != root:
+                in_allowed_root = True
+                break
+        except ValueError:
+            continue
+    if not in_allowed_root or target == abs_base:
+        raise ValueError("Refusing to delete unsafe model path.")
+
     deleted = False
-    if os.path.isfile(target):
+    if os.path.isfile(target) or os.path.islink(target):
         os.remove(target)
         deleted = True
     elif os.path.isdir(target):
         shutil.rmtree(target)
         deleted = True
-    
+
     local_model_manager.DOWNLOAD_TASKS.pop(m_id, None)
     return {"success": True, "model_id": m_id, "deleted": deleted}
 
@@ -3334,6 +3376,30 @@ def handle_check_dataset_consistency(args: Dict[str, Any]) -> Dict[str, Any]:
 # UNIFIED TOOL DISPATCHER & EXECUTOR
 # ==============================================================================
 
+PUBLIC_TOOLS = {
+    'z2yy_login',
+    'z2yy_logout',
+    'z2yy_get_current_user',
+    'z2yy_list_tools',
+}
+
+ADMIN_TOOLS = {
+    'z2yy_delete_foundation_model',
+    'z2yy_delete_video',
+    'z2yy_delete_dataset',
+    'z2yy_delete_trained_model',
+    'z2yy_reset_settings',
+    'z2yy_update_settings',
+    'z2yy_import_settings',
+    'z2yy_clear_cache',
+    'z2yy_restore_backup',
+    'z2yy_create_user',
+    'z2yy_update_user',
+    'z2yy_delete_user',
+    'z2yy_cleanup_storage',
+}
+
+
 def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
     Execute any registered tool with standardized error boundary and JSON output.
@@ -3351,6 +3417,14 @@ def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, con
                 "message": "Tool execution rejected."
             }
 
+        if not isinstance(arguments, dict):
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": "Arguments must be a JSON object (dict).",
+                "message": "Validation failed."
+            }
+
         tool_def = TOOL_REGISTRY[tool_name]
         required = tool_def["parameters"].get("required", [])
         missing = [req for req in required if req not in arguments or arguments[req] is None]
@@ -3361,6 +3435,26 @@ def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, con
                 "error": f"Missing required arguments: {missing}",
                 "message": "Validation failed."
             }
+
+        if tool_name not in PUBLIC_TOOLS:
+            resolved_user = resolve_agent_user(arguments, context=context)
+            if not resolved_user:
+                return {
+                    "success": False,
+                    "tool": tool_name,
+                    "error": "Authentication required. Call z2yy_login first or provide a valid auth_token.",
+                    "message": "Permission denied."
+                }
+            if tool_name in ADMIN_TOOLS:
+                try:
+                    require_role(resolved_user, 'admin')
+                except PermissionError as pe:
+                    return {
+                        "success": False,
+                        "tool": tool_name,
+                        "error": str(pe),
+                        "message": "Permission denied."
+                    }
 
         try:
             result = tool_def["handler"](arguments)

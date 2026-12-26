@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import random
@@ -78,7 +79,7 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                  f"threshold={confidence_threshold}, process_all_frames={process_all_frames}")
 
     try:
-        with app_context:
+        with (app_context if app_context is not None else contextlib.nullcontext()):
             for v_idx, video_uuid in enumerate(video_uuids):
                 session['current_video_uuid'] = video_uuid
                 database.update_video_status(video_uuid, 'APPLYING_CLASS',
@@ -106,6 +107,7 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                     target_frames = [f for f in all_frames if _is_unlabeled(f)]
 
                 total_frames = len(target_frames)
+                readable_frames_count = 0
                 logging.info(f"[{task_uuid}] Video {video_uuid}: {total_frames} frames to process (all_frames={process_all_frames}).")
 
                 for i, frame_info in enumerate(target_frames):
@@ -125,6 +127,11 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                         database.update_video_status(video_uuid, 'APPLYING_CLASS', session['message'])
 
                     try:
+                        frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
+                        if not frame_path or not os.path.exists(frame_path):
+                            logging.warning(f"[{task_uuid}] Frame image unavailable for {video_uuid}/{frame_number}; skipping.")
+                            continue
+                        readable_frames_count += 1
                         predictions = ai_models.predict_by_class_text(
                             video_uuid, frame_number, class_name, confidence_threshold=confidence_threshold
                         )
@@ -195,6 +202,45 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                                         database.save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
                                 except Exception as pose_e:
                                     logging.warning(f"[{task_uuid}] Failed to generate pose for frame {frame_number} of {video_uuid[:8]}: {pose_e}")
+                            elif annotation_type == 'obb':
+                                from annotation_model import AnnotationData, AnnotationObject
+                                existing_ann_dict = database.get_frame_annotations(video_uuid, frame_number)
+                                if existing_ann_dict:
+                                    ann_data = AnnotationData.from_dict(existing_ann_dict)
+                                else:
+                                    ann_data = AnnotationData()
+
+                                for j, p in enumerate(predictions):
+                                    obb_info = p.get('obb')
+                                    if isinstance(obb_info, dict) and obb_info.get('corners') and len(obb_info['corners']) >= 4:
+                                        corners = [[float(pt[0]), float(pt[1])] for pt in obb_info['corners'][:4]]
+                                        angle_deg = float(obb_info.get('angle_deg', 0.0))
+                                    else:
+                                        box = p['box']
+                                        x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+                                        corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+                                        angle_deg = 0.0
+                                        obb_info = {
+                                            'corners': corners,
+                                            'cx': round((x1 + x2) / 2.0, 2),
+                                            'cy': round((y1 + y2) / 2.0, 2),
+                                            'w': round(abs(x2 - x1), 2),
+                                            'h': round(abs(y2 - y1), 2),
+                                            'angle_deg': 0.0,
+                                            'method_used': 'BBOX_FALLBACK'
+                                        }
+
+                                    obj_id = f"obb_{int(time.time()*1000)}_{j}"
+                                    ann_data.objects.append(AnnotationObject(
+                                        id=obj_id,
+                                        type='obb',
+                                        label=class_name,
+                                        points=corners,
+                                        angle_deg=angle_deg,
+                                        obb=obb_info
+                                    ))
+
+                                database.save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
                             else:
                                 lines = []
                                 for p in predictions:
@@ -212,10 +258,14 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                     except Exception as frame_e:
                         logging.error(f"[{task_uuid}] Failed to process frame {frame_number} of {video_uuid}: {frame_e}")
 
+                if total_frames > 0 and readable_frames_count == 0:
+                    raise RuntimeError(f"No readable frame images available for video {video_uuid}.")
                 database.update_video_status(video_uuid, 'READY',
                                              f"Finished applying '{class_name}'. Formal annotations generated.")
                 if active_tasks.get(video_uuid) == task_uuid:
                     del active_tasks[video_uuid]
+                if total_frames > 0 and readable_frames_count == 0:
+                    raise RuntimeError(f"No readable frame images available for pose auto-labeling of video {video_uuid}.")
                 session['videos_done'] += 1
 
             session['status'] = 'COMPLETED'
@@ -467,9 +517,16 @@ def extract_frames_task(video_uuid, frame_interval=1):
                     extracted_index += 1
 
             native_count += 1
+        if extracted_index == 0:
+            raise RuntimeError("No frames extracted from video.")
+        if extracted_index < exact_frame_count:
+            logging.warning(f"Short read during extraction for {video_uuid}: kept {extracted_index}/{exact_frame_count} frames.")
+            database.trim_video_frames_after(video_uuid, extracted_index)
+        else:
+            database.update_extracted_frame_count(video_uuid, extracted_index)
         database.update_video_status(video_uuid, 'READY')
         logging.info(
-            f"Frame extraction for {video_uuid} completed. Kept {exact_frame_count} out of {total_native_frames} frames.")
+            f"Frame extraction for {video_uuid} completed. Kept {extracted_index} out of {total_native_frames} frames.")
 
     except Exception as e:
         logging.error(f"Error extracting frames for {video_uuid}: {e}")
@@ -590,6 +647,7 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                 frames_to_process.append(frame_info)
 
         total_frames_to_process = len(frames_to_process)
+        readable_frames_count = 0
         logging.info(f"Total frames to process after filtering: {total_frames_to_process}")
 
         from annotation_model import AnnotationData, AnnotationObject
@@ -607,13 +665,14 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                 progress_msg = f"Processed {i + 1}/{total_frames_to_process} frames"
                 database.update_video_status(video_uuid, 'PRE_ANNOTATING', progress_msg)
 
-            frame_path = file_storage.get_frame_path(video_uuid, frame_info['frame_number'])
-            if not os.path.exists(frame_path):
+            frame_path = file_storage.ensure_frame_image(video_uuid, frame_info['frame_number'])
+            if not frame_path or not os.path.exists(frame_path):
                 continue
 
             frame_img = cv2.imread(frame_path)
             if frame_img is None:
                 continue
+            readable_frames_count += 1
             imH, imW, _ = frame_img.shape
             frame_rgb = cv2.cvtColor(frame_img, cv2.COLOR_BGR2RGB)
 
@@ -856,6 +915,8 @@ def pre_annotate_video_task(video_uuid, model_uuid, options):
                 final_bboxes_text = "\n".join(bboxes_text_lines)
                 database.save_frame_bboxes(video_uuid, frame_info['frame_number'], final_bboxes_text)
 
+        if total_frames_to_process > 0 and readable_frames_count == 0:
+            raise RuntimeError(f"No readable frame images available for pre-annotation of video {video_uuid}.")
         database.update_video_status(video_uuid, 'READY', "Pre-annotation complete")
         logging.info(f"Pre-annotation for {video_uuid} completed successfully.")
 
@@ -1151,7 +1212,7 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
     logging.info(f"[{task_uuid}] Starting Pose SAM3+GKDT auto-labeling for '{class_name}' across {len(video_uuids)} video(s)...")
 
     try:
-        with app_context:
+        with (app_context if app_context is not None else contextlib.nullcontext()):
             import gkdt_tasks
             from annotation_model import AnnotationData
 
@@ -1163,6 +1224,7 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
                 all_frames = database.get_video_frames(video_uuid)
                 target_frames = all_frames if process_all_frames else [f for f in all_frames if not (f.get('annotations_json') or '').strip()]
                 total_frames = len(target_frames)
+                readable_frames_count = 0
 
                 for i, frame_info in enumerate(target_frames):
                     frame_number = frame_info['frame_number']
@@ -1172,6 +1234,10 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
                         database.update_video_status(video_uuid, 'APPLYING_CLASS', session['message'])
 
                     try:
+                        frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
+                        if not frame_path or not os.path.exists(frame_path):
+                            continue
+                        readable_frames_count += 1
                         pose_objects = gkdt_tasks.predict_sam3_gkdt_batch_pose(
                             video_uuid=video_uuid,
                             frame_number=int(frame_number),
@@ -1198,6 +1264,8 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
                     except Exception as e:
                         logging.warning(f"[{task_uuid}] Pose auto-label error on frame {frame_number} of {video_uuid[:8]}: {e}")
 
+                if total_frames > 0 and readable_frames_count == 0:
+                    raise RuntimeError(f"No readable frame images available for pose auto-labeling of video {video_uuid}.")
                 session['videos_done'] += 1
                 database.update_video_status(video_uuid, 'READY', f"Pose '{class_name}' auto-labeling complete.")
 

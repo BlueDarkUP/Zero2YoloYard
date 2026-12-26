@@ -2563,6 +2563,66 @@
             });
         }
 
+        function buildAnnotationObjectFromPrediction(pred, label) {
+            const annType = "{{ video_entity.annotation_type }}";
+            const randSuffix = Math.random().toString(36).substr(2, 4);
+            if (annType === "obb") {
+                let obbData = pred.obb && Array.isArray(pred.obb.corners) && pred.obb.corners.length >= 4
+                    ? pred.obb
+                    : null;
+                let corners = obbData ? obbData.corners : null;
+                if (!corners) {
+                    const b = pred.box || [0, 0, 0, 0];
+                    const x1 = b[0], y1 = b[1], x2 = b[2], y2 = b[3];
+                    corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+                    obbData = {
+                        corners: corners,
+                        cx: (x1 + x2) / 2.0,
+                        cy: (y1 + y2) / 2.0,
+                        w: Math.abs(x2 - x1),
+                        h: Math.abs(y2 - y1),
+                        angle_deg: 0.0,
+                        method_used: 'BBOX_FALLBACK'
+                    };
+                }
+                return {
+                    id: 'obb_' + Date.now() + '_' + randSuffix,
+                    type: 'obb',
+                    label: label,
+                    points: corners,
+                    angle_deg: obbData.angle_deg || 0.0,
+                    obb: obbData
+                };
+            }
+            let polyPoints = pred.polygon;
+            if (!polyPoints || polyPoints.length < 3) {
+                const b = pred.box || [0, 0, 0, 0];
+                polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+            }
+            return {
+                id: 'poly_' + Date.now() + '_' + randSuffix,
+                type: 'polygon',
+                label: label,
+                polygon: polyPoints,
+                holes: pred.holes || []
+            };
+        }
+
+        function syncAnnotationCoreAfterAdd(newObjId) {
+            if (!window.annotationCore) return;
+            if (newObjId) window.annotationCore.selectedObjectId = newObjId;
+            if (window.annotationCore.annotator) {
+                if (typeof window.annotationCore.annotator.syncControlsWithSelected === 'function') {
+                    window.annotationCore.annotator.syncControlsWithSelected();
+                }
+                if (typeof window.annotationCore.annotator.updateSidebarList === 'function') {
+                    window.annotationCore.annotator.updateSidebarList();
+                }
+            }
+            window.annotationCore.saveAnnotations();
+            window.annotationCore.render();
+        }
+
         function resetInterpolationState(reloadFrame = false) {
             interpolationState = { isActive: false, objectId: null, startFrameData: null };
             $('#interpolation-banner').slideUp();
@@ -2798,40 +2858,39 @@
                         if (!currentClass) { window.sysAlert('Select class first.', 'error'); return; }
 
                         if ("{{ video_entity.annotation_type }}" === "obb") {
-                            let obbData = res.obb;
-                            let corners = obbData ? obbData.corners : null;
-                            if (!corners || corners.length < 4) {
-                                const b = res.bbox;
-                                corners = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
-                                obbData = {
-                                    corners: corners,
-                                    cx: (b.x1 + b.x2) / 2.0,
-                                    cy: (b.y1 + b.y2) / 2.0,
-                                    w: b.x2 - b.x1,
-                                    h: b.y2 - b.y1,
-                                    angle_deg: 0.0,
-                                    method_used: 'BBOX_FALLBACK'
-                                };
+                            if (isInteractiveMode) {
+                                positiveExampleBboxes = [res.bbox];
+                                if (window.annotationCore) window.annotationCore.render();
+                                showToast('Sample added. Scanning...', 2000);
+                                triggerFindSimilar();
+                            } else {
+                                let obbData = res.obb;
+                                let corners = obbData ? obbData.corners : null;
+                                if (!corners || corners.length < 4) {
+                                    const b = res.bbox;
+                                    corners = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
+                                    obbData = {
+                                        corners: corners,
+                                        cx: (b.x1 + b.x2) / 2.0,
+                                        cy: (b.y1 + b.y2) / 2.0,
+                                        w: b.x2 - b.x1,
+                                        h: b.y2 - b.y1,
+                                        angle_deg: 0.0,
+                                        method_used: 'BBOX_FALLBACK'
+                                    };
+                                }
+                                const newObbId = 'obb_' + Date.now();
+                                window.annotationCore.annotations.objects.push({
+                                    id: newObbId,
+                                    type: 'obb',
+                                    label: currentClass,
+                                    points: corners,
+                                    angle_deg: obbData.angle_deg || 0.0,
+                                    obb: obbData
+                                });
+                                syncAnnotationCoreAfterAdd(newObbId);
+                                showToast(`AI OBB Generated! (θ=${(obbData.angle_deg || 0).toFixed(1)}° via ${obbData.method_used || 'AI'})`, 3000);
                             }
-                            const newObbId = 'obb_' + Date.now();
-                            window.annotationCore.annotations.objects.push({
-                                id: newObbId,
-                                type: 'obb',
-                                label: currentClass,
-                                points: corners,
-                                angle_deg: obbData.angle_deg || 0.0,
-                                obb: obbData
-                            });
-                            window.annotationCore.selectedObjectId = newObbId;
-                            if (window.annotationCore.annotator && window.annotationCore.annotator.syncControlsWithSelected) {
-                                window.annotationCore.annotator.syncControlsWithSelected();
-                            }
-                            window.annotationCore.saveAnnotations();
-                            if (window.annotationCore.annotator && window.annotationCore.annotator.updateSidebarList) {
-                                window.annotationCore.annotator.updateSidebarList();
-                            }
-                            window.annotationCore.render();
-                            showToast(`AI OBB Generated! (θ=${(obbData.angle_deg || 0).toFixed(1)}° via ${obbData.method_used || 'AI'})`, 3000);
                         } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                             if (isInteractiveMode) {
                                 positiveExampleBboxes = [res.bbox];
@@ -2911,20 +2970,9 @@
                     window.suggestionBboxes = suggestionBboxes;
 
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
-                        let polyPoints = acc.polygon;
-                        if (!polyPoints || polyPoints.length < 3) {
-                            const b = acc.box;
-                            polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                        }
-                        window.annotationCore.annotations.objects.push({
-                            id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                            type: 'polygon',
-                            label: acc.label,
-                            polygon: polyPoints,
-                            holes: acc.holes || []
-                        });
-                        window.annotationCore.saveAnnotations();
-                        window.annotationCore.render();
+                        const newObj = buildAnnotationObjectFromPrediction(acc, acc.label);
+                        window.annotationCore.annotations.objects.push(newObj);
+                        syncAnnotationCoreAfterAdd(newObj.id);
                     } else {
                         bboxes.push({ x1: acc.box[0], y1: acc.box[1], x2: acc.box[2], y2: acc.box[3], label: acc.label, id: self.crypto.randomUUID() });
                         saveStateToHistory(); selectedBboxIndex = bboxes.length - 1; redrawStaticCanvas(); renderBboxList(); renderClassList();
@@ -2960,18 +3008,9 @@
                     const res = interactivePreviewBboxes[targetBoxIndex]; const b = res.box;
 
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
-                        let polyPoints = res.polygon;
-                        if (!polyPoints || polyPoints.length < 3) {
-                            polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                        }
-                        window.annotationCore.annotations.objects.push({
-                            id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                            type: 'polygon',
-                            label: res.label || activeClass,
-                            polygon: polyPoints,
-                            holes: res.holes || []
-                        });
-                        window.annotationCore.saveAnnotations();
+                        const newObj = buildAnnotationObjectFromPrediction(res, res.label || activeClass);
+                        window.annotationCore.annotations.objects.push(newObj);
+                        syncAnnotationCoreAfterAdd(newObj.id);
                     } else {
                         bboxes.push({ x1: b[0], y1: b[1], x2: b[2], y2: b[3], label: res.label || activeClass, id: generateUUID() });
                         saveStateToHistory(); renderBboxList(); renderClassList();
@@ -3026,7 +3065,7 @@
         });
 
         $(document).on('mousemove', function(e) {
-            if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode) return;
+            if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode && interactivePreviewBboxes.length === 0) return;
             if (isRequestingAnimationFrame) return;
             isRequestingAnimationFrame = true;
 
@@ -3665,20 +3704,12 @@
             let acceptedCount = 0; const remainingSuggestions = [];
 
             if ("{{ video_entity.annotation_type }}" !== "detection") {
+                let lastObjId = null;
                 suggestionBboxes.forEach(sug => {
                     if (sug.score >= threshold) {
-                        let polyPoints = sug.polygon;
-                        if (!polyPoints || polyPoints.length < 3) {
-                            const b = sug.box;
-                            polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                        }
-                        window.annotationCore.annotations.objects.push({
-                            id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                            type: 'polygon',
-                            label: sug.label,
-                            polygon: polyPoints,
-                            holes: sug.holes || []
-                        });
+                        const newObj = buildAnnotationObjectFromPrediction(sug, sug.label);
+                        window.annotationCore.annotations.objects.push(newObj);
+                        lastObjId = newObj.id;
                         acceptedCount++;
                     } else {
                         remainingSuggestions.push(sug);
@@ -3687,8 +3718,7 @@
                 if (acceptedCount > 0) {
                     suggestionBboxes = remainingSuggestions;
                     window.suggestionBboxes = suggestionBboxes;
-                    window.annotationCore.saveAnnotations();
-                    window.annotationCore.render();
+                    syncAnnotationCoreAfterAdd(lastObjId);
                     showToast(`Accepted ${acceptedCount} suggestions.`, 2000);
                 } else {
                     showToast('No suggestions visible.', 2000);
@@ -3717,29 +3747,22 @@
             let addedCount = 0; const remainingPreviews = [];
 
             if ("{{ video_entity.annotation_type }}" !== "detection") {
+                let lastObjId = null;
                 interactivePreviewBboxes.forEach(res => {
                     if (res.score >= threshold) {
-                        let polyPoints = res.polygon;
-                        if (!polyPoints || polyPoints.length < 3) {
-                            const b = res.box;
-                            polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                        }
-                        window.annotationCore.annotations.objects.push({
-                            id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                            type: 'polygon',
-                            label: currentClass,
-                            polygon: polyPoints,
-                            holes: res.holes || []
-                        });
+                        const newObj = buildAnnotationObjectFromPrediction(res, res.label || currentClass);
+                        window.annotationCore.annotations.objects.push(newObj);
+                        lastObjId = newObj.id;
                         addedCount++;
                     } else { remainingPreviews.push(res); }
                 });
                 if (addedCount > 0) {
                     interactivePreviewBboxes = remainingPreviews;
-                    window.annotationCore.saveAnnotations();
-                    window.annotationCore.render();
+                    syncAnnotationCoreAfterAdd(lastObjId);
                     showToast(`${addedCount} entities added.`, 2000);
                     clearInteractiveSession();
+                } else {
+                    showToast('No visible entities.', 2000);
                 }
                 return;
             }

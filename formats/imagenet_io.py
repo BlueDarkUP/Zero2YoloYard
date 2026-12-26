@@ -158,6 +158,20 @@ def _frame_class(frame: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _safe_path_segment(name: str, fallback: str = "unknown") -> str:
+    cleaned = str(name or "").replace("\\", "_").replace("/", "_").replace(":", "_").replace("\x00", "")
+    cleaned = cleaned.replace("..", "_").strip(" .")
+    return cleaned or fallback
+
+
+def _safe_join_under(base_dir: str, *parts: str) -> str:
+    abs_base = os.path.abspath(base_dir)
+    target = os.path.abspath(os.path.join(abs_base, *parts))
+    if os.path.commonpath([abs_base, target]) != abs_base:
+        raise ValueError(f"Path traversal blocked: {parts!r}")
+    return target
+
+
 class ImageNetExporter(BaseFormatExporter):
     key = "imagenet"
     display_name = "ImageNet (class folders)"
@@ -165,15 +179,18 @@ class ImageNetExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        from .base import is_multi_video, unique_frame_stem
         save_media = bool(options.get("save_media", True))
         os.makedirs(export_dir, exist_ok=True)
+        multi = is_multi_video(frames_data)
         classes_used = set()
         for idx, frame_info in enumerate(frames_data):
             cls = _frame_class(frame_info)
             if not cls:
                 continue
-            classes_used.add(cls)
-            target_dir = os.path.join(export_dir, cls)
+            safe_cls = _safe_path_segment(cls)
+            classes_used.add(safe_cls)
+            target_dir = _safe_join_under(export_dir, safe_cls)
             os.makedirs(target_dir, exist_ok=True)
             if not save_media:
                 continue
@@ -187,10 +204,11 @@ class ImageNetExporter(BaseFormatExporter):
                     image_path = None
             if image_path and os.path.exists(image_path):
                 ext = os.path.splitext(image_path)[1].lower() or ".jpg"
-                dest = os.path.join(target_dir, f"{int(frame_info.get('frame_number', idx)):08d}{ext}")
+                stem = unique_frame_stem(frame_info, idx, multi_video=multi, pad=8, prefix="")
+                dest = _safe_join_under(target_dir, f"{stem}{ext}")
                 if not os.path.exists(dest):
                     shutil.copy2(image_path, dest)
-        with open(os.path.join(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
+        with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
 
 
@@ -201,9 +219,11 @@ class ImageNetTxtExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        from .base import is_multi_video, unique_frame_stem
         save_media = bool(options.get("save_media", True))
-        images_dir = os.path.join(export_dir, "images")
+        images_dir = _safe_join_under(export_dir, "images")
         os.makedirs(images_dir, exist_ok=True)
+        multi = is_multi_video(frames_data)
         lines = []
         classes = []
         for idx, frame_info in enumerate(frames_data):
@@ -220,9 +240,10 @@ class ImageNetTxtExporter(BaseFormatExporter):
                                                              int(frame_info.get("frame_number", idx)))
                 except Exception:
                     image_path = None
-            rel = f"images/{int(frame_info.get('frame_number', idx)):08d}.jpg"
+            stem = unique_frame_stem(frame_info, idx, multi_video=multi, pad=8, prefix="")
+            rel = f"images/{stem}.jpg"
             if save_media and image_path and os.path.exists(image_path):
-                shutil.copy2(image_path, os.path.join(export_dir, rel))
+                shutil.copy2(image_path, _safe_join_under(export_dir, "images", f"{stem}.jpg"))
             lines.append(f"{rel} {cls}")
-        with open(os.path.join(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
+        with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))

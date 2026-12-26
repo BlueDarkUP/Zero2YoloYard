@@ -138,6 +138,8 @@ class ViaExporter(BaseFormatExporter):
         save_media = bool(options.get("save_media", True))
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
+        from .base import is_multi_video, unique_frame_stem
+        multi = is_multi_video(frames_data)
         metadata = {}
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
@@ -148,7 +150,9 @@ class ViaExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            filename = os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"
+            ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
+            filename = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
+                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
             if save_media and image_path and os.path.exists(image_path):
                 dest = os.path.join(export_dir, "images", filename)
                 if not os.path.exists(dest):
@@ -328,10 +332,12 @@ class SuperviselyExporter(BaseFormatExporter):
         with open(os.path.join(export_dir, "meta.json"), "w", encoding="utf-8") as fh:
             json.dump({"classes": [{"title": name, "shape": "any"} for name in class_list]},
                       fh, indent=2)
+        from .base import is_multi_video, unique_frame_stem
+        multi = is_multi_video(frames_data)
         schema = options.get("attribute_schemas") or {}
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            stem = f"{frame_number:06d}"
+            stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
             image_path = frame_info.get("image_path")
             if not image_path:
                 try:
@@ -459,6 +465,8 @@ class CsvExporter(BaseFormatExporter):
         save_media = bool(options.get("save_media", True))
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
+        from .base import is_multi_video, unique_frame_stem
+        multi = is_multi_video(frames_data)
         rows = []
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
@@ -469,7 +477,9 @@ class CsvExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            name = os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"
+            ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
+            name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
+                    if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
             if save_media and image_path and os.path.exists(image_path):
                 dest = os.path.join(export_dir, "images", name)
                 if not os.path.exists(dest):
@@ -571,6 +581,8 @@ class Z2YYJsonExporter(BaseFormatExporter):
             "attribute_schemas": options.get("attribute_schemas") or {},
             "frames": [],
         }
+        from .base import is_multi_video, unique_frame_stem
+        multi = is_multi_video(frames_data)
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             ann = frame_info.get("annotations")
@@ -587,13 +599,16 @@ class Z2YYJsonExporter(BaseFormatExporter):
                 except Exception:
                     image_path = None
             if image_path and os.path.exists(image_path):
-                image_name = f"images/{frame_number:06d}{os.path.splitext(image_path)[1].lower() or '.jpg'}"
+                stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
+                image_name = f"images/{stem}{os.path.splitext(image_path)[1].lower() or '.jpg'}"
                 if save_media:
                     dest = os.path.join(export_dir, image_name)
                     if not os.path.exists(dest):
                         shutil.copy2(image_path, dest)
             payload["frames"].append({
-                "frame_number": frame_number,
+                "frame_number": idx if multi else frame_number,
+                "source_frame_number": frame_number,
+                "video_uuid": frame_info.get("video_uuid"),
                 "width": int(frame_info.get("width") or 0),
                 "height": int(frame_info.get("height") or 0),
                 "image": image_name,

@@ -98,6 +98,20 @@ class CityscapesImporter(BaseImporter):
                             metadata={"json_count": len(json_files), "root": root})
 
 
+def _safe_path_segment(name: str, fallback: str = "default") -> str:
+    cleaned = str(name or "").replace("\\", "_").replace("/", "_").replace(":", "_").replace("\x00", "")
+    cleaned = cleaned.replace("..", "_").strip(" .")
+    return cleaned or fallback
+
+
+def _safe_join_under(base_dir: str, *parts: str) -> str:
+    abs_base = os.path.abspath(base_dir)
+    target = os.path.abspath(os.path.join(abs_base, *parts))
+    if os.path.commonpath([abs_base, target]) != abs_base:
+        raise ValueError(f"Path traversal blocked: {parts!r}")
+    return target
+
+
 class CityscapesExporter(BaseFormatExporter):
     key = "cityscapes"
     display_name = "Cityscapes (gtFine polygons + leftImg8bit)"
@@ -106,14 +120,16 @@ class CityscapesExporter(BaseFormatExporter):
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
         from annotation_model import AnnotationData
-        split = options.get("split_name") or "train"
-        city = options.get("city") or "z2yy"
-        gt_dir = os.path.join(export_dir, "gtFine", split, city)
-        img_dir = os.path.join(export_dir, "leftImg8bit", split, city)
+        from .base import is_multi_video, unique_frame_stem
+        split = _safe_path_segment(options.get("split_name") or "train", "train")
+        city = _safe_path_segment(options.get("city") or "z2yy", "z2yy")
+        gt_dir = _safe_join_under(export_dir, "gtFine", split, city)
+        img_dir = _safe_join_under(export_dir, "leftImg8bit", split, city)
         os.makedirs(gt_dir, exist_ok=True)
         save_media = bool(options.get("save_media", True))
         if save_media:
             os.makedirs(img_dir, exist_ok=True)
+        multi = is_multi_video(frames_data)
         # Cityscapes label colors (approximate CVAT/datumaro colors for common classes)
         colors = {
             "road": [128, 64, 128], "sidewalk": [244, 35, 232], "building": [70, 70, 70],
@@ -126,7 +142,8 @@ class CityscapesExporter(BaseFormatExporter):
         }
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            stem = f"{city}_{frame_number:06d}"
+            fstem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
+            stem = f"{city}_{fstem}"
             objects = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -151,7 +168,7 @@ class CityscapesExporter(BaseFormatExporter):
                 "imgWidth": int(frame_info.get("width") or 0),
                 "objects": objects,
             }
-            with open(os.path.join(gt_dir, stem + "_gtFine_polygons.json"), "w", encoding="utf-8") as fh:
+            with open(_safe_join_under(gt_dir, stem + "_gtFine_polygons.json"), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh)
             if save_media:
                 image_path = frame_info.get("image_path")
@@ -162,10 +179,10 @@ class CityscapesExporter(BaseFormatExporter):
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
-                    dest = os.path.join(img_dir, stem + "_leftImg8bit.png")
+                    dest = _safe_join_under(img_dir, stem + "_leftImg8bit.png")
                     if not os.path.exists(dest):
                         shutil.copy2(image_path, dest)
-        with open(os.path.join(export_dir, "label_colors.txt"), "w", encoding="utf-8") as fh:
+        with open(_safe_join_under(export_dir, "label_colors.txt"), "w", encoding="utf-8") as fh:
             for name in class_list:
                 color = colors.get(name)
                 if color:

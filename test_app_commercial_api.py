@@ -267,12 +267,15 @@ class TestAppCommercialAPI(unittest.TestCase):
         self.client.post('/api/auth/logout')
 
     def test_07_unauthenticated_views_and_context(self):
-        # 1. Unauthenticated GET / must return 200 and show Sign In, not fake admin
+        # 1. Unauthenticated GET / must redirect (302) to /login under global auth guard
         res_root = self.client.get('/')
-        self.assertEqual(res_root.status_code, 200)
-        root_html = res_root.get_data(as_text=True)
-        self.assertIn('Sign In', root_html)
-        self.assertNotIn('userNavDropdown', root_html)
+        self.assertEqual(res_root.status_code, 302)
+        self.assertIn('/login', res_root.headers.get('Location', ''))
+        res_login_page = self.client.get('/login')
+        self.assertEqual(res_login_page.status_code, 200)
+        login_html = res_login_page.get_data(as_text=True)
+        self.assertIn('Sign In', login_html)
+        self.assertNotIn('userNavDropdown', login_html)
 
         # 2. Login as reviewer
         self.client.post('/api/auth/login', json={'username': 'reviewer', 'password': 'reviewer123'})

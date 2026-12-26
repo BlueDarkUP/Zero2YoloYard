@@ -317,6 +317,8 @@ class KittiExporter(BaseFormatExporter):
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
         from annotation_model import AnnotationData
+        from .base import is_multi_video, unique_frame_stem
+        multi = is_multi_video(frames_data)
         label_dir = os.path.join(export_dir, "label_2")
         image_dir = os.path.join(export_dir, "image_2")
         os.makedirs(label_dir, exist_ok=True)
@@ -326,7 +328,8 @@ class KittiExporter(BaseFormatExporter):
         max_frame = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            max_frame = max(max_frame, frame_number)
+            max_frame = max(max_frame, idx if multi else frame_number)
+            stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
             lines = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -336,7 +339,7 @@ class KittiExporter(BaseFormatExporter):
                     line = _object_to_kitti_line(obj, self.mode)
                     if line:
                         lines.append(line)
-            with open(os.path.join(label_dir, f"{frame_number:06d}.txt"), "w", encoding="utf-8") as fh:
+            with open(os.path.join(label_dir, f"{stem}.txt"), "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines))
             if save_media:
                 image_path = frame_info.get("image_path")
@@ -348,7 +351,7 @@ class KittiExporter(BaseFormatExporter):
                         image_path = None
                 if image_path and os.path.exists(image_path):
                     ext = os.path.splitext(image_path)[1].lower() or ".png"
-                    dest = os.path.join(image_dir, f"{frame_number:06d}{ext}")
+                    dest = os.path.join(image_dir, f"{stem}{ext}")
                     if not os.path.exists(dest):
                         shutil.copy2(image_path, dest)
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:

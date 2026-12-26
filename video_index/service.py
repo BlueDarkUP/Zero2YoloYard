@@ -50,7 +50,9 @@ class VideoIndexService:
 
     # ---------- paths ----------
     def index_dir(self, video_uuid: str) -> str:
-        return os.path.join(config.STORAGE_DIR, "video_index", video_uuid)
+        import file_storage
+        safe_uuid = file_storage.validate_safe_id(video_uuid, "video_uuid")
+        return file_storage.safe_join(os.path.join(config.STORAGE_DIR, "video_index"), safe_uuid)
 
     def default_video_path(self, video_uuid: str) -> str:
         import file_storage
@@ -337,7 +339,7 @@ class VideoIndexService:
         import database
         summary = self.build_index(video_uuid, video_path=video_path)
         frame_count = int(summary.get("frame_count") or 0)
-        database.bulk_create_video_frames(video_uuid, frame_count)
+        database.bulk_create_video_frames(video_uuid, frame_count, preserve_annotations=True)
         database.update_video_status(video_uuid, "READY")
         database.set_video_index_status(video_uuid, "READY")
         return {

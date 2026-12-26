@@ -283,8 +283,14 @@ class DiskChunkCache:
         self.hits = 0
         self.misses = 0
 
+    def _safe_video_dir(self, video_uuid: str) -> str:
+        import file_storage
+        safe_uuid = file_storage.validate_safe_id(video_uuid, "video_uuid")
+        return file_storage.safe_join(self.root_dir, safe_uuid)
+
     def _path(self, video_uuid: str, chunk_index: int) -> str:
-        return os.path.join(self.root_dir, video_uuid, f"chunk_{int(chunk_index):07d}.z2c")
+        import file_storage
+        return file_storage.safe_join(self._safe_video_dir(video_uuid), f"chunk_{int(chunk_index):07d}.z2c")
 
     def get(self, video_uuid: str, chunk_index: int) -> Optional[bytes]:
         path = self._path(video_uuid, chunk_index)
@@ -354,7 +360,7 @@ class DiskChunkCache:
                     pass
 
     def invalidate_video(self, video_uuid: str) -> None:
-        target = os.path.join(self.root_dir, video_uuid)
+        target = self._safe_video_dir(video_uuid)
         import shutil
         if os.path.isdir(target):
             shutil.rmtree(target, ignore_errors=True)

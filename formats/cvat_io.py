@@ -685,6 +685,8 @@ class CvatXmlExporter(BaseFormatExporter):
                     if shape_elem is not None:
                         track.append(shape_elem)
         else:
+            from .base import is_multi_video, unique_frame_stem
+            multi = is_multi_video(frames_data)
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
                 width = int(frame_info.get("width") or options.get("width") or 0)
@@ -692,9 +694,11 @@ class CvatXmlExporter(BaseFormatExporter):
                 image_path = _frame_path(frame_info)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
-                name = os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"
+                ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
+                name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
+                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
                 image_elem = ET.SubElement(root, "image", {
-                    "id": str(frame_number), "name": name,
+                    "id": str(idx if multi else frame_number), "name": name,
                     "width": str(width or 0), "height": str(height or 0),
                 })
                 if save_media and image_path and os.path.exists(image_path):
@@ -764,29 +768,35 @@ class CvatJsonExporter(BaseFormatExporter):
                         track["shapes"].append(shape)
             payload["tracks"] = list(tracks.values())
         else:
+            from .base import is_multi_video, unique_frame_stem
+            multi = is_multi_video(frames_data)
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
+                out_frame_id = idx if multi else frame_number
                 image_path = _frame_path(frame_info)
                 width = int(frame_info.get("width") or 0)
                 height = int(frame_info.get("height") or 0)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
+                ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
+                name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
+                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
                 payload["images"].append({
-                    "id": frame_number,
-                    "name": os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg",
+                    "id": out_frame_id,
+                    "name": name,
                     "width": width, "height": height,
                 })
                 for obj in _objects(frame_info):
                     shape = _object_to_json(obj)
                     if shape is not None:
-                        shape["frame"] = frame_number
+                        shape["frame"] = out_frame_id
                         payload["shapes"].append(shape)
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)
                 if isinstance(ann, AnnotationData):
                     for cls in ann.classifications:
-                        payload["tags"].append({"label": cls, "frame": frame_number})
+                        payload["tags"].append({"label": cls, "frame": out_frame_id})
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
 
