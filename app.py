@@ -188,18 +188,25 @@ def get_current_user():
 def enforce_global_auth():
     path = request.path or '/'
 
-    # CSRF Origin/Referer protection on state-changing requests
+    # CSRF Origin/Referer protection on state-changing requests (including Origin: null)
     if request.method in _STATE_CHANGING_METHODS:
         from urllib.parse import urlparse
-        origin = request.headers.get('Origin') or ''
-        referer = request.headers.get('Referer') or ''
-        source = origin or referer
-        if source:
-            parsed_src = urlparse(source)
-            src_host = (parsed_src.netloc or '').strip().lower()
-            req_host = (request.host or '').strip().lower()
-            if src_host and req_host and src_host != req_host:
+        origin = request.headers.get('Origin')
+        referer = request.headers.get('Referer')
+        req_host = (request.host or '').strip().lower()
+        if origin is not None:
+            o_val = origin.strip()
+            if not o_val or o_val.lower() == 'null':
                 return jsonify({'success': False, 'message': 'Cross-origin request blocked (CSRF protection).'}), 403
+            src_host = (urlparse(o_val).netloc or '').strip().lower()
+            if not src_host or (req_host and src_host != req_host):
+                return jsonify({'success': False, 'message': 'Cross-origin request blocked (CSRF protection).'}), 403
+        elif referer is not None:
+            r_val = referer.strip()
+            if r_val:
+                src_host = (urlparse(r_val).netloc or '').strip().lower()
+                if not src_host or (req_host and src_host != req_host):
+                    return jsonify({'success': False, 'message': 'Cross-origin request blocked (CSRF protection).'}), 403
 
     # Always-public auth & static routes
     if path in ('/login', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/favicon.ico'):
@@ -1118,10 +1125,16 @@ def save_frame_annotations():
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if not isinstance(parsed_ann, dict):
             return jsonify({'success': False, 'message': 'Invalid annotations_json: expected a JSON object.'}), 400
-        if 'objects' in parsed_ann and not isinstance(parsed_ann['objects'], list):
-            return jsonify({'success': False, 'message': "Invalid annotations_json: 'objects' must be a list."}), 400
-        if 'classifications' in parsed_ann and not isinstance(parsed_ann['classifications'], list):
-            return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
+        if 'objects' in parsed_ann:
+            if not isinstance(parsed_ann['objects'], list):
+                return jsonify({'success': False, 'message': "Invalid annotations_json: 'objects' must be a list."}), 400
+            if any(not isinstance(o, dict) for o in parsed_ann['objects']):
+                return jsonify({'success': False, 'message': "Invalid annotations_json: every item in 'objects' must be a JSON object."}), 400
+        if 'classifications' in parsed_ann:
+            if not isinstance(parsed_ann['classifications'], list):
+                return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
+            if any(not isinstance(c, str) or not c.strip() for c in parsed_ann['classifications']):
+                return jsonify({'success': False, 'message': "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}), 400
         from annotation_model import AnnotationData
         try:
             ann = AnnotationData.from_dict(parsed_ann)
@@ -1316,6 +1329,9 @@ def api_auth_logout():
     auth = request.headers.get('Authorization', '')
     if auth.startswith('Bearer '):
         auth_tokens.revoke_auth_token(auth[7:].strip(), config.STORAGE_DIR)
+    user = session.get('user') or get_current_user()
+    if isinstance(user, dict) and user.get('username'):
+        auth_tokens.revoke_all_user_tokens(user['username'], config.STORAGE_DIR)
     session.pop('user', None)
     if request.method == 'POST' or request.is_json:
         return jsonify({'success': True, 'message': 'Logged out.'})

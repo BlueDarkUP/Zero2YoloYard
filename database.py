@@ -273,6 +273,27 @@ def migrate_db():
                     {"u": u[0], "p": u[1], "d": u[2], "r": u[3], "e": u[4], "a": u[5], "mcp": u[6], "c": u[7]}
                 )
 
+        # Upgrade-safe migration: flag any legacy accounts still using factory default passwords
+        _default_credentials = (
+            ('admin', 'admin123'),
+            ('reviewer', 'reviewer123'),
+            ('annotator', 'annotator123'),
+        )
+        for def_user, def_pass in _default_credentials:
+            u_row = conn.execute(
+                text("SELECT user_id, password_hash, COALESCE(must_change_password, 0) FROM users WHERE username = :u"),
+                {"u": def_user}
+            ).fetchone()
+            if u_row and u_row[2] == 0:
+                try:
+                    if check_password_hash(u_row[1], def_pass):
+                        conn.execute(
+                            text("UPDATE users SET must_change_password = 1 WHERE user_id = :id"),
+                            {"id": u_row[0]}
+                        )
+                except Exception:
+                    pass
+
         conn.execute(text('''
                           CREATE TABLE IF NOT EXISTS frame_labels
                           (
@@ -623,6 +644,27 @@ def init_db():
                           )
                           '''))
 
+        # Upgrade-safe migration: flag any legacy accounts still using factory default passwords
+        _default_credentials = (
+            ('admin', 'admin123'),
+            ('reviewer', 'reviewer123'),
+            ('annotator', 'annotator123'),
+        )
+        for def_user, def_pass in _default_credentials:
+            u_row = conn.execute(
+                text("SELECT user_id, password_hash, COALESCE(must_change_password, 0) FROM users WHERE username = :u"),
+                {"u": def_user}
+            ).fetchone()
+            if u_row and u_row[2] == 0:
+                try:
+                    if check_password_hash(u_row[1], def_pass):
+                        conn.execute(
+                            text("UPDATE users SET must_change_password = 1 WHERE user_id = :id"),
+                            {"id": u_row[0]}
+                        )
+                except Exception:
+                    pass
+
         conn.execute(text('''
                           CREATE TABLE IF NOT EXISTS frame_labels
                           (
@@ -853,10 +895,16 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                 return {"success": False, "message": f"Invalid annotations_json: {exc}"}
             if not isinstance(parsed, dict):
                 return {"success": False, "message": "Invalid annotations_json: expected a JSON object."}
-            if 'objects' in parsed and not isinstance(parsed['objects'], list):
-                return {"success": False, "message": "Invalid annotations_json: 'objects' must be a list."}
-            if 'classifications' in parsed and not isinstance(parsed['classifications'], list):
-                return {"success": False, "message": "Invalid annotations_json: 'classifications' must be a list."}
+            if 'objects' in parsed:
+                if not isinstance(parsed['objects'], list):
+                    return {"success": False, "message": "Invalid annotations_json: 'objects' must be a list."}
+                if any(not isinstance(o, dict) for o in parsed['objects']):
+                    return {"success": False, "message": "Invalid annotations_json: every item in 'objects' must be a JSON object."}
+            if 'classifications' in parsed:
+                if not isinstance(parsed['classifications'], list):
+                    return {"success": False, "message": "Invalid annotations_json: 'classifications' must be a list."}
+                if any(not isinstance(c, str) or not c.strip() for c in parsed['classifications']):
+                    return {"success": False, "message": "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}
         try:
             ann_data = AnnotationData.from_dict(parsed)
         except (TypeError, ValueError) as exc:

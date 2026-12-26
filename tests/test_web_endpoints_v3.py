@@ -16,13 +16,14 @@ import file_storage
 from formats import get_exporter
 from tests.helpers import (
     cleanup_description, cleanup_video, create_frame_project, create_indexed_project,
-    make_frame_images, sample_annotations, unique_desc,
+    ensure_test_user_ready, make_frame_images, sample_annotations, unique_desc,
 )
 
 
 class TestNewWebEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ensure_test_user_ready('admin')
         cls.client = application.app.test_client()
         cls.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
         cls.tmp = tempfile.mkdtemp(prefix='z2yy_web_')

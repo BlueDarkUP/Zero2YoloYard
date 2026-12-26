@@ -23,7 +23,7 @@ import database
 import file_storage
 from annotation_model import AnnotationData, AnnotationObject
 from formats import get_exporter
-from tests.helpers import cleanup_video, create_frame_project, unique_desc
+from tests.helpers import cleanup_video, create_frame_project, ensure_test_user_ready, unique_desc
 from video_index.decoder import DiskChunkCache
 
 
@@ -31,6 +31,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         application.app.config['TESTING'] = True
+        ensure_test_user_ready('admin', 'reviewer', 'annotator')
         cls.tmp = tempfile.mkdtemp(prefix='z2yy_p0_')
         cls.created_videos = []
         cls.video_a = create_frame_project(unique_desc('z2yy_p0_a'), frames=4)
@@ -500,6 +501,102 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
                 self.assertNotIn('day_scene', yaml_text)
                 self.assertNotIn('person_kp', yaml_text)
                 # All 3 frames (including 2 background frames) must be exported
+                img_files = [n for n in names if n.startswith('images/train/') and n.endswith('.jpg')]
+                self.assertEqual(len(img_files), 3)
+        finally:
+            file_storage.delete_dataset_files(ds_uuid)
+            database.delete_dataset(ds_uuid)
+
+    def test_legacy_default_password_migration_sets_must_change_flag(self):
+        # Simulate legacy DB where default 'admin' password has must_change_password=0
+        try:
+            with database.engine.begin() as conn:
+                conn.execute(database.text("UPDATE users SET must_change_password = 0 WHERE username = 'admin'"))
+            database.init_db()
+            admin = database.get_user_by_username('admin')
+            self.assertEqual(admin.get('must_change_password'), 1)
+        finally:
+            ensure_test_user_ready('admin', 'reviewer', 'annotator')
+
+    def test_malformed_element_objects_null_item_returns_400_preserves_existing(self):
+        c = self._new_client()
+        c.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
+        good_ann = AnnotationData(objects=[
+            AnnotationObject(id='keep1', type='bbox', label='car', bbox=[10, 10, 40, 40])
+        ])
+        self.assertEqual(c.post('/saveFrameAnnotations', json={
+            'video_uuid': self.video_a,
+            'frame_number': 2,
+            'annotations_json': good_ann.to_json(),
+        }).status_code, 200)
+
+        for bad in ('{"objects":[null]}', '{"objects":[123]}', '{"classifications":[null]}', '{"classifications":[""]}'):
+            res = c.post('/saveFrameAnnotations', json={
+                'video_uuid': self.video_a,
+                'frame_number': 2,
+                'annotations_json': bad,
+            })
+            self.assertEqual(res.status_code, 400, f"Expected 400 for {bad}")
+            self.assertFalse(res.get_json()['success'])
+
+        kept = database.get_frame_annotations(self.video_a, 2)
+        self.assertEqual(len(kept['objects']), 1)
+        self.assertEqual(kept['objects'][0]['id'], 'keep1')
+
+    def test_session_only_logout_revokes_previous_bearer_tokens_and_origin_null_csrf(self):
+        # 1. Mint a bearer token via login A
+        c_tok = self._new_client()
+        tok_resp = c_tok.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
+        token = tok_resp.get_json()['token']
+        hdr = {'Authorization': f'Bearer {token}'}
+
+        # 2. Separate browser session logs in B and logs out WITHOUT presenting the bearer token
+        c_sess = self._new_client()
+        self.assertEqual(c_sess.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'}).status_code, 200)
+        self.assertEqual(c_sess.post('/api/auth/logout').status_code, 200)
+
+        # 3. Previously minted bearer token MUST now be rejected with 401
+        c_verify = self._new_client()
+        self.assertEqual(c_verify.get('/api/users', headers=hdr).status_code, 401)
+
+        # 4. Origin: null cross-origin POST MUST be blocked with 403
+        self.assertEqual(c_verify.post('/api/auth/login', json={}, headers={'Origin': 'null'}).status_code, 403)
+
+    def test_obb_export_includes_background_and_excludes_empty_or_cls_labels(self):
+        vu = create_frame_project(unique_desc('z2yy_p0_obb'), frames=3, annotation_type='obb')
+        self.created_videos.append(vu)
+        import cv2
+        import numpy as np
+        img = np.zeros((64, 64, 3), dtype=np.uint8)
+        ok, buf = cv2.imencode('.jpg', img)
+        self.assertTrue(ok)
+        for fn in range(3):
+            file_storage.save_frame_image(vu, fn, buf.tobytes())
+        database.update_video_after_extraction_start(vu, 64, 64, 30.0, 3)
+
+        ann0 = AnnotationData(
+            objects=[
+                AnnotationObject(id='o1', type='obb', label='ship', points=[[10, 10], [40, 10], [40, 30], [10, 30]]),
+                AnnotationObject(id='e1', type='obb', label='', points=[[1, 1], [2, 1], [2, 2], [1, 2]]),
+                AnnotationObject(id='kp1', type='keypoint', label='kp_ignore', keypoints=[[5, 5, 2]]),
+            ],
+            classifications=['cls_ignore'],
+        )
+        database.save_frame_annotations(vu, 0, ann0.to_json())
+
+        ds_uuid = f'ds_{uuid.uuid4().hex[:8]}'
+        database.create_dataset_entry(ds_uuid, f'p0_obb_{ds_uuid}', json.dumps([vu]), 0.0, 0.0, 'yolo_obb')
+        try:
+            background_tasks.create_dataset_task(ds_uuid, [vu], 0.0, 0.0, export_format='yolo_obb')
+            zip_path = file_storage.get_dataset_zip_path(ds_uuid)
+            self.assertTrue(os.path.exists(zip_path))
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                names = set(zf.namelist())
+                yaml_text = zf.read('data.yaml').decode('utf-8')
+                self.assertIn('ship', yaml_text)
+                self.assertNotIn('cls_ignore', yaml_text)
+                self.assertNotIn('kp_ignore', yaml_text)
+                self.assertNotIn("''", yaml_text)
                 img_files = [n for n in names if n.startswith('images/train/') and n.endswith('.jpg')]
                 self.assertEqual(len(img_files), 3)
         finally:

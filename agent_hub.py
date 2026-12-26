@@ -317,7 +317,8 @@ def handle_get_current_user(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 )
 def handle_logout(args: Dict[str, Any]) -> Dict[str, Any]:
-    # Revoke any supplied, persisted, or HTTP Bearer token before clearing session
+    # Revoke any supplied, persisted, or HTTP Bearer token AND all user tokens issued before logout
+    active_user = resolve_agent_user(args)
     tokens_to_revoke = []
     if args:
         t = args.get("auth_token") or args.get("token")
@@ -327,8 +328,11 @@ def handle_logout(args: Dict[str, Any]) -> Dict[str, Any]:
         try:
             with open(AGENT_SESSION_FILE, 'r', encoding='utf-8') as f:
                 sdata = json.load(f)
-            if isinstance(sdata, dict) and sdata.get('token'):
-                tokens_to_revoke.append(str(sdata['token']).strip())
+            if isinstance(sdata, dict):
+                if sdata.get('token'):
+                    tokens_to_revoke.append(str(sdata['token']).strip())
+                if not active_user and sdata.get('username'):
+                    active_user = {'username': sdata['username']}
         except Exception:
             pass
     try:
@@ -337,12 +341,16 @@ def handle_logout(args: Dict[str, Any]) -> Dict[str, Any]:
             auth = request.headers.get('Authorization', '')
             if auth.startswith('Bearer '):
                 tokens_to_revoke.append(auth[7:].strip())
+            if not active_user and isinstance(session.get('user'), dict):
+                active_user = session['user']
             session.pop('user', None)
     except Exception:
         pass
     for tok in tokens_to_revoke:
         if tok:
             auth_tokens.revoke_auth_token(tok, config.STORAGE_DIR)
+    if isinstance(active_user, dict) and active_user.get('username'):
+        auth_tokens.revoke_all_user_tokens(active_user['username'], config.STORAGE_DIR)
     clear_agent_session()
     return {
         "authenticated": False,

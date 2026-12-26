@@ -11,6 +11,8 @@ class TestAppCommercialAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         main_app.app.config['TESTING'] = True
+        from tests.helpers import ensure_test_user_ready
+        ensure_test_user_ready('admin', 'reviewer', 'annotator')
         cls.client = main_app.app.test_client()
 
     def test_01_unauthenticated_access(self):

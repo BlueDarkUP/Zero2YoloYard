@@ -1035,11 +1035,12 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         all_labels = set()
         is_cls_export = export_format in ('yolo_cls', 'folder_class', 'imagenet', 'imagenet_txt')
         is_pose_export = 'pose' in str(export_format or '').lower()
+        is_obb_export = 'obb' in str(export_format or '').lower()
         is_detect_export = str(export_format or '').lower() in ('yolo_v8_detect', 'yolo_v11_detect', 'yolo_detect', 'coco_detection', 'pascal_voc_detection')
         include_background = (
             bool(export_options['include_background'])
             if 'include_background' in export_options
-            else bool(is_detect_export and settings_manager.load_settings().get('export_include_background', True))
+            else bool((is_detect_export or is_obb_export) and settings_manager.load_settings().get('export_include_background', True))
         )
         logging.info(f"Gathering frames from {len(video_uuids)} selected video(s)...")
         for video_uuid in video_uuids:
@@ -1097,9 +1098,13 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                                 continue
                             if is_pose_export and obj.type != 'keypoint':
                                 continue
+                            if is_obb_export and obj.type not in ('obb', 'bbox', 'polygon'):
+                                continue
+                            lbl = str(getattr(obj, 'label', '') or '').strip()
+                            if not lbl:
+                                continue
                             compat_objs.append(obj)
-                            if obj.label:
-                                all_labels.add(obj.label)
+                            all_labels.add(lbl)
                         if not compat_objs and not include_background:
                             continue
                         ann_data = AnnotationData(

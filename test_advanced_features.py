@@ -37,6 +37,8 @@ from exporters.base import partition_dataset_frames
 class TestAdvancedCommercialFeatures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from tests.helpers import ensure_test_user_ready
+        ensure_test_user_ready('admin')
         cls.client = main_app.app.test_client()
         cls.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
         cls.app_context = main_app.app.app_context()

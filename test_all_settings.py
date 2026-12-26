@@ -49,6 +49,8 @@ class TestReporter:
 
 reporter = TestReporter()
 client = app.test_client()
+from tests.helpers import ensure_test_user_ready
+ensure_test_user_ready('admin')
 client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
 
 try:

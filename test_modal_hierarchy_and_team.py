@@ -46,6 +46,8 @@ class TestModalHierarchyAndEndToEnd(unittest.TestCase):
         admin = database.get_user_by_username('admin')
         if not admin:
             database.create_user('admin', 'Admin@123', 'System Administrator', 'admin', 'admin@example.com')
+        from tests.helpers import ensure_test_user_ready
+        ensure_test_user_ready('admin')
         with self.client.session_transaction() as sess:
             sess['user'] = {'user_id': 1, 'username': 'admin', 'role': 'admin'}
 

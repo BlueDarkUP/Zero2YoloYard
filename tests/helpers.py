@@ -112,6 +112,18 @@ def sample_annotations(classifications=None):
     )
 
 
+def ensure_test_user_ready(*usernames):
+    """Clear must_change_password flag for automated test accounts (non-password-policy suites)."""
+    target_names = usernames or ('admin', 'reviewer', 'annotator')
+    from sqlalchemy import text
+    with database.engine.begin() as conn:
+        for uname in target_names:
+            conn.execute(
+                text("UPDATE users SET must_change_password = 0 WHERE username = :u"),
+                {"u": uname}
+            )
+
+
 def cleanup_video(video_uuid):
     if not video_uuid:
         return

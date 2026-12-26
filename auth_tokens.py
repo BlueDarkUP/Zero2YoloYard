@@ -15,7 +15,7 @@ DEFAULT_TTL_SECONDS = 86400 * 7  # 7 days
 
 _secret_cache: Dict[str, str] = {}
 _secret_lock = threading.Lock()
-_revoked_cache: Dict[str, Dict[str, float]] = {}
+_revoked_cache: Dict[str, Dict[str, Any]] = {}
 _revoked_lock = threading.Lock()
 
 
@@ -84,30 +84,47 @@ def _token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _load_revoked_tokens(storage_dir: str) -> Dict[str, float]:
+def _load_revocation_state(storage_dir: str) -> Dict[str, Dict[str, float]]:
     abs_dir = os.path.abspath(storage_dir or ".")
     now = time.time()
     cached = _revoked_cache.get(abs_dir)
     if cached is not None:
-        return {k: v for k, v in cached.items() if v > now}
+        return {
+            "tokens": {k: v for k, v in cached.get("tokens", {}).items() if v > now},
+            "users": dict(cached.get("users", {})),
+        }
     path = _revoked_path(abs_dir)
-    data: Dict[str, float] = {}
+    tokens: Dict[str, float] = {}
+    users: Dict[str, float] = {}
     if os.path.isfile(path):
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
             if isinstance(raw, dict):
-                data = {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and v > now}
+                if "tokens" in raw or "users" in raw:
+                    raw_tokens = raw.get("tokens") or {}
+                    raw_users = raw.get("users") or {}
+                    if isinstance(raw_tokens, dict):
+                        tokens = {str(k): float(v) for k, v in raw_tokens.items() if isinstance(v, (int, float)) and v > now}
+                    if isinstance(raw_users, dict):
+                        users = {str(k): float(v) for k, v in raw_users.items() if isinstance(v, (int, float))}
+                else:
+                    tokens = {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and v > now}
         except Exception:
-            data = {}
-    _revoked_cache[abs_dir] = data
-    return dict(data)
+            tokens = {}
+            users = {}
+    state = {"tokens": tokens, "users": users}
+    _revoked_cache[abs_dir] = state
+    return {"tokens": dict(tokens), "users": dict(users)}
 
 
-def _save_revoked_tokens(storage_dir: str, data: Dict[str, float]) -> None:
+def _save_revocation_state(storage_dir: str, state: Dict[str, Dict[str, float]]) -> None:
     abs_dir = os.path.abspath(storage_dir or ".")
     now = time.time()
-    pruned = {k: float(v) for k, v in data.items() if v > now}
+    pruned = {
+        "tokens": {k: float(v) for k, v in state.get("tokens", {}).items() if v > now},
+        "users": {k: float(v) for k, v in state.get("users", {}).items()},
+    }
     _revoked_cache[abs_dir] = pruned
     path = _revoked_path(abs_dir)
     os.makedirs(abs_dir, exist_ok=True)
@@ -144,9 +161,26 @@ def revoke_auth_token(token: str, storage_dir: str, exp: Optional[float] = None)
             pass
     digest = _token_digest(token)
     with _revoked_lock:
-        data = _load_revoked_tokens(storage_dir)
-        data[digest] = float(exp)
-        _save_revoked_tokens(storage_dir, data)
+        state = _load_revocation_state(storage_dir)
+        state["tokens"][digest] = float(exp)
+        _save_revocation_state(storage_dir, state)
+
+
+def revoke_all_user_tokens(username: str, storage_dir: str) -> None:
+    """Revoke every bearer token previously issued to username (used by session-only logout)."""
+    if not username or not isinstance(username, str):
+        return
+    with _revoked_lock:
+        state = _load_revocation_state(storage_dir)
+        prev = int(state["users"].get(username, 0))
+        state["users"][username] = float(max(int(time.time() * 1000), prev + 1))
+        _save_revocation_state(storage_dir, state)
+
+
+def get_user_revoked_before(username: str, storage_dir: str) -> int:
+    with _revoked_lock:
+        state = _load_revocation_state(storage_dir)
+        return int(state["users"].get(username, 0))
 
 
 def is_token_revoked(token: str, storage_dir: str) -> bool:
@@ -154,8 +188,8 @@ def is_token_revoked(token: str, storage_dir: str) -> bool:
         return True
     digest = _token_digest(token)
     with _revoked_lock:
-        data = _load_revoked_tokens(storage_dir)
-        exp = data.get(digest)
+        state = _load_revocation_state(storage_dir)
+        exp = state["tokens"].get(digest)
         return bool(exp is not None and exp > time.time())
 
 
@@ -164,12 +198,16 @@ def generate_auth_token(
     storage_dir: str,
     ttl_seconds: int = DEFAULT_TTL_SECONDS,
 ) -> str:
-    """Build an HMAC-SHA256 signed bearer token bound to user password hash suffix."""
+    """Build an HMAC-SHA256 signed bearer token bound to user password hash suffix and iat."""
     secret = get_secret_key(storage_dir).encode("utf-8")
+    username = user_dict.get("username") or ""
+    cutoff = get_user_revoked_before(username, storage_dir) if username else 0
+    iat = max(int(time.time() * 1000), cutoff + 1)
     payload = {
         "jti": secrets.token_hex(12),
+        "iat": iat,
         "uid": user_dict.get("user_id"),
-        "u": user_dict.get("username"),
+        "u": username,
         "exp": int(time.time()) + int(ttl_seconds),
         "ph": (user_dict.get("password_hash") or "")[-12:],
     }
@@ -221,6 +259,12 @@ def verify_auth_token(
     username = payload.get("u")
     if not username or not isinstance(username, str):
         return None
+
+    revoked_before = get_user_revoked_before(username, storage_dir)
+    if revoked_before > 0:
+        iat = payload.get("iat")
+        if not isinstance(iat, (int, float)) or int(iat) <= revoked_before:
+            return None
 
     user = user_loader(username)
     if not user or not user.get("is_active", 1):
