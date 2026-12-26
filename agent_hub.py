@@ -317,13 +317,33 @@ def handle_get_current_user(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 )
 def handle_logout(args: Dict[str, Any]) -> Dict[str, Any]:
-    clear_agent_session()
+    # Revoke any supplied, persisted, or HTTP Bearer token before clearing session
+    tokens_to_revoke = []
+    if args:
+        t = args.get("auth_token") or args.get("token")
+        if t:
+            tokens_to_revoke.append(str(t).strip())
+    if os.path.exists(AGENT_SESSION_FILE):
+        try:
+            with open(AGENT_SESSION_FILE, 'r', encoding='utf-8') as f:
+                sdata = json.load(f)
+            if isinstance(sdata, dict) and sdata.get('token'):
+                tokens_to_revoke.append(str(sdata['token']).strip())
+        except Exception:
+            pass
     try:
-        from flask import has_request_context, session
+        from flask import has_request_context, request, session
         if has_request_context():
+            auth = request.headers.get('Authorization', '')
+            if auth.startswith('Bearer '):
+                tokens_to_revoke.append(auth[7:].strip())
             session.pop('user', None)
     except Exception:
         pass
+    for tok in tokens_to_revoke:
+        if tok:
+            auth_tokens.revoke_auth_token(tok, config.STORAGE_DIR)
+    clear_agent_session()
     return {
         "authenticated": False,
         "message": "Agent logged out successfully. Session invalidated."
@@ -841,21 +861,23 @@ def handle_delete_foundation_model(args: Dict[str, Any]) -> Dict[str, Any]:
     if not rel_path or os.path.isabs(rel_path):
         raise ValueError("Refusing to delete unsafe model path.")
 
-    abs_base = os.path.abspath(config.BASE_DIR)
+    abs_base = os.path.realpath(config.BASE_DIR)
     allowed_roots = (
-        os.path.abspath(os.path.join(abs_base, "checkpoints")),
-        os.path.abspath(os.path.join(abs_base, "gkdt_engine")),
+        os.path.realpath(os.path.join(abs_base, "checkpoints")),
+        os.path.realpath(os.path.join(abs_base, "gkdt_engine")),
     )
     target = os.path.abspath(os.path.join(abs_base, rel_path))
+    real_target = os.path.realpath(target)
     in_allowed_root = False
     for root in allowed_roots:
         try:
-            if os.path.commonpath([root, target]) == root and target != root:
+            if (os.path.commonpath([root, target]) == root and target != root and
+                    os.path.commonpath([root, real_target]) == root and real_target != root):
                 in_allowed_root = True
                 break
         except ValueError:
             continue
-    if not in_allowed_root or target == abs_base:
+    if not in_allowed_root or target == abs_base or real_target == abs_base:
         raise ValueError("Refusing to delete unsafe model path.")
 
     deleted = False

@@ -659,11 +659,21 @@ class AnnotationData:
     def from_dict(data: Dict[str, Any]) -> 'AnnotationData':
         if not data or not isinstance(data, dict):
             return AnnotationData.empty()
-        objects = [AnnotationObject.from_dict(obj) for obj in data.get("objects", []) if isinstance(obj, dict)]
+        raw_objects = data.get("objects")
+        if raw_objects is None:
+            raw_objects = []
+        if not isinstance(raw_objects, list):
+            raise ValueError("Field 'objects' must be a list.")
+        raw_cls = data.get("classifications")
+        if raw_cls is None:
+            raw_cls = []
+        if not isinstance(raw_cls, list):
+            raise ValueError("Field 'classifications' must be a list.")
+        objects = [AnnotationObject.from_dict(obj) for obj in raw_objects if isinstance(obj, dict)]
         return AnnotationData(
             version=data.get("version", 1),
             objects=objects,
-            classifications=data.get("classifications", []),
+            classifications=raw_cls,
             is_ambiguous=bool(data.get("is_ambiguous", False)),
             frame_attributes=data.get("attributes")
         )

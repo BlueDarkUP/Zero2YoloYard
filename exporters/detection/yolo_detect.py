@@ -236,6 +236,8 @@ def process_frame_worker(args):
         class_indices = []
         track_ids = []
         for i, obj in enumerate(annotations.objects):
+            if getattr(obj, 'type', None) == 'keypoint':
+                continue
             if obj.label in class_map:
                 bbox = obj.get_bbox()
                 if not bbox or len(bbox) != 4:

@@ -162,8 +162,18 @@ class TestAppCommercialAPI(unittest.TestCase):
         res_history = self.client.get(f'/api/tasks/{task_uuid}/history')
         self.assertEqual(res_history.status_code, 200)
         self.assertGreaterEqual(len(res_history.get_json()['history']), 2)
+        self.client.post('/api/auth/logout')
 
-        # 4. Reviewer approves task
+        # 3b. Annotator fixes and re-submits after rejection (strict state machine)
+        self.client.post('/api/auth/login', json={'username': 'annotator', 'password': 'annotator123'})
+        res_resubmit = self.client.post(f'/api/tasks/{task_uuid}/submit', json={
+            'notes': 'Fixed bounding box on frame 88882'
+        })
+        self.assertEqual(res_resubmit.status_code, 200)
+        self.client.post('/api/auth/logout')
+
+        # 4. Reviewer approves re-submitted task
+        self.client.post('/api/auth/login', json={'username': 'reviewer', 'password': 'reviewer123'})
         res_approve = self.client.post(f'/api/tasks/{task_uuid}/review', json={
             'decision': 'APPROVED',
             'notes': 'Re-verified and approved!'

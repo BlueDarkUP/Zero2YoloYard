@@ -28,15 +28,16 @@ def validate_safe_id(value, field_name='id'):
 
 
 def safe_join(base_dir, *parts):
-    """Join paths under base_dir and guarantee the resolved target stays within base_dir."""
-    abs_base = os.path.abspath(base_dir)
+    """Join paths under base_dir and guarantee the resolved target (including symlinks) stays within base_dir."""
+    real_base = os.path.realpath(base_dir)
     for part in parts:
         if not isinstance(part, str) or '\x00' in part:
             raise ValueError("Unsafe path segment.")
-    target = os.path.abspath(os.path.join(abs_base, *parts))
-    if os.path.commonpath([abs_base, target]) != abs_base:
-        raise ValueError(f"Path traversal blocked: {parts!r}")
-    return target
+    joined = os.path.join(real_base, *parts)
+    real_target = os.path.realpath(joined)
+    if os.path.commonpath([real_base, real_target]) != real_base:
+        raise ValueError(f"Path traversal or symlink escape blocked: {parts!r}")
+    return real_target
 
 
 def init_storage():

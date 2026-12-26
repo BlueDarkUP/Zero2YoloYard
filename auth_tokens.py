@@ -15,6 +15,8 @@ DEFAULT_TTL_SECONDS = 86400 * 7  # 7 days
 
 _secret_cache: Dict[str, str] = {}
 _secret_lock = threading.Lock()
+_revoked_cache: Dict[str, Dict[str, float]] = {}
+_revoked_lock = threading.Lock()
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -74,6 +76,89 @@ def get_secret_key(storage_dir: str) -> str:
         return new_secret
 
 
+def _revoked_path(storage_dir: str) -> str:
+    return os.path.join(os.path.abspath(storage_dir or "."), ".revoked_tokens.json")
+
+
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _load_revoked_tokens(storage_dir: str) -> Dict[str, float]:
+    abs_dir = os.path.abspath(storage_dir or ".")
+    now = time.time()
+    cached = _revoked_cache.get(abs_dir)
+    if cached is not None:
+        return {k: v for k, v in cached.items() if v > now}
+    path = _revoked_path(abs_dir)
+    data: Dict[str, float] = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                data = {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and v > now}
+        except Exception:
+            data = {}
+    _revoked_cache[abs_dir] = data
+    return dict(data)
+
+
+def _save_revoked_tokens(storage_dir: str, data: Dict[str, float]) -> None:
+    abs_dir = os.path.abspath(storage_dir or ".")
+    now = time.time()
+    pruned = {k: float(v) for k, v in data.items() if v > now}
+    _revoked_cache[abs_dir] = pruned
+    path = _revoked_path(abs_dir)
+    os.makedirs(abs_dir, exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(pruned, fh)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except OSError:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def revoke_auth_token(token: str, storage_dir: str, exp: Optional[float] = None) -> None:
+    """Revoke a bearer token immediately and persist revocation until token expiry."""
+    if not token or not isinstance(token, str) or not token.startswith(TOKEN_PREFIX):
+        return
+    if exp is None:
+        exp = time.time() + DEFAULT_TTL_SECONDS
+        try:
+            parts = token[len(TOKEN_PREFIX):].split(".")
+            if len(parts) == 2:
+                payload = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+                if isinstance(payload, dict) and isinstance(payload.get("exp"), (int, float)):
+                    exp = float(payload["exp"])
+        except Exception:
+            pass
+    digest = _token_digest(token)
+    with _revoked_lock:
+        data = _load_revoked_tokens(storage_dir)
+        data[digest] = float(exp)
+        _save_revoked_tokens(storage_dir, data)
+
+
+def is_token_revoked(token: str, storage_dir: str) -> bool:
+    if not token or not isinstance(token, str):
+        return True
+    digest = _token_digest(token)
+    with _revoked_lock:
+        data = _load_revoked_tokens(storage_dir)
+        exp = data.get(digest)
+        return bool(exp is not None and exp > time.time())
+
+
 def generate_auth_token(
     user_dict: Dict[str, Any],
     storage_dir: str,
@@ -82,6 +167,7 @@ def generate_auth_token(
     """Build an HMAC-SHA256 signed bearer token bound to user password hash suffix."""
     secret = get_secret_key(storage_dir).encode("utf-8")
     payload = {
+        "jti": secrets.token_hex(12),
         "uid": user_dict.get("user_id"),
         "u": user_dict.get("username"),
         "exp": int(time.time()) + int(ttl_seconds),
@@ -103,6 +189,8 @@ def verify_auth_token(
     if not token or not isinstance(token, str):
         return None
     if not token.startswith(TOKEN_PREFIX):
+        return None
+    if is_token_revoked(token, storage_dir):
         return None
 
     body = token[len(TOKEN_PREFIX):]

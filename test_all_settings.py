@@ -49,6 +49,7 @@ class TestReporter:
 
 reporter = TestReporter()
 client = app.test_client()
+client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
 
 try:
     # =========================================================================

@@ -347,6 +347,165 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
         self.assertEqual(len(database.get_video_frames(vu)), 2)
         self.assertEqual(database.get_video_entity(vu)['frame_count'], 2)
 
+    # ---------- Muse live-test regressions ----------
+    def test_must_change_password_enforced_and_cleared(self):
+        uname = f'mcp_{uuid.uuid4().hex[:8]}'
+        uid = database.create_user(uname, 'initpass123', 'MCP User', 'admin')
+        try:
+            with database.engine.begin() as conn:
+                conn.execute(database.text("UPDATE users SET must_change_password = 1 WHERE user_id = :id"), {"id": uid})
+            c = self._new_client()
+            res_login = c.post('/api/auth/login', json={'username': uname, 'password': 'initpass123'})
+            self.assertEqual(res_login.status_code, 200)
+            self.assertTrue(res_login.get_json()['must_change_password'])
+
+            # Must block privileged and normal API routes until password is changed
+            self.assertEqual(c.get('/api/users').status_code, 403)
+            self.assertEqual(c.get('/api/settings').status_code, 403)
+            self.assertEqual(c.get('/api/annotationTypes').status_code, 403)
+
+            # Password change endpoint remains reachable and unlocks access
+            res_cp = c.post('/api/auth/change_password', json={
+                'old_password': 'initpass123',
+                'new_password': 'newstrongpass123',
+                'confirm_password': 'newstrongpass123',
+            })
+            self.assertEqual(res_cp.status_code, 200)
+            self.assertEqual(c.get('/api/users').status_code, 200)
+            self.assertEqual(c.get('/api/settings').status_code, 200)
+        finally:
+            database.delete_user(uid)
+
+    def test_logout_revokes_bearer_token(self):
+        c = self._new_client()
+        res_login = c.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
+        self.assertEqual(res_login.status_code, 200)
+        token = res_login.get_json()['token']
+        hdr = {'Authorization': f'Bearer {token}'}
+
+        fresh = self._new_client()
+        self.assertEqual(fresh.get('/api/users', headers=hdr).status_code, 200)
+        self.assertEqual(fresh.post('/api/auth/logout', headers=hdr).status_code, 200)
+        # Reusing revoked token MUST return 401
+        self.assertEqual(fresh.get('/api/users', headers=hdr).status_code, 401)
+
+    def test_annotator_rbac_wall_and_csrf_protection(self):
+        c = self._new_client()
+        self.assertEqual(c.post('/api/auth/login', json={'username': 'annotator', 'password': 'annotator123'}).status_code, 200)
+
+        # Annotator blocked on admin/destructive endpoints
+        self.assertEqual(c.post('/api/settings', json={'gpu_device': 'cpu'}).status_code, 403)
+        self.assertEqual(c.post('/deleteVideo', json={'video_uuid': 'nonexistent'}).status_code, 403)
+        self.assertEqual(c.post('/api/backup/create', json={'scope': 'task'}).status_code, 403)
+        self.assertEqual(c.get('/api/users').status_code, 403)
+
+        # Cross-origin POST blocked (CSRF)
+        res_csrf = c.post('/saveFrameAnnotations', json={}, headers={'Origin': 'https://evil.example'})
+        self.assertEqual(res_csrf.status_code, 403)
+
+    def test_media_xss_extension_and_symlink_blocked(self):
+        c = self._new_client()
+        c.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
+        fdir = file_storage.get_frame_dir(self.video_a)
+        os.makedirs(fdir, exist_ok=True)
+        html_path = os.path.join(fdir, 'evil.html')
+        with open(html_path, 'w', encoding='utf-8') as fh:
+            fh.write('<script>alert(1)</script>')
+        self.assertEqual(c.get(f'/media/frames/{self.video_a}/evil.html').status_code, 403)
+
+        # Symlink pointing outside STORAGE_DIR MUST be blocked
+        outside_file = os.path.join(self.tmp, 'secret_outside.jpg')
+        with open(outside_file, 'wb') as fh:
+            fh.write(b'OUTSIDE_SECRET')
+        link_path = os.path.join(fdir, 'leak.jpg')
+        try:
+            os.symlink(outside_file, link_path)
+            self.assertEqual(c.get(f'/media/frames/{self.video_a}/leak.jpg').status_code, 403)
+        except OSError:
+            pass  # OS lacks symlink privilege in this environment
+        finally:
+            if os.path.lexists(link_path):
+                os.remove(link_path)
+
+    def test_review_state_machine_enforced(self):
+        task_uuid = database.create_annotation_task(self.video_a, 'annotator', f'sm_{uuid.uuid4().hex[:6]}', 0, 2)
+        rev_c = self._new_client()
+        rev_c.post('/api/auth/login', json={'username': 'reviewer', 'password': 'reviewer123'})
+        ann_c = self._new_client()
+        ann_c.post('/api/auth/login', json={'username': 'annotator', 'password': 'annotator123'})
+
+        # Unsubmitted task cannot be approved directly
+        self.assertEqual(rev_c.post(f'/api/tasks/{task_uuid}/review', json={'decision': 'APPROVED'}).status_code, 400)
+
+        # Annotator cannot mark COMPLETED directly via /updateTaskStatus
+        self.assertEqual(ann_c.post('/updateTaskStatus', json={'task_uuid': task_uuid, 'status': 'COMPLETED'}).status_code, 403)
+
+        # Proper flow: submit -> approve -> locked against re-review/flip
+        self.assertEqual(ann_c.post(f'/api/tasks/{task_uuid}/submit', json={'notes': 'done'}).status_code, 200)
+        self.assertEqual(rev_c.post(f'/api/tasks/{task_uuid}/review', json={'decision': 'APPROVED'}).status_code, 200)
+        self.assertEqual(rev_c.post(f'/api/tasks/{task_uuid}/review', json={'decision': 'REJECTED'}).status_code, 400)
+        self.assertEqual(ann_c.post('/updateTaskStatus', json={'task_uuid': task_uuid, 'status': 'PENDING'}).status_code, 403)
+
+    def test_malformed_objects_null_returns_400_not_500(self):
+        c = self._new_client()
+        c.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
+        for bad_payload in ('{"objects":null}', '{"classifications":null}', '{"objects":"bad"}'):
+            res = c.post('/saveFrameAnnotations', json={
+                'video_uuid': self.video_a,
+                'frame_number': 2,
+                'annotations_json': bad_payload,
+            })
+            self.assertEqual(res.status_code, 400, f"Expected 400 for {bad_payload}, got {res.status_code}")
+            self.assertFalse(res.get_json()['success'])
+
+    def test_detection_export_excludes_cls_tags_and_keypoints_keeps_background(self):
+        from exporters.detection import yolo_detect
+        vu = create_frame_project(unique_desc('z2yy_p0_exp'), frames=3)
+        self.created_videos.append(vu)
+        # Create valid tiny JPEG frames
+        import cv2
+        import numpy as np
+        img = np.zeros((64, 64, 3), dtype=np.uint8)
+        ok, buf = cv2.imencode('.jpg', img)
+        self.assertTrue(ok)
+        for fn in range(3):
+            file_storage.save_frame_image(vu, fn, buf.tobytes())
+        database.update_video_after_extraction_start(vu, 64, 64, 30.0, 3)
+
+        # Frame 0: bbox 'car' + classification tag 'day_scene' + keypoint 'person_kp'
+        ann0 = AnnotationData(
+            objects=[
+                AnnotationObject(id='b1', type='bbox', label='car', bbox=[5, 5, 40, 40]),
+                AnnotationObject(id='kp1', type='keypoint', label='person_kp', keypoints=[[10, 10, 2], [20, 20, 2]]),
+            ],
+            classifications=['day_scene'],
+        )
+        database.save_frame_annotations(vu, 0, ann0.to_json())
+        # Frames 1 & 2 are background (no objects)
+
+        ds_uuid = f'ds_{uuid.uuid4().hex[:8]}'
+        database.create_dataset_entry(ds_uuid, f'p0_exp_{ds_uuid}', json.dumps([vu]), 0.0, 0.0, 'yolo_v8_detect')
+        try:
+            background_tasks.create_dataset_task(
+                ds_uuid, [vu], 0.0, 0.0, export_format='yolo_v8_detect',
+                export_options={'include_background': True}
+            )
+            zip_path = file_storage.get_dataset_zip_path(ds_uuid)
+            self.assertTrue(os.path.exists(zip_path))
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                names = set(zf.namelist())
+                yaml_text = zf.read('data.yaml').decode('utf-8')
+                # Classification tag and keypoint label must NOT leak into detection names
+                self.assertIn('car', yaml_text)
+                self.assertNotIn('day_scene', yaml_text)
+                self.assertNotIn('person_kp', yaml_text)
+                # All 3 frames (including 2 background frames) must be exported
+                img_files = [n for n in names if n.startswith('images/train/') and n.endswith('.jpg')]
+                self.assertEqual(len(img_files), 3)
+        finally:
+            file_storage.delete_dataset_files(ds_uuid)
+            database.delete_dataset(ds_uuid)
+
 
 if __name__ == '__main__':
     unittest.main()

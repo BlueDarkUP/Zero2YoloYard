@@ -121,7 +121,30 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 # ==================== RBAC & AUTHENTICATION INFRASTRUCTURE ====================
 
 _ALLOWED_MEDIA_PREFIXES = ('frames/', 'videos/', 'pointclouds/', 'datasets/')
-_BLOCKED_MEDIA_PARTS = {'.agent_session.json', '.secret_key', 'backups'}
+_BLOCKED_MEDIA_PARTS = {'.agent_session.json', '.secret_key', '.revoked_tokens.json', 'backups'}
+_ALLOWED_MEDIA_EXTS = {
+    '.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif',
+    '.mp4', '.webm', '.mov',
+    '.pcd', '.ply', '.bin', '.las', '.laz', '.xyz',
+    '.zip',
+}
+_ATTACHMENT_MEDIA_EXTS = {'.zip', '.pcd', '.ply', '.bin', '.las', '.laz', '.xyz'}
+_ADMIN_ONLY_EXACT = {
+    '/api/settings', '/api/settings/reset', '/api/settings/export', '/api/settings/import',
+    '/api/complete_setup', '/api/clear_cache', '/api/cleanup',
+    '/deleteVideo', '/deleteDataset', '/deleteModel', '/importModel',
+    '/api/import_annotations', '/api/import_jobs',
+    '/deleteTask', '/createTask',
+    '/api/backup/create', '/api/backup/inspect', '/api/backup/upload_restore',
+    '/api/backups', '/api/users', '/api/models/delete',
+}
+_ADMIN_ONLY_PREFIXES = (
+    '/api/settings/', '/api/backup/', '/api/users/', '/api/import_jobs/',
+)
+_MUST_CHANGE_PW_ALLOWED = {
+    '/login', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/api/auth/change_password',
+}
+_STATE_CHANGING_METHODS = {'POST', 'PUT', 'PATCH', 'DELETE'}
 
 
 def get_current_user():
@@ -165,6 +188,19 @@ def get_current_user():
 def enforce_global_auth():
     path = request.path or '/'
 
+    # CSRF Origin/Referer protection on state-changing requests
+    if request.method in _STATE_CHANGING_METHODS:
+        from urllib.parse import urlparse
+        origin = request.headers.get('Origin') or ''
+        referer = request.headers.get('Referer') or ''
+        source = origin or referer
+        if source:
+            parsed_src = urlparse(source)
+            src_host = (parsed_src.netloc or '').strip().lower()
+            req_host = (request.host or '').strip().lower()
+            if src_host and req_host and src_host != req_host:
+                return jsonify({'success': False, 'message': 'Cross-origin request blocked (CSRF protection).'}), 403
+
     # Always-public auth & static routes
     if path in ('/login', '/api/auth/login', '/api/auth/logout', '/api/auth/me', '/favicon.ico'):
         return None
@@ -186,13 +222,33 @@ def enforce_global_auth():
             return None
 
     user = get_current_user()
-    if user:
-        g.user = user
-        return None
+    if not user:
+        if request.is_json or path.startswith('/api/') or path.startswith('/media/') or request.method != 'GET':
+            return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
+        return redirect(url_for('login_view', next=path))
 
-    if request.is_json or path.startswith('/api/') or path.startswith('/media/') or request.method != 'GET':
-        return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
-    return redirect(url_for('login_view', next=path))
+    g.user = user
+
+    # Enforce mandatory password change before any non-auth action
+    if user.get('must_change_password') and path not in _MUST_CHANGE_PW_ALLOWED:
+        if request.is_json or path.startswith('/api/') or path.startswith('/media/') or request.method != 'GET':
+            return jsonify({
+                'success': False,
+                'must_change_password': True,
+                'message': 'Password change required before accessing this resource.'
+            }), 403
+        return redirect(url_for('login_view', must_change_password=1))
+
+    # Admin RBAC wall for privileged/destructive routes
+    is_admin_route = (
+        path in _ADMIN_ONLY_EXACT
+        or any(path.startswith(pref) for pref in _ADMIN_ONLY_PREFIXES)
+        or (path.startswith('/api/videos/') and path.endswith('/rebuild_index'))
+    )
+    if is_admin_route and user.get('role') != 'admin':
+        return jsonify({'success': False, 'message': 'Access forbidden. Admin privileges required.'}), 403
+
+    return None
 
 
 def login_required(f):
@@ -561,11 +617,18 @@ def send_media(path):
         return "Forbidden", 403
     if not normalized.startswith(_ALLOWED_MEDIA_PREFIXES):
         return "Forbidden", 403
+    ext = os.path.splitext(normalized)[1].lower()
+    if ext not in _ALLOWED_MEDIA_EXTS:
+        return "Forbidden", 403
     try:
         full_path = file_storage.safe_join(config.STORAGE_DIR, *parts)
     except ValueError:
         return "Forbidden", 403
-    if not os.path.exists(full_path):
+    real_root = os.path.realpath(config.STORAGE_DIR)
+    real_full = os.path.realpath(full_path)
+    if os.path.commonpath([real_root, real_full]) != real_root:
+        return "Forbidden", 403
+    if not os.path.exists(real_full):
         # Indexed videos have no extracted JPEGs.  Decode the requested frame
         # from the GOP manifest on demand.
         if normalized.startswith('frames/') and len(parts) >= 3:
@@ -578,12 +641,22 @@ def send_media(path):
                     file_storage.validate_safe_id(video_uuid, 'video_uuid')
                     data = video_index.get_video_index_service().get_frame_jpeg(
                         video_uuid, int(match.group(1)))
-                    return Response(data, mimetype='image/jpeg',
-                                    headers={'Cache-Control': 'private, max-age=3600'})
+                    return Response(data, mimetype='image/jpeg', headers={
+                        'Cache-Control': 'private, max-age=3600',
+                        'X-Content-Type-Options': 'nosniff',
+                        'Content-Security-Policy': "default-src 'none'; sandbox",
+                    })
                 except Exception as exc:
                     logging.debug(f"On-demand frame decode failed for {path}: {exc}")
         return "Media not found", 404
-    return send_from_directory(config.STORAGE_DIR, normalized)
+    if os.path.islink(os.path.join(config.STORAGE_DIR, *parts)):
+        # Double-check symlink destination stays within STORAGE_DIR
+        if os.path.commonpath([real_root, os.path.realpath(os.path.join(config.STORAGE_DIR, *parts))]) != real_root:
+            return "Forbidden", 403
+    resp = send_file(real_full, as_attachment=(ext in _ATTACHMENT_MEDIA_EXTS))
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    resp.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    return resp
 
 
 @app.route('/api/frame/<video_uuid>/<int:frame_number>.jpg', methods=['GET'])
@@ -1045,8 +1118,15 @@ def save_frame_annotations():
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if not isinstance(parsed_ann, dict):
             return jsonify({'success': False, 'message': 'Invalid annotations_json: expected a JSON object.'}), 400
+        if 'objects' in parsed_ann and not isinstance(parsed_ann['objects'], list):
+            return jsonify({'success': False, 'message': "Invalid annotations_json: 'objects' must be a list."}), 400
+        if 'classifications' in parsed_ann and not isinstance(parsed_ann['classifications'], list):
+            return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
         from annotation_model import AnnotationData
-        ann = AnnotationData.from_dict(parsed_ann)
+        try:
+            ann = AnnotationData.from_dict(parsed_ann)
+        except (TypeError, ValueError) as exc:
+            return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         ann.sanitize_classifications()
         ann.assign_z_orders()
         annotations_json = ann.to_json()
@@ -1192,8 +1272,14 @@ def update_task_status():
     status = data.get('status')
     if not task_uuid or status not in ['PENDING', 'IN_PROGRESS', 'SUBMITTED', 'COMPLETED', 'REJECTED']:
         return jsonify({'success': False, 'message': 'Invalid task UUID or status.'}), 400
-    database.update_task_status(task_uuid, status)
-    return jsonify({'success': True})
+    role = g.user.get('role') if hasattr(g, 'user') and g.user else None
+    try:
+        database.update_task_status(task_uuid, status, operator_role=role)
+        return jsonify({'success': True})
+    except PermissionError as e:
+        return jsonify({'success': False, 'message': str(e)}), 403
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
 
 
 # ==================== AUTHENTICATION & LOGIN ROUTES ====================
@@ -1227,6 +1313,9 @@ def api_auth_login():
 
 @app.route('/api/auth/logout', methods=['POST', 'GET'])
 def api_auth_logout():
+    auth = request.headers.get('Authorization', '')
+    if auth.startswith('Bearer '):
+        auth_tokens.revoke_auth_token(auth[7:].strip(), config.STORAGE_DIR)
     session.pop('user', None)
     if request.method == 'POST' or request.is_json:
         return jsonify({'success': True, 'message': 'Logged out.'})
@@ -1356,6 +1445,10 @@ def api_submit_task_review(task_uuid):
     try:
         database.submit_task_for_review(task_uuid, operator=operator, notes=notes)
         return jsonify({'success': True, 'message': 'Task submitted for QA review.'})
+    except PermissionError as e:
+        return jsonify({'success': False, 'message': str(e)}), 403
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 400
 
@@ -1371,6 +1464,10 @@ def api_review_task_decision(task_uuid):
     try:
         database.review_task(task_uuid, operator=operator, decision=decision, notes=notes)
         return jsonify({'success': True, 'message': f'Task {decision.lower()} successfully.'})
+    except PermissionError as e:
+        return jsonify({'success': False, 'message': str(e)}), 403
+    except ValueError as e:
+        return jsonify({'success': False, 'message': str(e)}), 400
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 400
 

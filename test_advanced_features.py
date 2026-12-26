@@ -38,6 +38,7 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = main_app.app.test_client()
+        cls.client.post('/api/auth/login', json={'username': 'admin', 'password': 'admin123'})
         cls.app_context = main_app.app.app_context()
         cls.app_context.push()
 
@@ -289,20 +290,22 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
     # =========================================================================
     def test_11_agent_hub_dataset_health_tools(self):
         """Verify agent tools z2yy_get_dataset_health and z2yy_detect_split_leakage."""
-        r_health = agent_hub.execute_tool("z2yy_get_dataset_health", {"dataset_uuid": self.test_dataset_uuid})
+        admin_ctx = {"user": database.get_user_by_username("admin"), "from_http": True}
+        r_health = agent_hub.execute_tool("z2yy_get_dataset_health", {"dataset_uuid": self.test_dataset_uuid}, context=admin_ctx)
         self.assertTrue(r_health.get("success"), "z2yy_get_dataset_health executed")
         self.assertIn("health_score", r_health.get("result", {}))
 
-        r_leak = agent_hub.execute_tool("z2yy_detect_split_leakage", {"dataset_uuid": self.test_dataset_uuid})
+        r_leak = agent_hub.execute_tool("z2yy_detect_split_leakage", {"dataset_uuid": self.test_dataset_uuid}, context=admin_ctx)
         self.assertTrue(r_leak.get("success"), "z2yy_detect_split_leakage executed")
         self.assertIn("is_split_leakage_safe", r_leak.get("result", {}))
 
     def test_12_agent_hub_annotation_enhancement_tools(self):
         """Verify agent tools z2yy_interpolate_track_gaps, z2yy_simplify_polygon, z2yy_convert_annotation_shape."""
+        admin_ctx = {"user": database.get_user_by_username("admin"), "from_http": True}
         r_interp = agent_hub.execute_tool("z2yy_interpolate_track_gaps", {
             "video_uuid": self.test_video_uuid,
             "object_id": "track_car_1"
-        })
+        }, context=admin_ctx)
         self.assertTrue(r_interp.get("success"), "z2yy_interpolate_track_gaps executed")
 
         r_conv = agent_hub.execute_tool("z2yy_convert_annotation_shape", {
@@ -310,7 +313,7 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "frame_number": 15,
             "object_id": "poly_obj_1",
             "target_shape": "bbox"
-        })
+        }, context=admin_ctx)
         self.assertTrue(r_conv.get("success"), "z2yy_convert_annotation_shape executed")
 
         # Convert back to polygon and run simplify
@@ -319,13 +322,13 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "frame_number": 15,
             "object_id": "poly_obj_1",
             "target_shape": "polygon"
-        })
+        }, context=admin_ctx)
         r_simp = agent_hub.execute_tool("z2yy_simplify_polygon", {
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
             "tolerance": 1.5
-        })
+        }, context=admin_ctx)
         self.assertTrue(r_simp.get("success"), "z2yy_simplify_polygon executed")
 
     def test_13_partition_dataset_frames_two_videos_non_starving(self):

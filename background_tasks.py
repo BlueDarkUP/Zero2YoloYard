@@ -1033,11 +1033,25 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
 
         frames_to_include = []
         all_labels = set()
+        is_cls_export = export_format in ('yolo_cls', 'folder_class', 'imagenet', 'imagenet_txt')
+        is_pose_export = 'pose' in str(export_format or '').lower()
+        is_detect_export = str(export_format or '').lower() in ('yolo_v8_detect', 'yolo_v11_detect', 'yolo_detect', 'coco_detection', 'pascal_voc_detection')
+        include_background = (
+            bool(export_options['include_background'])
+            if 'include_background' in export_options
+            else bool(is_detect_export and settings_manager.load_settings().get('export_include_background', True))
+        )
         logging.info(f"Gathering frames from {len(video_uuids)} selected video(s)...")
         for video_uuid in video_uuids:
             video = database.get_video_entity(video_uuid)
-            all_video_frames = database.get_annotated_video_frames(video_uuid)
+            all_video_frames = (
+                database.get_video_frames(video_uuid)
+                if (include_background and not is_cls_export)
+                else database.get_annotated_video_frames(video_uuid)
+            )
             for frame in all_video_frames:
+                if frame.get('include_frame_in_dataset') == 0:
+                    continue
                 ann_data = None
                 if frame.get('annotations_json') and frame['annotations_json'].strip():
                     try:
@@ -1070,12 +1084,40 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                         logging.warning(f"Failed to parse tags for frame {frame.get('frame_number')}: {e}")
 
                 if ann_data and (ann_data.objects or ann_data.classifications):
+                    if is_cls_export:
+                        if not ann_data.classifications:
+                            continue
+                        for cls_lbl in ann_data.classifications:
+                            if cls_lbl:
+                                all_labels.add(cls_lbl)
+                    else:
+                        compat_objs = []
+                        for obj in ann_data.objects:
+                            if is_detect_export and obj.type == 'keypoint':
+                                continue
+                            if is_pose_export and obj.type != 'keypoint':
+                                continue
+                            compat_objs.append(obj)
+                            if obj.label:
+                                all_labels.add(obj.label)
+                        if not compat_objs and not include_background:
+                            continue
+                        ann_data = AnnotationData(
+                            version=ann_data.version,
+                            objects=compat_objs,
+                            classifications=[],
+                            is_ambiguous=ann_data.is_ambiguous,
+                            frame_attributes=ann_data.frame_attributes,
+                        )
                     frames_to_include.append({
                         "video_uuid": video_uuid, "frame_number": frame['frame_number'],
                         "annotations": ann_data, "width": video['width'], "height": video['height']
                     })
-                    for label in ann_data.get_unique_labels():
-                        all_labels.add(label)
+                elif include_background and not is_cls_export:
+                    frames_to_include.append({
+                        "video_uuid": video_uuid, "frame_number": frame['frame_number'],
+                        "annotations": AnnotationData.empty(), "width": video['width'], "height": video['height']
+                    })
 
         if not frames_to_include:
             raise ValueError("No labeled frames were found in the selected videos.")

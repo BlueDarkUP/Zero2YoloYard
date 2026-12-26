@@ -853,7 +853,14 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                 return {"success": False, "message": f"Invalid annotations_json: {exc}"}
             if not isinstance(parsed, dict):
                 return {"success": False, "message": "Invalid annotations_json: expected a JSON object."}
-        ann_data = AnnotationData.from_dict(parsed)
+            if 'objects' in parsed and not isinstance(parsed['objects'], list):
+                return {"success": False, "message": "Invalid annotations_json: 'objects' must be a list."}
+            if 'classifications' in parsed and not isinstance(parsed['classifications'], list):
+                return {"success": False, "message": "Invalid annotations_json: 'classifications' must be a list."}
+        try:
+            ann_data = AnnotationData.from_dict(parsed)
+        except (TypeError, ValueError) as exc:
+            return {"success": False, "message": f"Invalid annotations_json: {exc}"}
     else:
         ann_data = AnnotationData.empty()
         annotations_json_str = ''
@@ -1334,9 +1341,25 @@ def delete_task(task_uuid):
         conn.execute(text('DELETE FROM annotation_tasks WHERE task_uuid = :u'), {"u": task_uuid})
 
 
+VALID_TASK_STATUSES = {'PENDING', 'IN_PROGRESS', 'SUBMITTED', 'COMPLETED', 'REJECTED'}
+
+
 @db_retry()
-def update_task_status(task_uuid, status):
+def update_task_status(task_uuid, status, operator_role=None):
+    if status not in VALID_TASK_STATUSES:
+        raise ValueError(f"Invalid task status: {status}")
     with engine.begin() as conn:
+        task = conn.execute(
+            text("SELECT task_uuid, status, review_status FROM annotation_tasks WHERE task_uuid = :u"),
+            {"u": task_uuid}
+        ).fetchone()
+        if not task:
+            raise ValueError("Task not found.")
+        curr_review = (task._mapping.get('review_status') or '').upper()
+        if curr_review == 'APPROVED' and operator_role != 'admin':
+            raise PermissionError("Approved task status cannot be modified.")
+        if status == 'COMPLETED' and operator_role is not None and operator_role not in ('admin', 'reviewer'):
+            raise PermissionError("Annotators cannot mark tasks COMPLETED directly; submit for QA review instead.")
         conn.execute(text('UPDATE annotation_tasks SET status = :s WHERE task_uuid = :u'),
                      {"s": status, "u": task_uuid})
 
@@ -1369,10 +1392,26 @@ def update_task_details(task_uuid, assigned_to=None, reviewer=None, priority=Non
 def submit_task_for_review(task_uuid, operator='annotator', notes=None):
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
-        task = conn.execute(text("SELECT task_uuid, video_uuid FROM annotation_tasks WHERE task_uuid = :tu"), {"tu": task_uuid}).fetchone()
+        task = conn.execute(
+            text("SELECT task_uuid, video_uuid, status, review_status, assigned_to FROM annotation_tasks WHERE task_uuid = :tu"),
+            {"tu": task_uuid}
+        ).fetchone()
         if not task:
             raise ValueError("Task not found.")
-        video_uuid = task._mapping['video_uuid']
+        m = task._mapping
+        curr_status = (m.get('status') or '').upper()
+        curr_review = (m.get('review_status') or '').upper()
+        assigned_to = (m.get('assigned_to') or '').strip()
+        if curr_review == 'APPROVED' or curr_status == 'COMPLETED':
+            raise ValueError("Approved/completed task cannot be re-submitted.")
+        if curr_status == 'SUBMITTED' or curr_review == 'PENDING_REVIEW':
+            raise ValueError("Task is already submitted for review.")
+        if assigned_to and operator != assigned_to:
+            op_row = conn.execute(text("SELECT role FROM users WHERE username = :u"), {"u": operator}).fetchone()
+            op_role = op_row[0] if op_row else None
+            if op_role != 'admin':
+                raise PermissionError("Only the assigned annotator or an admin can submit this task.")
+        video_uuid = m['video_uuid']
         conn.execute(
             text("UPDATE annotation_tasks SET status = 'SUBMITTED', review_status = 'PENDING_REVIEW', submitted_at = :now WHERE task_uuid = :tu"),
             {"now": now_ms, "tu": task_uuid}
@@ -1386,17 +1425,35 @@ def submit_task_for_review(task_uuid, operator='annotator', notes=None):
 
 @db_retry()
 def review_task(task_uuid, operator, decision, notes=None):
-    decision = decision.upper()
+    decision = (decision or '').upper()
     if decision not in ('APPROVED', 'REJECTED'):
         raise ValueError("Review decision must be either 'APPROVED' or 'REJECTED'.")
     now_ms = int(time.time() * 1000)
     new_task_status = 'COMPLETED' if decision == 'APPROVED' else 'REJECTED'
 
     with engine.begin() as conn:
-        task = conn.execute(text("SELECT task_uuid, video_uuid FROM annotation_tasks WHERE task_uuid = :tu"), {"tu": task_uuid}).fetchone()
+        task = conn.execute(
+            text("SELECT task_uuid, video_uuid, status, review_status, assigned_to FROM annotation_tasks WHERE task_uuid = :tu"),
+            {"tu": task_uuid}
+        ).fetchone()
         if not task:
             raise ValueError("Task not found.")
-        video_uuid = task._mapping['video_uuid']
+        m = task._mapping
+        curr_status = (m.get('status') or '').upper()
+        curr_review = (m.get('review_status') or '').upper()
+        assigned_to = (m.get('assigned_to') or '').strip()
+
+        if curr_review == 'APPROVED' or curr_status == 'COMPLETED':
+            raise ValueError("Task is already approved and finalized.")
+        if curr_status != 'SUBMITTED' and curr_review != 'PENDING_REVIEW':
+            raise ValueError("Task must be submitted for review before it can be approved or rejected.")
+        if assigned_to and operator == assigned_to:
+            raise PermissionError("Self-review is not allowed.")
+        op_row = conn.execute(text("SELECT role FROM users WHERE username = :u"), {"u": operator}).fetchone()
+        if op_row and op_row[0] not in ('admin', 'reviewer'):
+            raise PermissionError("Only reviewers or admins can review tasks.")
+
+        video_uuid = m['video_uuid']
         conn.execute(
             text("UPDATE annotation_tasks SET status = :st, review_status = :rst, reviewer = :rev, review_notes = :notes, reviewed_at = :now WHERE task_uuid = :tu"),
             {"st": new_task_status, "rst": decision, "rev": operator, "notes": notes or '', "now": now_ms, "tu": task_uuid}
