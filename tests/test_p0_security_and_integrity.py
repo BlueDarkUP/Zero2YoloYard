@@ -507,6 +507,21 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             file_storage.delete_dataset_files(ds_uuid)
             database.delete_dataset(ds_uuid)
 
+    def test_fresh_db_init_succeeds_from_scratch(self):
+        from sqlalchemy import create_engine
+        fresh_db = os.path.join(self.tmp, 'fresh_install.db')
+        fresh_engine = create_engine(f'sqlite:///{fresh_db}', future=True)
+        orig_engine = database.engine
+        try:
+            database.engine = fresh_engine
+            database.init_db()
+            admin = database.get_user_by_username('admin')
+            self.assertIsNotNone(admin)
+            self.assertEqual(admin.get('must_change_password'), 1)
+        finally:
+            database.engine = orig_engine
+            fresh_engine.dispose()
+
     def test_legacy_default_password_migration_sets_must_change_flag(self):
         # Simulate legacy DB where default 'admin' password has must_change_password=0
         try:

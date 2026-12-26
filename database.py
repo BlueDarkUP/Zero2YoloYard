@@ -644,27 +644,6 @@ def init_db():
                           )
                           '''))
 
-        # Upgrade-safe migration: flag any legacy accounts still using factory default passwords
-        _default_credentials = (
-            ('admin', 'admin123'),
-            ('reviewer', 'reviewer123'),
-            ('annotator', 'annotator123'),
-        )
-        for def_user, def_pass in _default_credentials:
-            u_row = conn.execute(
-                text("SELECT user_id, password_hash, COALESCE(must_change_password, 0) FROM users WHERE username = :u"),
-                {"u": def_user}
-            ).fetchone()
-            if u_row and u_row[2] == 0:
-                try:
-                    if check_password_hash(u_row[1], def_pass):
-                        conn.execute(
-                            text("UPDATE users SET must_change_password = 1 WHERE user_id = :id"),
-                            {"id": u_row[0]}
-                        )
-                except Exception:
-                    pass
-
         conn.execute(text('''
                           CREATE TABLE IF NOT EXISTS frame_labels
                           (
