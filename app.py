@@ -945,6 +945,10 @@ def upload_video():
         return jsonify({'success': False, 'message': message}), 400
     if not video_file:
         return jsonify({'success': False, 'message': 'No video file provided.'}), 400
+    allowed_video_exts = {'.mp4', '.avi', '.mov', '.mkv', '.webm', '.m4v', '.flv', '.wmv'}
+    v_ext = os.path.splitext(video_file.filename or '')[1].lower()
+    if v_ext not in allowed_video_exts:
+        return jsonify({'success': False, 'message': f'Unsupported video extension: {v_ext or "(none)"}. Allowed: {sorted(allowed_video_exts)}'}), 400
 
     create_time_ms = int(time.time() * 1000)
     annotation_type = request.form.get('annotation_type', 'detection')
@@ -3330,8 +3334,11 @@ def start_sam2_batch_tracking():
 @app.route('/streamSam2Tracking/<tracker_uuid>')
 def stream_sam2_tracking(tracker_uuid):
     def generate_events():
-        while tracker_uuid not in background_tasks.tracking_sessions:
+        waited = 0
+        max_wait_ticks = 30  # 3.0s bounded wait prevents hanging worker threads forever
+        while tracker_uuid not in background_tasks.tracking_sessions and waited < max_wait_ticks:
             time.sleep(0.1)
+            waited += 1
 
         session = background_tasks.tracking_sessions.get(tracker_uuid)
         if not session:
@@ -3551,15 +3558,31 @@ def get_import_formats_route():
 
 def _safe_extract_zip(zip_path, target_dir):
     import zipfile
+    MAX_FILES = 50000
+    MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
+    MAX_SINGLE_FILE = 512 * 1024 * 1024
+    MAX_RATIO = 100.0
     os.makedirs(target_dir, exist_ok=True)
-    root = os.path.abspath(target_dir)
+    root = os.path.realpath(target_dir)
     with zipfile.ZipFile(zip_path, 'r') as zf:
-        for member in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > MAX_FILES:
+            raise ValueError(f"Archive contains too many files ({len(infos)} > {MAX_FILES})")
+        total_bytes = 0
+        for member in infos:
             name = member.filename.replace('\\', '/')
-            if name.startswith('/') or '..' in name.split('/'):
+            if not name or '\x00' in name or name.startswith('/') or '..' in name.split('/') or (':' in name.split('/')[0]):
                 raise ValueError(f"Unsafe path in archive: {member.filename}")
-            dest = os.path.abspath(os.path.join(root, name))
-            if not (dest == root or dest.startswith(root + os.sep)):
+            if member.file_size > MAX_SINGLE_FILE:
+                raise ValueError(f"Archive entry too large: {member.filename} ({member.file_size} bytes)")
+            if member.compress_size > 0 and member.file_size > 10 * 1024 * 1024:
+                if (member.file_size / float(member.compress_size)) > MAX_RATIO:
+                    raise ValueError(f"Suspicious compression ratio (possible zip bomb): {member.filename}")
+            total_bytes += max(0, member.file_size)
+            if total_bytes > MAX_TOTAL_BYTES:
+                raise ValueError("Archive uncompressed total size exceeds limit.")
+            dest = file_storage.safe_join(root, *name.split('/'))
+            if os.path.commonpath([root, dest]) != root:
                 raise ValueError(f"Unsafe path in archive: {member.filename}")
         zf.extractall(root)
     return root
@@ -3605,7 +3628,10 @@ def api_import_annotations():
         upload = request.files['archive']
         temp_root = os.path.join(config.STORAGE_DIR, 'tmp_import', uuid.uuid4().hex)
         os.makedirs(temp_root, exist_ok=True)
-        archive_path = os.path.join(temp_root, upload.filename or 'import.zip')
+        import re as _re
+        raw_name = os.path.basename(upload.filename or 'import.zip')
+        safe_name = _re.sub(r'[^A-Za-z0-9._-]', '_', raw_name).strip(' .') or 'import.zip'
+        archive_path = file_storage.safe_join(temp_root, safe_name)
         upload.save(archive_path)
         try:
             extracted = _safe_extract_zip(archive_path, os.path.join(temp_root, 'extracted'))

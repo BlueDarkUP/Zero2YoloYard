@@ -250,6 +250,8 @@ class VideoManifest:
         return max(0, pos)
 
     def nearest_keyframe(self, frame_number: int) -> Dict[str, Any]:
+        if not self.keyframes:
+            raise VideoIndexError("Manifest contains no keyframes.")
         return self.keyframes[self.nearest_keyframe_index(frame_number)]
 
     def keyframe_for_chunk(self, chunk_index: int, chunk_size: int) -> Dict[str, Any]:

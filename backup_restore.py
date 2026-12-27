@@ -383,7 +383,13 @@ def validate_checksums(zip_path: str, manifest: Optional[Dict[str, Any]] = None,
     with zipfile.ZipFile(zip_path, "r") as zf:
         if manifest is None:
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-        checksums = manifest.get("checksums", {}) or {}
+        checksums = manifest.get("checksums")
+        if not isinstance(checksums, dict) or not checksums:
+            return {
+                "ok": False,
+                "checked": 0,
+                "failures": [{"path": "manifest.json", "error": "missing_checksums"}],
+            }
         failures = []
         checked = 0
         for arcname, expected in checksums.items():

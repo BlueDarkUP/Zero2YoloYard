@@ -294,8 +294,10 @@ def detect_format(path: str) -> str:
                     scores["coco_instances"] = 0.95
                 if '"objects"' in head and '"geometryType"' in head:
                     scores["supervisely"] = 0.9
-                if '"labels"' in head and '"frames"' in head:
-                    scores["z2yy_json"] = 0.85
+                if '"format": "z2yy_json"' in head or '"format":"z2yy_json"' in head:
+                    scores["z2yy_json"] = 1.0
+                elif ('"classes"' in head or '"labels"' in head) and '"frames"' in head:
+                    scores["z2yy_json"] = 0.95
             except Exception:
                 pass
         if ext == ".tfrecord" or path.lower().endswith(".tfrecords"):
@@ -305,7 +307,15 @@ def detect_format(path: str) -> str:
             if base in ("gt.txt", "groundtruth.txt"):
                 scores["mot"] = 1.0
             elif base.endswith(".csv"):
-                scores["generic_csv"] = 0.7
+                csv_score = 0.75
+                try:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                        first_line = fh.readline().strip().lower()
+                    if "image" in first_line and ("label" in first_line or "x1" in first_line):
+                        csv_score = 0.95
+                except Exception:
+                    pass
+                scores["generic_csv"] = csv_score
             else:
                 scores["generic_csv"] = 0.4
         for key, importer in IMPORTERS.items():
@@ -320,6 +330,8 @@ def detect_format(path: str) -> str:
         return max(scores, key=scores.get) if scores else ""
     # Directory heuristics
     names = set(os.listdir(path)) if os.path.isdir(path) else set()
+    if os.path.isdir(path) and not names:
+        return ""
     lower_names = {n.lower() for n in names}
     for dirpath, dirs, files in os.walk(path):
         lower_dirs = {d.lower() for d in dirs}

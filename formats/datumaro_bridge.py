@@ -363,10 +363,19 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         return Ellipse(cx - rx, cy - ry, cx + rx, cy + ry, **common)
     if obj.type == "obb" and obj.points and len(obj.points) >= 4:
         import math
-        xs = [p[0] for p in obj.points[:4]]; ys = [p[1] for p in obj.points[:4]]
-        cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
-        w, h = max(xs) - min(xs), max(ys) - min(ys)
-        r = float(obj.angle_deg or obj.rotation or 0)
+        pts = obj.points[:4]
+        obb_meta = obj.obb if isinstance(obj.obb, dict) else {}
+        if obb_meta.get("cx") is not None and obb_meta.get("cy") is not None:
+            cx, cy = float(obb_meta["cx"]), float(obb_meta["cy"])
+        else:
+            cx = sum(float(p[0]) for p in pts) / 4.0
+            cy = sum(float(p[1]) for p in pts) / 4.0
+        if obb_meta.get("w") is not None and obb_meta.get("h") is not None:
+            w, h = float(obb_meta["w"]), float(obb_meta["h"])
+        else:
+            w = math.hypot(float(pts[1][0]) - float(pts[0][0]), float(pts[1][1]) - float(pts[0][1]))
+            h = math.hypot(float(pts[2][0]) - float(pts[1][0]), float(pts[2][1]) - float(pts[1][1]))
+        r = float(obj.angle_deg if obj.angle_deg is not None else obb_meta.get("angle_deg", obj.rotation or 0))
         return RotatedBbox(cx, cy, w, h, r, **common)
     if obj.type == "cuboid":
         pts = obj.points if obj.points and len(obj.points) >= 8 else []

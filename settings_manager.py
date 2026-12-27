@@ -1,9 +1,14 @@
+import copy
 import json
 import os
 import logging
 import shutil
+import threading
+import uuid
 import config
 import torch
+
+_settings_lock = threading.RLock()
 
 SETTINGS_FILE = os.path.join(config.BASE_DIR, 'settings.json')
 
@@ -166,21 +171,40 @@ def update_device():
     logging.info("Device setting updated. Will re-evaluate on next use.")
 
 
+def _clamp_float(settings, key, low, high, default):
+    try:
+        val = float(settings.get(key, default))
+        if val != val or val in (float('inf'), float('-inf')):
+            val = default
+    except (TypeError, ValueError):
+        val = default
+    settings[key] = max(low, min(high, val))
+
+
+def _clamp_int(settings, key, low, high, default):
+    try:
+        val = int(float(settings.get(key, default)))
+    except (TypeError, ValueError, OverflowError):
+        val = default
+    settings[key] = max(low, min(high, val))
+
+
 def sanitize_settings(settings):
     """
     对设置字典进行类型转换、范围约束与逻辑合法性校验。
+    每个字段独立校验，单个坏值不会中断其余字段的 clamp。
     """
     if not isinstance(settings, dict):
-        return dict(DEFAULT_SETTINGS)
+        return copy.deepcopy(DEFAULT_SETTINGS)
 
-    # 1. 递归补全缺失键
+    # 1. 递归补全缺失键（深拷贝防止污染 DEFAULT_SETTINGS）
     for k, v in DEFAULT_SETTINGS.items():
         if k not in settings:
-            settings[k] = v
+            settings[k] = copy.deepcopy(v)
         elif isinstance(v, dict) and isinstance(settings[k], dict):
             for sub_k, sub_v in v.items():
                 if sub_k not in settings[k]:
-                    settings[k][sub_k] = sub_v
+                    settings[k][sub_k] = copy.deepcopy(sub_v)
 
     # 2. SAM checkpoint 与 config 动态映射
     ckpt = settings.get("sam_model_checkpoint", "sam2.1_t.pt")
@@ -193,93 +217,109 @@ def sanitize_settings(settings):
     elif ckpt == "sam2.1_l.pt":
         settings["sam_model_config"] = "configs/sam2.1/sam2.1_hiera_l.yaml"
 
-    # 3. 数值与范围约束安全校验
+    # 3. 数值与范围约束安全校验（逐项独立隔离）
+    _clamp_float(settings, "sam_mask_confidence", 0.05, 0.99, 0.70)
+    _clamp_float(settings, "nms_iou_threshold", 0.05, 1.00, 0.70)
+    _clamp_float(settings, "default_preannotation_conf", 0.01, 0.99, 0.50)
+    _clamp_float(settings, "default_confidence", 0.01, 0.99, 0.50)
+    _clamp_float(settings, "batch_tracking_conf", 0.01, 0.99, 0.30)
+
+    _clamp_int(settings, "max_cache_size", 5, 200, 30)
+    _clamp_int(settings, "frame_extraction_jpeg_quality", 10, 100, 85)
+    _clamp_int(settings, "cache_save_interval_seconds", 5, 600, 30)
+
+    # 画板参数约束
+    _clamp_int(settings, "canvas_line_width", 1, 12, 2)
+    _clamp_int(settings, "canvas_point_radius", 1, 20, 4)
+    _clamp_float(settings, "canvas_mask_opacity", 0.05, 0.95, 0.35)
+    _clamp_float(settings, "canvas_zoom_step", 1.02, 1.50, 1.15)
+    _clamp_int(settings, "canvas_history_limit", 10, 200, 50)
+
+    # 审计权重约束
+    m_name = str(settings.get("mobilenet_model_name", "mobilenet_v3_large"))
+    settings["mobilenet_model_name"] = m_name if m_name in ["mobilenet_v3_large", "mobilenet_v3_small"] else "mobilenet_v3_large"
+    _clamp_float(settings, "color_confusion_factor", 0.5, 5.0, 2.0)
+    _clamp_float(settings, "consistency_semantic_threshold", 0.05, 0.95, 0.30)
+    _clamp_float(settings, "consistency_confusion_margin", 0.01, 0.50, 0.15)
+    _clamp_float(settings, "qc_semantic_weight", 0.0, 1.0, 0.70)
+    _clamp_float(settings, "qc_color_weight", 0.0, 1.0, 0.30)
+    _clamp_float(settings, "qc_cross_class_conf_min", 0.1, 0.95, 0.65)
+    _clamp_int(settings, "qc_kpt_out_of_bounds_px", 0, 500, 50)
+
+    # GKDT 约束
+    _clamp_float(settings, "gkdt_kpt_conf_threshold", 0.05, 0.95, 0.25)
+    _clamp_float(settings, "gkdt_bbox_padding", 0.0, 0.50, 0.20)
+    _clamp_float(settings, "gkdt_soft_argmax_tau", 0.1, 5.0, 1.0)
+
+    # 数据切分比例安全归一化
     try:
-        settings["sam_mask_confidence"] = max(0.05, min(0.99, float(settings.get("sam_mask_confidence", 0.70))))
-        settings["nms_iou_threshold"] = max(0.05, min(1.00, float(settings.get("nms_iou_threshold", 0.70))))
-        settings["default_preannotation_conf"] = max(0.01, min(0.99, float(settings.get("default_preannotation_conf", 0.50))))
-        settings["default_confidence"] = max(0.01, min(0.99, float(settings.get("default_confidence", 0.50))))
-        settings["batch_tracking_conf"] = max(0.01, min(0.99, float(settings.get("batch_tracking_conf", 0.30))))
-
-        settings["max_cache_size"] = max(5, min(200, int(settings.get("max_cache_size", 30))))
-        settings["frame_extraction_jpeg_quality"] = max(10, min(100, int(settings.get("frame_extraction_jpeg_quality", 85))))
-        settings["cache_save_interval_seconds"] = max(5, min(600, int(settings.get("cache_save_interval_seconds", 30))))
-
-        # 画板参数约束
-        settings["canvas_line_width"] = max(1, min(12, int(settings.get("canvas_line_width", 2))))
-        settings["canvas_point_radius"] = max(1, min(20, int(settings.get("canvas_point_radius", 4))))
-        settings["canvas_mask_opacity"] = max(0.05, min(0.95, float(settings.get("canvas_mask_opacity", 0.35))))
-        settings["canvas_zoom_step"] = max(1.02, min(1.50, float(settings.get("canvas_zoom_step", 1.15))))
-        settings["canvas_history_limit"] = max(10, min(200, int(settings.get("canvas_history_limit", 50))))
-
-        # 审计权重约束
-        m_name = str(settings.get("mobilenet_model_name", "mobilenet_v3_large"))
-        settings["mobilenet_model_name"] = m_name if m_name in ["mobilenet_v3_large", "mobilenet_v3_small"] else "mobilenet_v3_large"
-        settings["color_confusion_factor"] = max(0.5, min(5.0, float(settings.get("color_confusion_factor", 2.0))))
-        settings["consistency_semantic_threshold"] = max(0.05, min(0.95, float(settings.get("consistency_semantic_threshold", 0.30))))
-        settings["consistency_confusion_margin"] = max(0.01, min(0.50, float(settings.get("consistency_confusion_margin", 0.15))))
-        settings["qc_semantic_weight"] = max(0.0, min(1.0, float(settings.get("qc_semantic_weight", 0.70))))
-        settings["qc_color_weight"] = max(0.0, min(1.0, float(settings.get("qc_color_weight", 0.30))))
-        settings["qc_cross_class_conf_min"] = max(0.1, min(0.95, float(settings.get("qc_cross_class_conf_min", 0.65))))
-        settings["qc_kpt_out_of_bounds_px"] = max(0, min(500, int(settings.get("qc_kpt_out_of_bounds_px", 50))))
-
-        # GKDT 约束
-        settings["gkdt_kpt_conf_threshold"] = max(0.05, min(0.95, float(settings.get("gkdt_kpt_conf_threshold", 0.25))))
-        settings["gkdt_bbox_padding"] = max(0.0, min(0.50, float(settings.get("gkdt_bbox_padding", 0.20))))
-        settings["gkdt_soft_argmax_tau"] = max(0.1, min(5.0, float(settings.get("gkdt_soft_argmax_tau", 1.0))))
-
-        # 数据切分比例安全归一化
-        train_p = float(settings.get("default_train_percent", 70.0))
-        eval_p = float(settings.get("default_eval_percent", 20.0))
-        test_p = float(settings.get("default_test_percent", 10.0))
+        train_p = max(0.0, float(settings.get("default_train_percent", 70.0)))
+        eval_p = max(0.0, float(settings.get("default_eval_percent", 20.0)))
+        test_p = max(0.0, float(settings.get("default_test_percent", 10.0)))
         total_p = train_p + eval_p + test_p
-        if abs(total_p - 100.0) > 0.5 and total_p > 0:
+        if total_p <= 0 or total_p != total_p:
+            settings["default_train_percent"] = 70.0
+            settings["default_eval_percent"] = 20.0
+            settings["default_test_percent"] = 10.0
+        elif abs(total_p - 100.0) > 0.5:
             settings["default_train_percent"] = round((train_p / total_p) * 100.0, 1)
             settings["default_eval_percent"] = round((eval_p / total_p) * 100.0, 1)
             settings["default_test_percent"] = round(100.0 - settings["default_train_percent"] - settings["default_eval_percent"], 1)
-
-    except Exception as e:
-        logging.warning(f"Error sanitizing settings values: {e}")
+    except (TypeError, ValueError):
+        settings["default_train_percent"] = 70.0
+        settings["default_eval_percent"] = 20.0
+        settings["default_test_percent"] = 10.0
 
     return settings
 
 
 def load_settings():
-    if not os.path.exists(SETTINGS_FILE):
-        logging.info(f"Settings file not found. Creating a new one at {SETTINGS_FILE}")
-        default_copy = dict(DEFAULT_SETTINGS)
-        save_settings(default_copy)
-        return default_copy
-    try:
-        with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
-            settings = json.load(f)
-        return sanitize_settings(settings)
-    except (json.JSONDecodeError, IOError) as e:
-        logging.error(f"Failed to load settings file: {e}. Returning default settings.")
-        return dict(DEFAULT_SETTINGS)
+    with _settings_lock:
+        if not os.path.exists(SETTINGS_FILE):
+            logging.info(f"Settings file not found. Creating a new one at {SETTINGS_FILE}")
+            default_copy = copy.deepcopy(DEFAULT_SETTINGS)
+            save_settings(default_copy)
+            return default_copy
+        try:
+            with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
+                settings = json.load(f)
+            return sanitize_settings(settings)
+        except (json.JSONDecodeError, IOError) as e:
+            logging.error(f"Failed to load settings file: {e}. Returning default settings.")
+            return copy.deepcopy(DEFAULT_SETTINGS)
 
 
 def save_settings(settings_data, overwrite=False):
-    try:
-        if not overwrite and os.path.exists(SETTINGS_FILE):
-            try:
-                with open(SETTINGS_FILE, 'r', encoding='utf-8') as f_in:
-                    current = json.load(f_in)
-                if isinstance(current, dict):
-                    merged = dict(current)
-                    merged.update(settings_data)
-                    settings_data = merged
-            except Exception:
-                pass
-        sanitized = sanitize_settings(settings_data)
-        tmp_file = SETTINGS_FILE + ".tmp"
-        with open(tmp_file, 'w', encoding='utf-8') as f:
-            json.dump(sanitized, f, indent=4, ensure_ascii=False)
-        os.replace(tmp_file, SETTINGS_FILE)
-        return True
-    except IOError as e:
-        logging.error(f"Failed to save settings file: {e}")
+    if not isinstance(settings_data, dict):
+        logging.warning("save_settings rejected non-dict payload.")
         return False
+    with _settings_lock:
+        tmp_file = f"{SETTINGS_FILE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            data_to_write = dict(settings_data)
+            if not overwrite and os.path.exists(SETTINGS_FILE):
+                try:
+                    with open(SETTINGS_FILE, 'r', encoding='utf-8') as f_in:
+                        current = json.load(f_in)
+                    if isinstance(current, dict):
+                        merged = dict(current)
+                        merged.update(data_to_write)
+                        data_to_write = merged
+                except Exception:
+                    pass
+            sanitized = sanitize_settings(data_to_write)
+            with open(tmp_file, 'w', encoding='utf-8') as f:
+                json.dump(sanitized, f, indent=4, ensure_ascii=False)
+            os.replace(tmp_file, SETTINGS_FILE)
+            return True
+        except IOError as e:
+            logging.error(f"Failed to save settings file: {e}")
+            if os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
+            return False
 
 
 def reset_to_defaults():

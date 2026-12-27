@@ -36,6 +36,10 @@ class AnnotationCore {
         this.showCrosshair = s.canvas_show_crosshair === true;
         this.historyLimit = s.canvas_history_limit || 50;
         this.currentMousePos = null;
+        this._fetchSeq = 0;
+        this._isSaving = false;
+        this._pendingSave = false;
+        this._savePromise = null;
 
         this.initEvents();
         this.bindClassRegistry();
@@ -281,9 +285,14 @@ class AnnotationCore {
     }
 
     fetchAnnotations() {
-        fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${this.currentFrame}`)
+        const reqFrame = this.currentFrame;
+        const reqSeq = ++this._fetchSeq;
+        fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
             .then(res => res.json())
             .then(data => {
+                if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
+                    return; // Stale response from a previous frame; ignore
+                }
                 if (data.success && data.annotations) {
                     if (typeof data.annotations === 'string') {
                         try { this.annotations = JSON.parse(data.annotations); } catch(e) {}
@@ -322,6 +331,9 @@ class AnnotationCore {
                 this.render();
             })
             .catch(err => {
+                if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
+                    return;
+                }
                 console.error('[AnnotationCore] 加载标注数据失败:', err);
                 this.annotations = { objects: [], classifications: [] };
                 this.history = [JSON.parse(JSON.stringify(this.annotations))];
@@ -339,40 +351,69 @@ class AnnotationCore {
             this.saveStateToHistory();
         }
         this.updateSidebarList();
-        return fetch('/saveFrameAnnotations', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                video_uuid: this.videoUuid,
-                frame_number: this.currentFrame,
-                annotations_json: JSON.stringify(this.annotations),
-                expected_version: this.currentVersion
-            })
-        }).then(async res => {
-            let data = {};
-            try { data = await res.json(); } catch(e) {}
-            if (res.status === 409 || data.conflict) {
-                const msg = `⚠️ Concurrency Conflict: Frame #${this.currentFrame} was updated by ${data.last_modified_by || 'another user'} (v${data.current_version}). Reloading latest annotations...`;
-                if (typeof window.showToast === 'function') {
-                    window.showToast(msg, 5000);
-                } else {
-                    alert(msg);
+        if (this._isSaving) {
+            this._pendingSave = true;
+            return this._savePromise;
+        }
+        this._savePromise = this._flushSave();
+        return this._savePromise;
+    }
+
+    async _flushSave() {
+        this._isSaving = true;
+        let lastResult = null;
+        try {
+            do {
+                this._pendingSave = false;
+                const saveFrame = this.currentFrame;
+                const payload = {
+                    video_uuid: this.videoUuid,
+                    frame_number: saveFrame,
+                    annotations_json: JSON.stringify(this.annotations),
+                    expected_version: this.currentVersion
+                };
+                try {
+                    const res = await fetch('/saveFrameAnnotations', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    let data = {};
+                    try { data = await res.json(); } catch(e) {}
+                    if (res.status === 409 || data.conflict) {
+                        const msg = `⚠️ Concurrency Conflict: Frame #${saveFrame} was updated by ${data.last_modified_by || 'another user'} (v${data.current_version}). Reloading latest annotations...`;
+                        if (typeof window.showToast === 'function') {
+                            window.showToast(msg, 5000);
+                        } else {
+                            alert(msg);
+                        }
+                        if (saveFrame === this.currentFrame) {
+                            this.fetchAnnotations();
+                        }
+                        this._pendingSave = false;
+                        return data;
+                    }
+                    if (data.success && data.version && saveFrame === this.currentFrame) {
+                        this.currentVersion = data.version;
+                    }
+                    lastResult = data;
+                    if (saveFrame !== this.currentFrame) {
+                        this._pendingSave = false;
+                    }
+                } catch (err) {
+                    console.error('[AnnotationCore] 标注保存失败:', err);
+                    if (typeof window.showToast === 'function') {
+                        window.showToast('❌ Annotation save failed! Check network or reload page.', 5000);
+                    } else {
+                        alert('Annotation save failed, check network connection!');
+                    }
+                    this._pendingSave = false;
                 }
-                this.fetchAnnotations();
-                return;
-            }
-            if (data.success && data.version) {
-                this.currentVersion = data.version;
-            }
-            return data;
-        }).catch(err => {
-            console.error('[AnnotationCore] 标注保存失败:', err);
-            if (typeof window.showToast === 'function') {
-                window.showToast('❌ Annotation save failed! Check network or reload page.', 5000);
-            } else {
-                alert('Annotation save failed, check network connection!');
-            }
-        });
+            } while (this._pendingSave);
+            return lastResult;
+        } finally {
+            this._isSaving = false;
+        }
     }
 
     updateSidebarList() {

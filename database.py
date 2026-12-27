@@ -1690,15 +1690,20 @@ def update_user(user_id, display_name=None, role=None, email=None, is_active=Non
         if email is not None:
             updates.append("email = :e")
             params["e"] = email
-        if is_active is not None:
-            if is_active == 0:
+        target_user = conn.execute(
+            text("SELECT role, COALESCE(is_active, 1) FROM users WHERE user_id = :id"),
+            {"id": user_id}
+        ).fetchone()
+        if target_user and target_user[0] == 'admin' and target_user[1] == 1:
+            losing_admin = (role is not None and role != 'admin') or (is_active is not None and int(is_active) == 0)
+            if losing_admin:
                 admin_count = conn.execute(
-                    text("SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND user_id != :id"),
+                    text("SELECT COUNT(*) FROM users WHERE role = 'admin' AND COALESCE(is_active, 1) = 1 AND user_id != :id"),
                     {"id": user_id}
                 ).scalar()
-                target_user = conn.execute(text("SELECT role FROM users WHERE user_id = :id"), {"id": user_id}).fetchone()
-                if target_user and target_user[0] == 'admin' and admin_count == 0:
-                    raise ValueError("Cannot deactivate the last active administrator.")
+                if admin_count == 0:
+                    raise ValueError("Cannot demote or deactivate the last active administrator.")
+        if is_active is not None:
             updates.append("is_active = :a")
             params["a"] = 1 if is_active else 0
 
@@ -1745,14 +1750,14 @@ def change_self_password(user_id, old_password, new_password):
 @db_retry()
 def delete_user(user_id):
     with engine.begin() as conn:
-        target = conn.execute(text("SELECT role FROM users WHERE user_id = :id"), {"id": user_id}).fetchone()
-        if target and target[0] == 'admin':
+        target = conn.execute(text("SELECT role, COALESCE(is_active, 1) FROM users WHERE user_id = :id"), {"id": user_id}).fetchone()
+        if target and target[0] == 'admin' and target[1] == 1:
             admin_count = conn.execute(
-                text("SELECT COUNT(*) FROM users WHERE role = 'admin' AND user_id != :id"),
+                text("SELECT COUNT(*) FROM users WHERE role = 'admin' AND COALESCE(is_active, 1) = 1 AND user_id != :id"),
                 {"id": user_id}
             ).scalar()
             if admin_count == 0:
-                raise ValueError("Cannot delete the only administrator account.")
+                raise ValueError("Cannot delete the last active administrator account.")
         conn.execute(text("DELETE FROM users WHERE user_id = :id"), {"id": user_id})
 
 
@@ -2308,9 +2313,37 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
     frame_annotations: iterable of (frame_number, annotations_json_str)
     Returns number of frames written.
     """
+    import json as _json
     from annotation_model import AnnotationData
     now_ms = int(time.time() * 1000)
-    items = [(int(fn), aj) for fn, aj in (frame_annotations or [])]
+    items = []
+    seen_fns = set()
+    for raw_fn, aj in (frame_annotations or []):
+        try:
+            fn = int(raw_fn)
+        except (TypeError, ValueError):
+            continue
+        if fn < 0:
+            continue
+        if aj is not None and str(aj).strip() != '':
+            try:
+                parsed = _json.loads(aj) if isinstance(aj, str) else aj
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            if 'objects' in parsed and (not isinstance(parsed['objects'], list) or any(not isinstance(o, dict) for o in parsed['objects'])):
+                continue
+            if 'classifications' in parsed and (not isinstance(parsed['classifications'], list) or any(not isinstance(c, str) or not c.strip() for c in parsed['classifications'])):
+                continue
+            aj_str = _json.dumps(parsed, ensure_ascii=False)
+        else:
+            aj_str = ''
+        if fn in seen_fns:
+            # Keep latest entry per frame_number
+            items = [(efn, eaj) for efn, eaj in items if efn != fn]
+        seen_fns.add(fn)
+        items.append((fn, aj_str))
     if not items:
         return 0
     written = 0
@@ -2383,14 +2416,13 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
                         label_rows[start:start + 5000]
                     )
 
-            # Sync per-video class registry with classes used by imported data.
-            with engine.connect() as c2:
-                video_labels = [r[0] for r in c2.execute(
-                    text('''SELECT DISTINCT fl.label_name FROM frame_labels fl
-                            INNER JOIN video_frames vf ON vf.frame_id = fl.frame_id
-                            WHERE vf.video_uuid = :u'''),
-                    {"u": video_uuid}
-                ).fetchall()]
+            # Sync per-video class registry inside the SAME transaction so uncommitted rows are visible.
+            video_labels = [r[0] for r in conn.execute(
+                text('''SELECT DISTINCT fl.label_name FROM frame_labels fl
+                        INNER JOIN video_frames vf ON vf.frame_id = fl.frame_id
+                        WHERE vf.video_uuid = :u'''),
+                {"u": video_uuid}
+            ).fetchall()]
             for label in video_labels:
                 conn.execute(
                     text('INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) '

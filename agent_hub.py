@@ -1058,13 +1058,35 @@ def handle_import_frames(args: Dict[str, Any]) -> Dict[str, Any]:
     target_dir = file_storage.get_frame_dir(v_uuid)
     os.makedirs(target_dir, exist_ok=True)
 
+    import cv2
+    width, height = 0, 0
     for idx, f in enumerate(img_files):
         src = os.path.join(folder, f)
         dst = os.path.join(target_dir, f"frame_{idx:05d}.jpg")
-        shutil.copy2(src, dst)
+        ext = os.path.splitext(f)[1].lower()
+        if ext in ('.jpg', '.jpeg'):
+            shutil.copy2(src, dst)
+            if width == 0:
+                img = cv2.imread(src)
+                if img is not None:
+                    height, width = img.shape[:2]
+        else:
+            img = cv2.imread(src)
+            if img is not None:
+                if width == 0:
+                    height, width = img.shape[:2]
+                cv2.imwrite(dst, img)
+            else:
+                shutil.copy2(src, dst)
 
-    database.update_extracted_frame_count(v_uuid, len(img_files))
-    database.update_video_status(v_uuid, 'READY')
+    database.bulk_insert_frame_rows(v_uuid, list(range(len(img_files))))
+    with database.engine.begin() as conn:
+        conn.execute(
+            database.text("""UPDATE videos SET width = :w, height = :h, frame_count = :fc,
+                             extracted_frame_count = :fc, included_frame_count = :fc, status = 'READY'
+                             WHERE video_uuid = :u"""),
+            {"w": width, "h": height, "fc": len(img_files), "u": v_uuid}
+        )
 
     return {"success": True, "video_uuid": v_uuid, "imported_count": len(img_files)}
 
@@ -1500,15 +1522,24 @@ def handle_lam_predict(args: Dict[str, Any]) -> Dict[str, Any]:
     import cv2
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
-    prompt = args.get("text_prompt")
-    conf = float(args.get("confidence", 0.25))
+    point = args.get("point")
 
-    frame_path = file_storage.get_frame_path(v_uuid, f_num)
+    frame_path = file_storage.ensure_frame_image(v_uuid, f_num)
     if not os.path.exists(frame_path):
         raise FileNotFoundError(f"Frame {f_num} not found in video {v_uuid}")
 
-    img = cv2.imread(frame_path)
-    res = ai_models.lam_predict(img, prompt, conf)
+    if not point or not isinstance(point, (dict, list, tuple)):
+        img = cv2.imread(frame_path)
+        if img is None:
+            raise ValueError(f"Could not read frame {f_num} for video {v_uuid}")
+        h, w = img.shape[:2]
+        point = {"x": w // 2, "y": h // 2}
+    elif isinstance(point, (list, tuple)) and len(point) >= 2:
+        point = {"x": float(point[0]), "y": float(point[1])}
+
+    res, err = ai_models.predict_box_and_suggest_classes(v_uuid, f_num, point)
+    if err:
+        raise RuntimeError(err)
     return {"success": True, "results": res}
 
 
@@ -2899,8 +2930,10 @@ def handle_regenerate_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
     eval_p = d.get('eval_percent', 20.0)
     test_p = d.get('test_percent', 10.0)
     fmt = d.get('export_format', 'yolo_v8_detect')
-    aug = json.loads(d.get('augmentation_options') or '{}')
-    opts = json.loads(d.get('export_options') or '{}')
+    raw_aug = d.get('augmentation_options')
+    aug = json.loads(raw_aug) if isinstance(raw_aug, str) and raw_aug.strip() else (raw_aug if isinstance(raw_aug, dict) else {})
+    raw_opts = d.get('export_options')
+    opts = json.loads(raw_opts) if isinstance(raw_opts, str) and raw_opts.strip() else (raw_opts if isinstance(raw_opts, dict) else {})
 
     threading.Thread(
         target=background_tasks.create_dataset_task,
@@ -3134,6 +3167,10 @@ def handle_get_dataset_analysis(args: Dict[str, Any]) -> Dict[str, Any]:
                         ys = [float(pt[1]) for pt in obj.polygon]
                         if xs and ys:
                             rect = [min(xs), min(ys), max(xs), max(ys)]
+                    elif obj.type == "obb" and obj.points and len(obj.points) >= 3:
+                        xs = [float(pt[0]) for pt in obj.points]
+                        ys = [float(pt[1]) for pt in obj.points]
+                        rect = [min(xs), min(ys), max(xs), max(ys)]
                     elif obj.type == "bbox" and obj.bbox and len(obj.bbox) == 4:
                         rect = [float(obj.bbox[0]), float(obj.bbox[1]), float(obj.bbox[2]), float(obj.bbox[3])]
 

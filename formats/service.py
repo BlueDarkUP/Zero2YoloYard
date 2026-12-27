@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
 import time
@@ -36,8 +37,44 @@ def _unique_description(base: str) -> str:
     return f"import_{uuid.uuid4().hex[:8]}"
 
 
+def _object_signature(obj: AnnotationObject) -> Tuple[Any, ...]:
+    """Build a deterministic geometric+label signature for merge-mode deduplication."""
+    def _rnd_pts(pts):
+        return tuple((round(float(p[0]), 2), round(float(p[1]), 2)) for p in (pts or []) if isinstance(p, (list, tuple)) and len(p) >= 2)
+    bbox = tuple(round(float(v), 2) for v in obj.bbox) if obj.bbox else ()
+    ell = tuple(round(float(obj.ellipse.get(k, 0)), 2) for k in ("cx", "cy", "rx", "ry", "rotation")) if isinstance(obj.ellipse, dict) else ()
+    cub = ()
+    if isinstance(obj.cuboid, dict):
+        c_pts = obj.cuboid.get("center") or ()
+        d_pts = obj.cuboid.get("dimensions") or ()
+        cub = (tuple(round(float(v), 2) for v in c_pts), tuple(round(float(v), 2) for v in d_pts), round(float(obj.cuboid.get("rotation_y", 0) or 0), 2))
+    return (obj.type, obj.label, bbox, _rnd_pts(obj.points), ell, cub)
+
+
 def imported_object_to_annotation(obj: ImportedObject) -> AnnotationObject:
     object_id = f"imp_{uuid.uuid4().hex[:12]}"
+    angle_deg = obj.rotation
+    obb_meta = None
+    if obj.type == "obb" and obj.points and len(obj.points) >= 4:
+        pts = [[float(p[0]), float(p[1])] for p in obj.points[:4]]
+        dx, dy = pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]
+        computed_angle = round(math.degrees(math.atan2(dy, dx)) % 180.0, 2)
+        if angle_deg is None or float(angle_deg) == 0.0:
+            angle_deg = computed_angle
+        else:
+            angle_deg = round(float(angle_deg) % 180.0, 2)
+        w = round(math.hypot(dx, dy), 2)
+        h = round(math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]), 2)
+        cx = round(sum(p[0] for p in pts) / 4.0, 2)
+        cy = round(sum(p[1] for p in pts) / 4.0, 2)
+        obb_meta = {
+            "corners": pts,
+            "cx": cx,
+            "cy": cy,
+            "w": w,
+            "h": h,
+            "angle_deg": angle_deg,
+        }
     annotation = AnnotationObject(
         id=object_id,
         type=obj.type,
@@ -46,13 +83,15 @@ def imported_object_to_annotation(obj: ImportedObject) -> AnnotationObject:
         points=obj.points or None,
         ellipse=obj.ellipse,
         cuboid=obj.cuboid,
+        obb=obb_meta,
+        angle_deg=angle_deg if obj.type == "obb" else None,
         keypoints=obj.keypoints,
         holes=obj.holes or None,
         attributes=obj.attributes,
         z_order=obj.z_order,
         occluded=obj.occluded,
         outside=obj.outside,
-        rotation=obj.rotation,
+        rotation=angle_deg if obj.type == "obb" else obj.rotation,
         group=obj.group,
         source=obj.source or "import",
         score=obj.score,
@@ -117,7 +156,12 @@ def attach_to_video(bundle: ImportBundle, video_uuid: str,
             existing = database.get_frame_annotations(video_uuid, frame_number)
             if existing:
                 base = AnnotationData.from_dict(existing)
-                base.objects.extend(annotations)
+                seen_sigs = {_object_signature(o) for o in base.objects}
+                for cand in annotations:
+                    sig = _object_signature(cand)
+                    if sig not in seen_sigs:
+                        base.objects.append(cand)
+                        seen_sigs.add(sig)
                 for cls in imported.classifications:
                     if cls not in base.classifications:
                         base.classifications.append(cls)

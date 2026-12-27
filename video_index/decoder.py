@@ -288,16 +288,28 @@ class DiskChunkCache:
         safe_uuid = file_storage.validate_safe_id(video_uuid, "video_uuid")
         return file_storage.safe_join(self.root_dir, safe_uuid)
 
-    def _path(self, video_uuid: str, chunk_index: int) -> str:
+    def _path(self, video_uuid: str, chunk_index: int, chunk_size: int = 16, quality: int = 88) -> str:
         import file_storage
-        return file_storage.safe_join(self._safe_video_dir(video_uuid), f"chunk_{int(chunk_index):07d}.z2c")
+        return file_storage.safe_join(
+            self._safe_video_dir(video_uuid),
+            f"chunk_{int(chunk_index):07d}_s{int(chunk_size)}_q{int(quality)}.z2c",
+        )
 
-    def get(self, video_uuid: str, chunk_index: int) -> Optional[bytes]:
-        path = self._path(video_uuid, chunk_index)
+    def get(self, video_uuid: str, chunk_index: int, *, chunk_size: int = 16, quality: int = 88) -> Optional[bytes]:
+        path = self._path(video_uuid, chunk_index, chunk_size=chunk_size, quality=quality)
         try:
             if os.path.exists(path):
                 with open(path, "rb") as fh:
                     data = fh.read()
+                if len(data) < len(CHUNK_MAGIC) or data[:len(CHUNK_MAGIC)] != CHUNK_MAGIC:
+                    logging.warning("[VideoIndex] Corrupt chunk cache detected (%s); evicting.", path)
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                    with self._lock:
+                        self.misses += 1
+                    return None
                 try:
                     os.utime(path, None)
                 except OSError:
@@ -311,8 +323,8 @@ class DiskChunkCache:
             self.misses += 1
         return None
 
-    def put(self, video_uuid: str, chunk_index: int, data: bytes) -> None:
-        path = self._path(video_uuid, chunk_index)
+    def put(self, video_uuid: str, chunk_index: int, data: bytes, *, chunk_size: int = 16, quality: int = 88) -> None:
+        path = self._path(video_uuid, chunk_index, chunk_size=chunk_size, quality=quality)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
         try:

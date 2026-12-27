@@ -74,7 +74,9 @@ class COCOPoseExporter(BaseExporter):
 
             annotations: AnnotationData = frame_info["annotations"]
             for obj in annotations.get_keypoints():
-                cls_id = category_map.get(obj.label, 1)
+                if obj.label not in category_map:
+                    continue
+                cls_id = category_map[obj.label]
                 x1, y1, x2, y2 = obj.bbox if obj.bbox else (0, 0, width, height)
                 w, h = max(0, x2 - x1), max(0, y2 - y1)
 

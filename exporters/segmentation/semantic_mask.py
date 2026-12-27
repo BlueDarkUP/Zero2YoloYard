@@ -130,6 +130,13 @@ def process_semantic_frame_worker(args):
         polygons_data = annotations.get_polygons()
         bboxes_data = annotations.get_bboxes()
 
+        if bboxes_data:
+            # Render bboxes first so polygon annotations take precedence when overlapping
+            for obj in bboxes_data:
+                if obj.label in class_map and obj.bbox and len(obj.bbox) == 4:
+                    cls_val = class_map[obj.label] + 1
+                    x1, y1, x2, y2 = [int(v) for v in obj.bbox]
+                    cv2.rectangle(mask, (x1, y1), (x2, y2), color=int(cls_val), thickness=-1)
         if polygons_data:
             for obj in polygons_data:
                 if obj.label in class_map and obj.polygon and len(obj.polygon) >= 3:
@@ -138,13 +145,6 @@ def process_semantic_frame_worker(args):
                     if effective_poly and len(effective_poly) >= 3:
                         pts = np.array(effective_poly, dtype=np.int32)
                         cv2.fillPoly(mask, [pts], color=int(cls_val))
-        elif bboxes_data:
-            # Fallback to Bbox rasterization if no polygon annotations present
-            for obj in bboxes_data:
-                if obj.label in class_map:
-                    cls_val = class_map[obj.label] + 1
-                    x1, y1, x2, y2 = [int(v) for v in obj.bbox]
-                    cv2.rectangle(mask, (x1, y1), (x2, y2), color=int(cls_val), thickness=-1)
 
         if is_augmented and A is not None and augmentation_options.get("enabled", False):
             pipeline = build_semantic_aug_pipeline(augmentation_options)

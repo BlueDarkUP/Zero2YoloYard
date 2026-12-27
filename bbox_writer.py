@@ -95,7 +95,11 @@ def convert_text_to_rects_and_labels(bboxes_text):
             label = parts[4]
             object_id = parts[5] if len(parts) > 5 else None
 
-            coords = np.array(rect_str, dtype=float).astype(int)
+            coords_float = np.array(rect_str, dtype=float)
+            if not np.all(np.isfinite(coords_float)):
+                logging.warning(f"Skipping non-finite bbox line: '{line}'")
+                continue
+            coords = coords_float.astype(int)
             x1, y1, x2, y2 = coords
             rect = np.array([min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)])
 

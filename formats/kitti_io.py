@@ -173,7 +173,7 @@ class KittiImporter(BaseImporter):
                             points=points,
                             cuboid={
                                 "center": location,
-                                "dimensions": [l, w, h],
+                                "dimensions": [h, w, l],
                                 "rotation_y": ry,
                                 "calib": {"P2": p2} if p2 else {},
                                 "coordinate_system": "camera",
@@ -259,7 +259,7 @@ class KittiTrackingImporter(BaseImporter):
                         frame = frames.setdefault(frame_number, ImportedFrame(frame_number=frame_number))
                         frame.objects.append(ImportedObject(
                             type="cuboid", label=label, bbox=bbox,
-                            cuboid={"center": location, "dimensions": [dims[2], dims[1], dims[0]],
+                            cuboid={"center": location, "dimensions": [dims[0], dims[1], dims[2]],
                                     "rotation_y": ry, "coordinate_system": "camera"},
                             attributes={"kitti_type": label, "truncated": float(parts[3]) if len(parts) > 3 else 0.0,
                                         "occlusion": int(float(parts[4])) if len(parts) > 4 else 0},

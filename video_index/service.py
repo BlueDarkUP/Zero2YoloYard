@@ -199,12 +199,13 @@ class VideoIndexService:
             raise VideoIndexError(
                 f"chunk_index {chunk_index} out of range (frame_count={manifest.frame_count})")
         end = min(start + size, manifest.frame_count)
-        key = (video_uuid, chunk_index)
+        quality = int(_load_settings().get("video_jpeg_quality", 88))
+        key = (video_uuid, chunk_index, size, quality)
         cached = self.memory.get(key)
         if cached is not None:
             return cached
         if allow_disk:
-            disk_data = self.disk.get(video_uuid, chunk_index)
+            disk_data = self.disk.get(video_uuid, chunk_index, chunk_size=size, quality=quality)
             if disk_data is not None:
                 self.memory.put(key, disk_data)
                 return disk_data
@@ -214,11 +215,10 @@ class VideoIndexService:
             if cached is not None:
                 return cached
             if allow_disk:
-                disk_data = self.disk.get(video_uuid, chunk_index)
+                disk_data = self.disk.get(video_uuid, chunk_index, chunk_size=size, quality=quality)
                 if disk_data is not None:
                     self.memory.put(key, disk_data)
                     return disk_data
-            quality = int(_load_settings().get("video_jpeg_quality", 88))
             kf = manifest.nearest_keyframe(start)
             t0 = time.perf_counter()
             decoder = ManifestFrameDecoder(self.default_video_path(video_uuid), manifest)
@@ -240,7 +240,7 @@ class VideoIndexService:
             self.decode_seconds += decode_ms / 1000.0
             self.last_decode_ms = decode_ms
             self.memory.put(key, packed)
-            self.disk.put(video_uuid, chunk_index, packed)
+            self.disk.put(video_uuid, chunk_index, packed, chunk_size=size, quality=quality)
             return packed
 
     def get_chunk(self, video_uuid: str, chunk_index: int) -> Tuple[Dict[str, Any], List[bytes]]:
@@ -269,10 +269,11 @@ class VideoIndexService:
         return decoded[frame_number]
 
     def warm_frames(self, video_uuid: str, start_frame: int, count: int) -> Dict[str, Any]:
-        """Prefetch chunks covering [start_frame, start_frame+count)."""
+        """Prefetch chunks covering [start_frame, start_frame+count), bounded to prevent DoS."""
+        safe_count = max(1, min(int(count), 256))
         size = self.chunk_size(video_uuid)
         first = max(0, int(start_frame) // size)
-        last = max(0, (int(start_frame) + max(1, int(count)) - 1) // size)
+        last = max(0, (int(start_frame) + safe_count - 1) // size)
         warmed = []
         for idx in range(first, last + 1):
             try:

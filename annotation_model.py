@@ -703,7 +703,7 @@ class AnnotationData:
         }
         if self.frame_attributes:
             payload["attributes"] = self.frame_attributes
-        return json.dumps(payload)
+        return json.dumps(payload, allow_nan=False)
 
     def to_dict(self) -> Dict[str, Any]:
         self.sanitize_classifications()

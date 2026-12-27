@@ -74,7 +74,9 @@ class YOLOPoseExporter(BaseExporter):
                 lines = []
 
                 for obj in annotations.get_keypoints():
-                    cls_id = class_map.get(obj.label, 0)
+                    if obj.label not in class_map:
+                        continue
+                    cls_id = class_map[obj.label]
                     
                     # Get or compute bbox
                     if obj.bbox and len(obj.bbox) == 4:
