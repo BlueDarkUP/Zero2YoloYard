@@ -248,6 +248,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             'video_uuid': self.video_a,
             'frame_number': 99999,
             'annotations_json': json.dumps({'objects': [], 'classifications': []}),
+            'expected_version': 1,
         })
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.get_json()['success'])
@@ -261,14 +262,17 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             'video_uuid': self.video_a,
             'frame_number': 0,
             'annotations_json': ann.to_json(),
+            'expected_version': 1,
         })
         self.assertEqual(res_ok.status_code, 200)
+        next_ver = res_ok.get_json()['version']
 
         # Invalid JSON shape '[]' returns 400 and does NOT wipe saved annotation
         res_bad = client.post('/saveFrameAnnotations', json={
             'video_uuid': self.video_a,
             'frame_number': 0,
             'annotations_json': '[]',
+            'expected_version': next_ver,
         })
         self.assertEqual(res_bad.status_code, 400)
         self.assertFalse(res_bad.get_json()['success'])
@@ -280,6 +284,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             'video_uuid': self.video_a,
             'frame_number': 0,
             'annotations_json': '{not json',
+            'expected_version': next_ver,
         })
         self.assertEqual(res_mal.status_code, 400)
 
@@ -288,6 +293,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             'video_uuid': self.video_a,
             'frame_number': 0,
             'annotations_json': json.dumps({'objects': [], 'classifications': []}),
+            'expected_version': next_ver,
         })
         self.assertEqual(res_clr.status_code, 200)
         row = database.get_frame_bboxes(self.video_a, 0)
@@ -455,6 +461,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
                 'video_uuid': self.video_a,
                 'frame_number': 2,
                 'annotations_json': bad_payload,
+                'expected_version': 1,
             })
             self.assertEqual(res.status_code, 400, f"Expected 400 for {bad_payload}, got {res.status_code}")
             self.assertFalse(res.get_json()['success'])
@@ -545,17 +552,21 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
         good_ann = AnnotationData(objects=[
             AnnotationObject(id='keep1', type='bbox', label='car', bbox=[10, 10, 40, 40])
         ])
-        self.assertEqual(c.post('/saveFrameAnnotations', json={
+        res_good = c.post('/saveFrameAnnotations', json={
             'video_uuid': self.video_a,
             'frame_number': 2,
             'annotations_json': good_ann.to_json(),
-        }).status_code, 200)
+            'expected_version': 1,
+        })
+        self.assertEqual(res_good.status_code, 200)
+        good_ver = res_good.get_json()['version']
 
         for bad in ('{"objects":[null]}', '{"objects":[123]}', '{"classifications":[null]}', '{"classifications":[""]}'):
             res = c.post('/saveFrameAnnotations', json={
                 'video_uuid': self.video_a,
                 'frame_number': 2,
                 'annotations_json': bad,
+                'expected_version': good_ver,
             })
             self.assertEqual(res.status_code, 400, f"Expected 400 for {bad}")
             self.assertFalse(res.get_json()['success'])

@@ -134,7 +134,7 @@ _ADMIN_ONLY_EXACT = {
     '/api/complete_setup', '/api/clear_cache', '/api/cleanup',
     '/deleteVideo', '/deleteDataset', '/deleteModel', '/importModel',
     '/api/import_annotations', '/api/import_jobs',
-    '/deleteTask', '/createTask',
+    '/deleteTask', '/createTask', '/cancelTask',
     '/api/backup/create', '/api/backup/inspect', '/api/backup/upload_restore',
     '/api/backups', '/api/users', '/api/models/delete',
 }
@@ -1123,6 +1123,18 @@ def save_frame_annotations():
     expected_version = data.get('expected_version')
     if expected_version is None:
         expected_version = data.get('version')
+    force_overwrite = data.get('force_overwrite') is True
+    if not force_overwrite:
+        if expected_version is None:
+            return jsonify({'success': False, 'message': 'expected_version is required to prevent overwriting concurrent edits.'}), 400
+        try:
+            expected_version = int(expected_version)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Invalid expected_version: must be an integer.'}), 400
+        if expected_version < 1:
+            return jsonify({'success': False, 'message': 'Invalid expected_version: must be >= 1.'}), 400
+    else:
+        expected_version = None
 
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'

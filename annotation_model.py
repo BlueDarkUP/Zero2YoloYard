@@ -415,12 +415,41 @@ class AnnotationObject:
             self.ellipse.setdefault("ry", 0.0)
             if rotation is not None:
                 self.ellipse["rotation"] = float(rotation)
+            for _k in ("cx", "cy", "rx", "ry", "rotation"):
+                if _k in self.ellipse and self.ellipse[_k] is not None:
+                    if isinstance(self.ellipse[_k], bool):
+                        self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.ellipse.{_k}."
+                    else:
+                        self.ellipse[_k] = float(self.ellipse[_k])
+
+        if self.obb and isinstance(self.obb, dict):
+            self.obb = dict(self.obb)
+            for _k in ("cx", "cy", "w", "h", "angle_deg"):
+                if _k in self.obb and self.obb[_k] is not None:
+                    if isinstance(self.obb[_k], bool):
+                        self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.obb.{_k}."
+                    else:
+                        self.obb[_k] = float(self.obb[_k])
 
         if cuboid is None and self.type == "cuboid":
             cuboid = {"points": self.points} if self.points and len(self.points) >= 8 else {}
         if isinstance(cuboid, (list, tuple)):
             cuboid = {"points": cuboid}
         self.cuboid = dict(cuboid) if isinstance(cuboid, dict) else None
+        if self.cuboid is not None:
+            for _k in ("center", "location", "dimensions", "scale", "size", "rotation"):
+                if isinstance(self.cuboid.get(_k), (list, tuple)):
+                    _coerced = []
+                    for _v in self.cuboid[_k]:
+                        if isinstance(_v, bool):
+                            self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.cuboid.{_k}."
+                        _coerced.append(float(_v))
+                    self.cuboid[_k] = _coerced
+            if self.cuboid.get("rotation_y") is not None:
+                if isinstance(self.cuboid["rotation_y"], bool):
+                    self._bool_coord_error = "Boolean is not allowed as a numeric coordinate at $.cuboid.rotation_y."
+                else:
+                    self.cuboid["rotation_y"] = float(self.cuboid["rotation_y"])
         self.point_cloud = dict(point_cloud) if isinstance(point_cloud, dict) else None
 
         if angle_deg is not None:

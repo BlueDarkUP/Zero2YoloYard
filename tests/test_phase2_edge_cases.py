@@ -141,11 +141,13 @@ global.fetch = (url, opts) => {
     const snap = JSON.parse(JSON.stringify(serverFrame1));
     const v = serverVer1;
     return Promise.resolve({
+      ok: true,
       status: 200,
       json: () => Promise.resolve({ success: true, annotations: snap, version: v })
     });
   }
   return Promise.resolve({
+    ok: true,
     status: 200,
     json: () => Promise.resolve({ success: true, annotations: { objects: [], classifications: [] }, version: 1 })
   });

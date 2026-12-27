@@ -3558,7 +3558,8 @@
                             data: JSON.stringify({
                                 video_uuid: videoUuid,
                                 frame_number: parseInt(frame_number),
-                                annotations_json: JSON.stringify({ version: 1, objects: annObjects, classifications: [] })
+                                annotations_json: JSON.stringify({ version: 1, objects: annObjects, classifications: [] }),
+                                force_overwrite: true
                             })
                         });
                     });

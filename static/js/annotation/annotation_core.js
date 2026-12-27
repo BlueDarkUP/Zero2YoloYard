@@ -289,17 +289,23 @@ class AnnotationCore {
 
     loadFrame(frameNumber, imageUrl) {
         this.currentFrame = frameNumber;
+        const st = this._getFrameState(frameNumber);
+        if (st.status !== 'saving' && st.status !== 'queued' && st.status !== 'failed') {
+            st.loaded = false;
+        }
         this.fetchAnnotations();
     }
 
     _getFrameState(frameNum) {
         if (!this._frameStates) this._frameStates = new Map();
         if (!this._frameStates.has(frameNum)) {
-            const knownVer = (this._frameVersions && this._frameVersions.has(frameNum))
+            const hasKnownVersion = Boolean(this._frameVersions && this._frameVersions.has(frameNum));
+            const knownVer = hasKnownVersion
                 ? this._frameVersions.get(frameNum)
-                : (frameNum === this.currentFrame ? this.currentVersion : 1);
+                : (frameNum === this.currentFrame ? this.currentVersion : undefined);
             this._frameStates.set(frameNum, {
                 version: knownVer,
+                loaded: hasKnownVersion,
                 editGen: 0,
                 savedGen: 0,
                 dirtySnapshot: null,
@@ -309,6 +315,68 @@ class AnnotationCore {
             });
         }
         return this._frameStates.get(frameNum);
+    }
+
+    hasConflict(frameNum = this.currentFrame) {
+        return Boolean(this._getFrameState(frameNum).conflictSnapshot);
+    }
+
+    getConflictSnapshot(frameNum = this.currentFrame) {
+        return this._getFrameState(frameNum).conflictSnapshot || null;
+    }
+
+    dismissConflict(frameNum = this.currentFrame) {
+        const st = this._getFrameState(frameNum);
+        st.conflictSnapshot = null;
+        if (st.status === 'conflict') st.status = 'clean';
+        if (this._conflictSaves) this._conflictSaves.delete(frameNum);
+    }
+
+    async restoreConflictEdits(frameNum = this.currentFrame) {
+        const st = this._getFrameState(frameNum);
+        const cs = st.conflictSnapshot;
+        if (!cs) {
+            return { success: false, reason: 'no_conflict' };
+        }
+        let parsed = null;
+        try {
+            parsed = JSON.parse(cs.annotationsJson);
+        } catch (_e) {
+            return { success: false, reason: 'invalid_snapshot' };
+        }
+        if (frameNum === this.currentFrame) {
+            this.annotations = parsed;
+            if (!this.annotations.objects) this.annotations.objects = [];
+            if (!this.annotations.classifications) this.annotations.classifications = [];
+            this.updateSidebarList();
+            this.render();
+        }
+        st.loaded = true;
+        if (cs.serverVersion && (!st.version || st.version < cs.serverVersion)) {
+            st.version = cs.serverVersion;
+        }
+        st.editGen += 1;
+        const snapshot = {
+            frameNumber: frameNum,
+            annotationsJson: cs.annotationsJson,
+            editGen: st.editGen,
+            expectedVersion: st.version ?? this.currentVersion,
+            fromConflictResolution: true
+        };
+        st.dirtySnapshot = snapshot;
+        st.status = 'queued';
+        st.lastError = null;
+        if (!this._saveQueue) this._saveQueue = new Set();
+        if (!this._pendingSaves) this._pendingSaves = new Map();
+        if (this._failedSaves) this._failedSaves.delete(frameNum);
+        this._pendingSaves.set(frameNum, snapshot);
+        this._saveQueue.add(frameNum);
+        if (this._isSaving && this._savePumpPromise) {
+            return this._savePumpPromise;
+        }
+        this._savePumpPromise = this._pumpSaveQueue();
+        this._savePromise = this._savePumpPromise;
+        return this._savePumpPromise;
     }
 
     async fetchAnnotations() {
@@ -346,7 +414,16 @@ class AnnotationCore {
             return;
         }
         return fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
-            .then(res => res.json())
+            .then(async res => {
+                let data = {};
+                try { data = await res.json(); } catch (_e) {}
+                if (!res.ok || data.success === false) {
+                    const err = new Error(data.message || `HTTP ${res.status}`);
+                    err.status = res.status;
+                    throw err;
+                }
+                return data;
+            })
             .then(data => {
                 if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
                     return; // Stale response from a previous frame; ignore
@@ -354,7 +431,7 @@ class AnnotationCore {
                 if (st.editGen !== startGen || st.dirtySnapshot !== null) {
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
-                if (data.success && data.annotations) {
+                if (data.annotations) {
                     if (typeof data.annotations === 'string') {
                         try { this.annotations = JSON.parse(data.annotations); } catch(e) {}
                     } else if (typeof data.annotations === 'object') {
@@ -367,7 +444,8 @@ class AnnotationCore {
                 }
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
                 st.version = this.currentVersion;
-                st.status = 'clean';
+                st.loaded = true;
+                st.status = st.conflictSnapshot ? 'conflict' : 'clean';
                 this._frameVersions.set(reqFrame, this.currentVersion);
                 if (this.annotations && this.annotations.is_ambiguous) {
                     this.annotations.is_ambiguous = false;
@@ -402,13 +480,15 @@ class AnnotationCore {
                     return; // Never wipe local edits because an earlier GET failed
                 }
                 console.error('[AnnotationCore] 加载标注数据失败:', err);
+                st.loaded = false;
                 this.annotations = { objects: [], classifications: [] };
                 this.history = [JSON.parse(JSON.stringify(this.annotations))];
                 this.historyIndex = 0;
                 this.updateSidebarList();
                 this.render();
                 if (typeof window.showToast === 'function') {
-                    window.showToast('⚠️ Annotation data load failed, check network connection', 3000);
+                    const detail = err && err.message ? `: ${err.message}` : '';
+                    window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}`, 4000);
                 }
             });
     }
@@ -424,6 +504,12 @@ class AnnotationCore {
         if (!this._failedSaves) this._failedSaves = new Map();
         if (!this._conflictSaves) this._conflictSaves = new Map();
         const st = this._getFrameState(frameNum);
+        if (!st.loaded || st.version == null) {
+            if (typeof window.showToast === 'function') {
+                window.showToast(`⏳ Frame #${frameNum} is still loading; please wait before saving.`, 3000);
+            }
+            return Promise.resolve({ success: false, blocked: true, reason: 'frame_not_loaded' });
+        }
         st.editGen += 1;
         const snapshot = {
             frameNumber: frameNum,
@@ -485,7 +571,13 @@ class AnnotationCore {
                             }
                         }
                         if (st.dirtySnapshot) {
-                            st.conflictSnapshot = st.dirtySnapshot;
+                            st.conflictSnapshot = {
+                                frameNumber: saveFrame,
+                                annotationsJson: st.dirtySnapshot.annotationsJson,
+                                editGen: st.dirtySnapshot.editGen,
+                                serverVersion: data.current_version || st.version,
+                                lastModifiedBy: data.last_modified_by || 'another user'
+                            };
                             this._conflictSaves.set(saveFrame, st.conflictSnapshot);
                         }
                         st.dirtySnapshot = null;
@@ -536,7 +628,10 @@ class AnnotationCore {
                         st.lastError = null;
                         this._pendingSaves.delete(saveFrame);
                         this._failedSaves.delete(saveFrame);
-                        this._conflictSaves.delete(saveFrame);
+                        if (snapshot.fromConflictResolution) {
+                            st.conflictSnapshot = null;
+                            this._conflictSaves.delete(saveFrame);
+                        }
                     }
                     lastResult = data;
                 } catch (err) {

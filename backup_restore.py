@@ -549,10 +549,34 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
         try:
             for old, new in video_map.items():
                 if policy == "overwrite" and old in existing_video_ids:
-                    _stage_existing(file_storage.get_video_path(old), f"videos/{old}.mp4")
-                    _stage_existing(file_storage.get_frame_dir(old), f"frames/{old}")
-                    _stage_existing(os.path.join(config.STORAGE_DIR, "video_index", old), f"video_index/{old}")
-                    _stage_existing(file_storage.get_pointcloud_dir(old), f"pointclouds/{old}")
+                    has_video_arc = restore_media and f"data/videos/{old}.mp4" in namelist_set
+                    has_frames_arc = restore_media and any(n.startswith(f"data/frames/{old}/") for n in namelist)
+                    has_index_arc = restore_media and any(n.startswith(f"data/video_index/{old}/") for n in namelist)
+                    has_pc_arc = restore_media and any(n.startswith(f"data/pointclouds/{old}/") for n in namelist)
+
+                    orig_video = file_storage.get_video_path(old)
+                    if has_video_arc:
+                        _stage_existing(orig_video, f"videos/{old}.mp4")
+                    elif os.path.exists(orig_video):
+                        warnings.append(f"Backup contains no video file for {old}; preserved existing local video.")
+
+                    orig_frames = file_storage.get_frame_dir(old)
+                    if has_frames_arc:
+                        _stage_existing(orig_frames, f"frames/{old}")
+                    elif os.path.isdir(orig_frames):
+                        warnings.append(f"Backup contains no frame images for video {old}; preserved existing local frames.")
+
+                    orig_idx = os.path.join(config.STORAGE_DIR, "video_index", old)
+                    if has_index_arc:
+                        _stage_existing(orig_idx, f"video_index/{old}")
+                    elif os.path.isdir(orig_idx):
+                        warnings.append(f"Backup contains no index files for video {old}; preserved existing local index.")
+
+                    orig_pc = file_storage.get_pointcloud_dir(old)
+                    if has_pc_arc:
+                        _stage_existing(orig_pc, f"pointclouds/{old}")
+                    elif os.path.isdir(orig_pc):
+                        warnings.append(f"Backup contains no pointclouds for video {old}; preserved existing local pointclouds.")
 
             status(f"Restoring {len(video_map)} video(s)...")
             annotation_count = 0

@@ -1232,12 +1232,15 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
 
         files_written = 0
         with zipfile.ZipFile(zip_path, 'w', compression=compress_type, compresslevel=compress_level) as zipf:
-            for root, _, files in os.walk(dataset_dir):
+            for root, dirs, files in os.walk(dataset_dir):
                 for file in files:
                     file_path = os.path.join(root, file)
                     arcname = os.path.relpath(file_path, dataset_dir)
                     zipf.write(file_path, arcname)
                     files_written += 1
+                if not dirs and not files and os.path.abspath(root) != os.path.abspath(dataset_dir):
+                    rel_dir = os.path.relpath(root, dataset_dir).replace('\\', '/').rstrip('/') + '/'
+                    zipf.writestr(rel_dir, '')
 
         if os.path.exists(dataset_dir):
             shutil.rmtree(dataset_dir)
