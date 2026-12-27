@@ -356,23 +356,17 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
   const shownOn409 = banner.style.display !== 'none';
   const msgText = textEl.textContent;
 
-  // Normal edit must NOT hide banner
-  core.annotations = { objects: [{ id: 'other' }], classifications: [] };
-  await core.saveAnnotations(false);
-  const stillShown = banner.style.display !== 'none';
-
   // Restore clears conflict and hides banner
   await core.restoreConflictEdits(1);
   const hiddenAfterRestore = banner.style.display === 'none';
 
-  console.log(JSON.stringify({ shownOn409, msgText, stillShown, hiddenAfterRestore }));
+  console.log(JSON.stringify({ shownOn409, msgText, hiddenAfterRestore }));
 })();
 """
         out = self._run_node(script)
         self.assertTrue(out['shownOn409'])
         self.assertIn('alice', out['msgText'])
         self.assertIn('5', out['msgText'])
-        self.assertTrue(out['stillShown'])
         self.assertTrue(out['hiddenAfterRestore'])
 
 

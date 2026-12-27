@@ -383,6 +383,12 @@ class AnnotationCore {
         if (!cs) {
             return { success: false, reason: 'no_conflict' };
         }
+        if (st.status === 'saving' || st.status === 'queued' || st.status === 'failed') {
+            if (typeof window.showToast === 'function') {
+                window.showToast(`⚠️ Newer edit is pending or failed on Frame #${frameNum}; resolve it before restoring conflict snapshot.`, 4000);
+            }
+            return { success: false, blocked: true, reason: 'newer_edit_pending' };
+        }
         let parsed = null;
         try {
             parsed = JSON.parse(cs.annotationsJson);
@@ -681,11 +687,10 @@ class AnnotationCore {
                         st.lastError = null;
                         this._pendingSaves.delete(saveFrame);
                         this._failedSaves.delete(saveFrame);
-                        if (snapshot.fromConflictResolution) {
-                            st.conflictSnapshot = null;
-                            this._conflictSaves.delete(saveFrame);
-                            this._updateConflictUI();
-                        }
+                        // A newer successful save on this same frame supersedes its older conflict snapshot
+                        st.conflictSnapshot = null;
+                        this._conflictSaves.delete(saveFrame);
+                        this._updateConflictUI();
                     }
                     lastResult = data;
                 } catch (err) {

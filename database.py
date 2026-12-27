@@ -1073,6 +1073,7 @@ def get_video_keypoint_schema(video_uuid):
 
 
 @db_retry()
+@db_retry()
 def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=None, user=None):
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
@@ -1124,10 +1125,34 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                 ))
 
         synced_aj = ann_data.to_json() if (ann_data.objects or ann_data.classifications or ann_data.is_ambiguous) else ''
-        conn.execute(
-            text('UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
-            {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
-        )
+        if expected_version is not None:
+            upd_res = conn.execute(
+                text(
+                    'UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, '
+                    'version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u '
+                    'WHERE frame_id = :fid AND (version = :exp OR (version IS NULL AND :exp = 1))'
+                ),
+                {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id, "exp": int(expected_version)}
+            )
+            if upd_res.rowcount == 0:
+                latest = conn.execute(
+                    text("SELECT version, last_modified_by FROM video_frames WHERE frame_id = :fid"),
+                    {"fid": frame_id}
+                ).fetchone()
+                l_ver = (latest._mapping.get('version') or 1) if latest else curr_ver
+                l_user = (latest._mapping.get('last_modified_by') or 'unknown') if latest else curr_user
+                return {
+                    "success": False,
+                    "conflict": True,
+                    "current_version": int(l_ver),
+                    "last_modified_by": l_user,
+                    "message": f"Version conflict: expected v{expected_version}, current is v{l_ver} (modified by {l_user}).",
+                }
+        else:
+            conn.execute(
+                text('UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
+                {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
+            )
 
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
         unique_labels = set(extract_labels(bboxes_text or ''))

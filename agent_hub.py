@@ -1148,19 +1148,28 @@ def handle_get_video_frames(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "video_uuid": {"type": "string"}}}
 )
 def handle_clear_video_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    if not user or user.get("role") != "admin":
+        raise PermissionError("Admin privileges required to clear video annotations.")
     v_uuid = args.get("video_uuid")
+    now_ms = int(time.time() * 1000)
+    username = user.get("username") or "admin"
     with database.engine.begin() as conn:
         conn.execute(
-            database.text("UPDATE video_frames SET bboxes_text = NULL, annotations_json = NULL WHERE video_uuid = :u"),
-            {"u": v_uuid}
+            database.text(
+                "UPDATE video_frames SET bboxes_text = NULL, annotations_json = NULL, tags = NULL, "
+                "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
+                "WHERE video_uuid = :vu"
+            ),
+            {"vu": v_uuid, "t": now_ms, "u": username}
         )
         conn.execute(
-            database.text("DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u)"),
-            {"u": v_uuid}
+            database.text("DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :vu)"),
+            {"vu": v_uuid}
         )
         conn.execute(
-            database.text("UPDATE videos SET labeled_frame_count = 0 WHERE video_uuid = :u"),
-            {"u": v_uuid}
+            database.text("UPDATE videos SET labeled_frame_count = 0 WHERE video_uuid = :vu"),
+            {"vu": v_uuid}
         )
     return {"success": True, "video_uuid": v_uuid, "message": "All annotations for video cleared."}
 
@@ -1345,6 +1354,11 @@ def handle_get_pose_schemas(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "updated_frames_count": {"type": "integer"}}}
 )
 def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
+    user = resolve_agent_user(args)
+    if not user or user.get("role") != "admin":
+        raise PermissionError("Admin privileges required to rename classes.")
+    username = user.get("username") or "admin"
+    now_ms = int(time.time() * 1000)
     old_name = args.get("old_class_name", "").strip()
     new_name = args.get("new_class_name", "").strip()
     vu = (args.get("video_uuid") or "").strip() or None
@@ -1398,8 +1412,12 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                     changed = True
                 if changed:
                     conn.execute(
-                        database.text("UPDATE video_frames SET annotations_json = :ann WHERE frame_id = :fid"),
-                        {"ann": json.dumps(ann_data), "fid": fid}
+                        database.text(
+                            "UPDATE video_frames SET annotations_json = :ann, "
+                            "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
+                            "WHERE frame_id = :fid"
+                        ),
+                        {"ann": json.dumps(ann_data), "fid": fid, "t": now_ms, "u": username}
                     )
                     updated_count += 1
             except Exception:
@@ -1894,6 +1912,22 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"video_uuid": v_uuid, "frame_number": f_num, "annotations": data or {"objects": []}}
 
 
+def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent"):
+    """Save frame annotations with optimistic locking and raise on failure/not-found/conflict."""
+    if expected_version is None:
+        meta = database.get_frame_annotations_meta(v_uuid, f_num)
+        expected_version = meta.get("version", 1) if isinstance(meta, dict) else 1
+    res = database.save_frame_annotations(
+        v_uuid, f_num, ann_json,
+        expected_version=expected_version,
+        user=user,
+    )
+    if not isinstance(res, dict) or not res.get("success", False):
+        msg = (res or {}).get("message") if isinstance(res, dict) else "Failed to save frame annotations."
+        raise ValueError(msg or "Failed to save frame annotations.")
+    return res
+
+
 @register_tool(
     name="z2yy_save_frame_annotations",
     category="annotations",
@@ -1920,22 +1954,6 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "version": {"type": "integer"}}}
 )
-def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent"):
-    """Save frame annotations with optimistic locking and raise on failure/not-found/conflict."""
-    if expected_version is None:
-        meta = database.get_frame_annotations_meta(v_uuid, f_num)
-        expected_version = meta.get("version", 1) if isinstance(meta, dict) else 1
-    res = database.save_frame_annotations(
-        v_uuid, f_num, ann_json,
-        expected_version=expected_version,
-        user=user,
-    )
-    if not isinstance(res, dict) or not res.get("success", False):
-        msg = (res or {}).get("message") if isinstance(res, dict) else "Failed to save frame annotations."
-        raise ValueError(msg or "Failed to save frame annotations.")
-    return res
-
-
 def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
@@ -2735,10 +2753,10 @@ def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
         video_ent = database.get_video_entity(v_uuid)
         db_status = video_ent.get("status") if video_ent else None
         if active_state or db_status in ("EXTRACTING", "PRE_ANNOTATING", "APPLYING_PROTOTYPES", "APPLYING_CLASS"):
-            background_tasks.cancel_requests.add(v_uuid)
-            background_tasks.active_tasks[v_uuid] = "CANCELLING"
             if video_ent:
                 database.update_video_status(v_uuid, "CANCELLING", "Cancellation requested by agent.")
+            background_tasks.active_tasks[v_uuid] = "CANCELLING"
+            background_tasks.cancel_requests.add(v_uuid)
             cancelled = True
 
     if t_uuid and t_uuid in background_tasks.batch_apply_sessions:

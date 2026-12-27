@@ -1754,16 +1754,24 @@ def api_annotations_z_order():
     frame = database.get_frame_row(video_uuid, int(frame_number))
     if not frame:
         return jsonify({'success': False, 'message': 'Frame not found.'}), 404
+    exp_ver = data.get('expected_version')
+    if exp_ver is None:
+        exp_ver = frame.get('version') or 1
+    try:
+        exp_ver = int(exp_ver)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid expected_version.'}), 400
     ann = AnnotationData.from_json(frame.get('annotations_json') or '{}')
     ok, err = _apply_z_order_action(ann, object_id, action, data.get('z_order'))
     if not ok:
         return jsonify({'success': False, 'message': err}), 400
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'
-    res = database.save_frame_annotations(video_uuid, int(frame_number), ann.to_json(), user=username)
-    if isinstance(res, dict) and res.get('conflict'):
-        return jsonify(res), 409
+    res = database.save_frame_annotations(video_uuid, int(frame_number), ann.to_json(), expected_version=exp_ver, user=username)
+    if isinstance(res, dict) and not res.get('success', False):
+        return jsonify(res), 409 if res.get('conflict') else (404 if res.get('not_found') else 400)
     return jsonify({'success': True,
+                    'version': res.get('version', exp_ver + 1) if isinstance(res, dict) else exp_ver + 1,
                     'objects': [o.to_dict() for o in ann.objects],
                     'annotations_json': ann.to_json()})
 
@@ -1806,23 +1814,8 @@ def interpolate_bboxes():
 
             new_bbox_line = f"{interp_x1},{interp_y1},{interp_x2},{interp_y2},{label},{object_id}"
 
-            frame_db = database.get_frame_bboxes(video_uuid, current_frame_num)
-
-            existing_bboxes = frame_db['bboxes_text'] if frame_db else ''
-            lines = existing_bboxes.split('\n') if existing_bboxes else []
-            updated_lines = []
-            for line in lines:
-                parts = line.split(',')
-                if len(parts) >= 6 and parts[5] == object_id:
-                    continue
-                updated_lines.append(line)
-
-            updated_lines.append(new_bbox_line)
-            final_bboxes_text = '\n'.join(filter(None, updated_lines))
-
-            database.save_frame_bboxes(video_uuid, current_frame_num, final_bboxes_text)
-
             from annotation_model import AnnotationData, AnnotationObject
+            frame_meta = database.get_frame_annotations_meta(video_uuid, current_frame_num)
             curr_ann_dict = database.get_frame_annotations(video_uuid, current_frame_num)
             curr_data = AnnotationData.from_dict(curr_ann_dict) if curr_ann_dict else AnnotationData()
             curr_data.objects = [o for o in curr_data.objects if o.id != object_id]
@@ -1832,7 +1825,12 @@ def interpolate_bboxes():
                 label=label,
                 bbox=[interp_x1, interp_y1, interp_x2, interp_y2]
             ))
-            database.save_frame_annotations(video_uuid, current_frame_num, curr_data.to_json())
+            save_res = database.save_frame_annotations(
+                video_uuid, current_frame_num, curr_data.to_json(),
+                expected_version=frame_meta.get('version', 1)
+            )
+            if isinstance(save_res, dict) and save_res.get('conflict'):
+                return jsonify(save_res), 409
 
         return jsonify({'success': True, 'message': f'Interpolated {total_steps - 1} frames successfully.'})
 
@@ -1961,7 +1959,13 @@ def interpolate_pose_keypoints():
                     keypoints=interp_kps
                 ))
 
-            database.save_frame_annotations(video_uuid, curr_frame_num, curr_data.to_json())
+            kp_meta = database.get_frame_annotations_meta(video_uuid, curr_frame_num)
+            kp_res = database.save_frame_annotations(
+                video_uuid, curr_frame_num, curr_data.to_json(),
+                expected_version=kp_meta.get('version', 1)
+            )
+            if isinstance(kp_res, dict) and kp_res.get('conflict'):
+                return jsonify(kp_res), 409
             interpolated_count += 1
 
         return jsonify({
@@ -2102,14 +2106,13 @@ def interpolate_track_gaps():
                         curr_data.objects.append(AnnotationObject(
                             id=oid, type='bbox', label=l1, bbox=[ix1, iy1, ix2, iy2]
                         ))
-                    database.save_frame_annotations(video_uuid, curr_fn, curr_data.to_json())
-
-                    frame_db = database.get_frame_bboxes(video_uuid, curr_fn)
-                    existing_bboxes = frame_db['bboxes_text'] if frame_db else ''
-                    lines = existing_bboxes.split('\n') if existing_bboxes else []
-                    updated_lines = [l for l in lines if not (len(l.split(',')) >= 6 and l.split(',')[5] == oid)]
-                    updated_lines.append(f"{ix1},{iy1},{ix2},{iy2},{l1},{oid}")
-                    database.save_frame_bboxes(video_uuid, curr_fn, '\n'.join(filter(None, updated_lines)))
+                    tr_meta = database.get_frame_annotations_meta(video_uuid, curr_fn)
+                    tr_res = database.save_frame_annotations(
+                        video_uuid, curr_fn, curr_data.to_json(),
+                        expected_version=tr_meta.get('version', 1)
+                    )
+                    if isinstance(tr_res, dict) and tr_res.get('conflict'):
+                        return jsonify(tr_res), 409
 
                     total_interpolated += 1
                     track_changed = True
@@ -2150,6 +2153,16 @@ def api_simplify_polygon():
 
     try:
         from annotation_model import AnnotationData, simplify_polygon_with_holes
+        frame_row = database.get_frame_row(video_uuid, int(frame_number))
+        if not frame_row:
+            return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
+        exp_ver = data.get('expected_version')
+        if exp_ver is None:
+            exp_ver = frame_row.get('version') or 1
+        try:
+            exp_ver = int(exp_ver)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Invalid expected_version.'}), 400
         ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
         if not ann_dict:
             return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
@@ -2175,10 +2188,13 @@ def api_simplify_polygon():
         target_obj.polygon = simplified
         target_obj.holes = simplified_holes
 
-        database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
+        res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=exp_ver)
+        if isinstance(res, dict) and not res.get('success', False):
+            return jsonify(res), 409 if res.get('conflict') else (404 if res.get('not_found') else 400)
 
         return jsonify({
             'success': True,
+            'version': res.get('version', exp_ver + 1) if isinstance(res, dict) else exp_ver + 1,
             'original_points_count': orig_len,
             'simplified_points_count': len(simplified),
             'reduction_percent': round((1.0 - len(simplified) / max(1, orig_len)) * 100.0, 1),
@@ -2212,6 +2228,16 @@ def api_convert_annotation_shape():
 
     try:
         from annotation_model import AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox
+        conv_row = database.get_frame_row(video_uuid, int(frame_number))
+        if not conv_row:
+            return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
+        conv_exp_ver = data.get('expected_version')
+        if conv_exp_ver is None:
+            conv_exp_ver = conv_row.get('version') or 1
+        try:
+            conv_exp_ver = int(conv_exp_ver)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Invalid expected_version.'}), 400
         ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
         if not ann_dict or not ann_dict.get('objects'):
             bbox_frame = database.get_frame_bboxes(video_uuid, int(frame_number))
@@ -2229,7 +2255,11 @@ def api_convert_annotation_shape():
                         label=lbl,
                         bbox=[float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])]
                     ))
-                database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
+                seed_res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=conv_exp_ver)
+                if isinstance(seed_res, dict) and seed_res.get('conflict'):
+                    return jsonify(seed_res), 409
+                if isinstance(seed_res, dict) and seed_res.get('version'):
+                    conv_exp_ver = int(seed_res['version'])
                 ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
 
         if not ann_dict:
@@ -2278,18 +2308,13 @@ def api_convert_annotation_shape():
         else:
             return jsonify({'success': False, 'message': "target_shape must be 'bbox' or 'polygon'."}), 400
 
-        database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json())
-
-        # Keep bboxes_text synchronized
-        box_lines = []
-        for obj in ann_data.objects:
-            if obj.type == 'bbox' and obj.bbox:
-                b = obj.bbox
-                box_lines.append(f"{int(round(b[0]))},{int(round(b[1]))},{int(round(b[2]))},{int(round(b[3]))},{obj.label},{obj.id}")
-        database.save_frame_bboxes(video_uuid, int(frame_number), "\n".join(box_lines))
+        conv_res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=conv_exp_ver)
+        if isinstance(conv_res, dict) and not conv_res.get('success', False):
+            return jsonify(conv_res), 409 if conv_res.get('conflict') else (404 if conv_res.get('not_found') else 400)
 
         return jsonify({
             'success': True,
+            'version': conv_res.get('version', conv_exp_ver + 1) if isinstance(conv_res, dict) else conv_exp_ver + 1,
             'message': f'Successfully converted object {object_id} to {target_shape}.',
             'object': target_obj.to_dict()
         })
@@ -3180,7 +3205,10 @@ def apply_clip_zero_shot_route():
 
                     if top_class not in ann_data.classifications:
                         ann_data.classifications.append(top_class)
-                        database.save_frame_annotations(vu, fn, ann_data.to_json())
+                        zs_meta = database.get_frame_annotations_meta(vu, fn)
+                        zs_res = database.save_frame_annotations(vu, fn, ann_data.to_json(), expected_version=zs_meta.get('version', 1))
+                        if isinstance(zs_res, dict) and zs_res.get('conflict'):
+                            return jsonify(zs_res), 409
                         updated_count += 1
                         predictions_summary.append({
                             'video_uuid': vu,
@@ -3318,7 +3346,10 @@ def batch_tag_cluster_images_route():
 
             if tag_name not in ann_data.classifications:
                 ann_data.classifications.append(tag_name)
-                database.save_frame_annotations(vu, fn, ann_data.to_json())
+                bt_meta = database.get_frame_annotations_meta(vu, fn)
+                bt_res = database.save_frame_annotations(vu, fn, ann_data.to_json(), expected_version=bt_meta.get('version', 1))
+                if isinstance(bt_res, dict) and bt_res.get('conflict'):
+                    return jsonify(bt_res), 409
                 updated_count += 1
 
     return jsonify({
@@ -3359,7 +3390,10 @@ def flag_ambiguous_cluster_route():
                 ann_data = AnnotationData()
 
             ann_data.is_ambiguous = is_ambiguous
-            database.save_frame_annotations(vu, fn, ann_data.to_json())
+            amb_meta = database.get_frame_annotations_meta(vu, fn)
+            amb_res = database.save_frame_annotations(vu, fn, ann_data.to_json(), expected_version=amb_meta.get('version', 1))
+            if isinstance(amb_res, dict) and amb_res.get('conflict'):
+                return jsonify(amb_res), 409
             updated_count += 1
 
     return jsonify({
@@ -3617,7 +3651,14 @@ def continue_tracking():
         session['last_client_update'] = time.time()
         session['bboxes_text'] = data.get('bboxes_text')
         session['current_frame'] = int(data.get('frame_number')) + 1
-        database.save_frame_bboxes(data.get('video_uuid'), int(data.get('frame_number')), data.get('bboxes_text'))
+        ct_fn = int(data.get('frame_number'))
+        ct_vu = data.get('video_uuid')
+        ct_exp = data.get('expected_version')
+        if ct_exp is None:
+            ct_exp = database.get_frame_annotations_meta(ct_vu, ct_fn).get('version', 1)
+        ct_res = database.save_frame_bboxes(ct_vu, ct_fn, data.get('bboxes_text'), expected_version=int(ct_exp))
+        if isinstance(ct_res, dict) and ct_res.get('conflict'):
+            return jsonify(ct_res), 409
         return jsonify({'success': True})
     return jsonify({'success': False})
 
@@ -4228,9 +4269,9 @@ def cancel_task():
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     if video['status'] in ['EXTRACTING', 'PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS'] or video_uuid in background_tasks.active_tasks:
-        background_tasks.cancel_requests.add(video_uuid)
-        background_tasks.active_tasks[video_uuid] = 'CANCELLING'
         database.update_video_status(video_uuid, 'CANCELLING', 'Cancellation requested by user.')
+        background_tasks.active_tasks[video_uuid] = 'CANCELLING'
+        background_tasks.cancel_requests.add(video_uuid)
         return jsonify({'success': True, 'message': 'Cancellation request sent.'})
     else:
         return jsonify({'success': False, 'message': f'Cannot cancel task, video status is {video["status"]}.'}), 400

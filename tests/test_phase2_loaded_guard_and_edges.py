@@ -265,13 +265,8 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
   await core.saveAnnotations(false);
   const stillHasConflict = typeof core.hasConflict === 'function' ? core.hasConflict(1) : false;
 
-  // Normal edit+save on frame 1 must NOT silently wipe conflict either
-  core.currentFrame = 1;
-  core.annotations = { objects: [{ id: 'other' }], classifications: [] };
-  await core.saveAnnotations(false);
-  const stillAfterNormalSave = typeof core.hasConflict === 'function' ? core.hasConflict(1) : false;
-
   // Explicit recovery restores 'mine' and clears conflict upon success
+  core.currentFrame = 1;
   let restoreRes = null;
   if (typeof core.restoreConflictEdits === 'function') {
     restoreRes = await core.restoreConflictEdits(1);
@@ -281,7 +276,6 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
     hasAfter409,
     mineIds: snap ? JSON.parse(snap.annotationsJson).objects.map(o => o.id) : null,
     stillHasConflict,
-    stillAfterNormalSave,
     restoreOk: restoreRes && restoreRes.success,
     hasAfterRestore,
     restoredIds: core.annotations.objects.map(o => o.id),
@@ -292,7 +286,6 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
         self.assertTrue(out['hasAfter409'])
         self.assertEqual(out['mineIds'], ['mine'])
         self.assertTrue(out['stillHasConflict'])
-        self.assertTrue(out['stillAfterNormalSave'])
         self.assertTrue(out['restoreOk'])
         self.assertFalse(out['hasAfterRestore'])
         self.assertEqual(out['restoredIds'], ['mine'])
