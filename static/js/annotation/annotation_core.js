@@ -38,7 +38,8 @@ class AnnotationCore {
         this.currentMousePos = null;
         this._fetchSeq = 0;
         this._isSaving = false;
-        this._pendingSave = false;
+        this._pendingSaves = new Map();
+        this._frameVersions = new Map();
         this._savePromise = null;
 
         this.initEvents();
@@ -305,6 +306,7 @@ class AnnotationCore {
                     this.annotations = { objects: [], classifications: [] };
                 }
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
+                this._frameVersions.set(reqFrame, this.currentVersion);
                 if (this.annotations && this.annotations.is_ambiguous) {
                     this.annotations.is_ambiguous = false;
                     const savePromise = this.saveAnnotations(false);
@@ -351,8 +353,16 @@ class AnnotationCore {
             this.saveStateToHistory();
         }
         this.updateSidebarList();
+        const frameNum = this.currentFrame;
+        const snapshotVersion = this._frameVersions.has(frameNum)
+            ? this._frameVersions.get(frameNum)
+            : this.currentVersion;
+        this._pendingSaves.set(frameNum, {
+            frameNumber: frameNum,
+            annotationsJson: JSON.stringify(this.annotations),
+            expectedVersion: snapshotVersion
+        });
         if (this._isSaving) {
-            this._pendingSave = true;
             return this._savePromise;
         }
         this._savePromise = this._flushSave();
@@ -363,14 +373,18 @@ class AnnotationCore {
         this._isSaving = true;
         let lastResult = null;
         try {
-            do {
-                this._pendingSave = false;
-                const saveFrame = this.currentFrame;
+            while (this._pendingSaves.size > 0) {
+                const nextEntry = this._pendingSaves.entries().next().value;
+                const [saveFrame, snapshot] = nextEntry;
+                this._pendingSaves.delete(saveFrame);
+                const expectedVersion = this._frameVersions.has(saveFrame)
+                    ? this._frameVersions.get(saveFrame)
+                    : snapshot.expectedVersion;
                 const payload = {
                     video_uuid: this.videoUuid,
-                    frame_number: saveFrame,
-                    annotations_json: JSON.stringify(this.annotations),
-                    expected_version: this.currentVersion
+                    frame_number: snapshot.frameNumber,
+                    annotations_json: snapshot.annotationsJson,
+                    expected_version: expectedVersion
                 };
                 try {
                     const res = await fetch('/saveFrameAnnotations', {
@@ -387,19 +401,20 @@ class AnnotationCore {
                         } else {
                             alert(msg);
                         }
+                        this._pendingSaves.delete(saveFrame);
                         if (saveFrame === this.currentFrame) {
                             this.fetchAnnotations();
                         }
-                        this._pendingSave = false;
-                        return data;
+                        lastResult = data;
+                        continue;
                     }
-                    if (data.success && data.version && saveFrame === this.currentFrame) {
-                        this.currentVersion = data.version;
+                    if (data.success && data.version) {
+                        this._frameVersions.set(saveFrame, data.version);
+                        if (saveFrame === this.currentFrame) {
+                            this.currentVersion = data.version;
+                        }
                     }
                     lastResult = data;
-                    if (saveFrame !== this.currentFrame) {
-                        this._pendingSave = false;
-                    }
                 } catch (err) {
                     console.error('[AnnotationCore] 标注保存失败:', err);
                     if (typeof window.showToast === 'function') {
@@ -407,9 +422,9 @@ class AnnotationCore {
                     } else {
                         alert('Annotation save failed, check network connection!');
                     }
-                    this._pendingSave = false;
+                    lastResult = { success: false, error: err };
                 }
-            } while (this._pendingSave);
+            }
             return lastResult;
         } finally {
             this._isSaving = false;

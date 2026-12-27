@@ -336,7 +336,8 @@ def _category_attributes(frames_data: Sequence[Dict[str, Any]],
 
 
 def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
-                                  annotation_type: str = "detection"):
+                                  annotation_type: str = "detection",
+                                  convert_rotated_to_polygon: bool = False):
     attrs = dict(obj.attributes or {})
     if obj.occluded:
         attrs["occluded"] = True
@@ -376,6 +377,11 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
             w = math.hypot(float(pts[1][0]) - float(pts[0][0]), float(pts[1][1]) - float(pts[0][1]))
             h = math.hypot(float(pts[2][0]) - float(pts[1][0]), float(pts[2][1]) - float(pts[1][1]))
         r = float(obj.angle_deg if obj.angle_deg is not None else obb_meta.get("angle_deg", obj.rotation or 0))
+        if convert_rotated_to_polygon:
+            attrs["angle_deg"] = r
+            attrs["rotation"] = r
+            attrs["original_type"] = "obb"
+            return Polygon(_flat(pts), **dict(common, attributes=attrs))
         return RotatedBbox(cx, cy, w, h, r, **common)
     if obj.type == "cuboid":
         pts = obj.points if obj.points and len(obj.points) >= 8 else []
@@ -470,11 +476,6 @@ class DatumaroExporter(BaseFormatExporter):
                 for cls in labels:
                     if cls in label_index:
                         annotations.append(Label(label_index[cls]))
-                if not annotations:
-                    # Datumaro classification exporters reject empty items.
-                    fallback = class_list[0] if class_list else None
-                    if fallback is not None:
-                        annotations.append(Label(label_index[fallback]))
             elif self.mask_mode:
                 import cv2
                 mask = np.zeros((int(frame.get("height") or media_obj.height or 480),
@@ -507,7 +508,10 @@ class DatumaroExporter(BaseFormatExporter):
                     label_id = label_index.get(obj.label)
                     if label_id is None:
                         continue
-                    dm_ann = annotation_object_to_datumaro(obj, label_id, annotation_type)
+                    dm_ann = annotation_object_to_datumaro(
+                        obj, label_id, annotation_type,
+                        convert_rotated_to_polygon=(self.datumaro_key in ("arrow", "datumaro")),
+                    )
                     if dm_ann is not None:
                         annotations.append(dm_ann)
                 if self.caption_mode:

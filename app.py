@@ -552,15 +552,12 @@ def detect_hardware():
 
 @app.route('/api/complete_setup', methods=['POST'])
 def complete_setup():
-    data = request.json
-    settings = settings_manager.load_settings()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    ok, _old, _new = settings_manager.update_settings({**data, 'initial_setup_done': True})
 
-    for key, value in data.items():
-        settings[key] = value
-
-    settings['initial_setup_done'] = True
-
-    if settings_manager.save_settings(settings):
+    if ok:
         settings_manager.update_device()
         logging.info("配置完成，正在后台唤醒 AI 模型引擎...")
         threading.Thread(target=ai_models.startup_ai_models, name="Delayed-AI-Startup").start()
@@ -1033,7 +1030,10 @@ def import_frames():
 
 @app.route('/retrieveVideoEntity', methods=['POST'])
 def retrieve_video_entity():
-    video_uuid = (request.json or {}).get('video_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    video_uuid = data.get('video_uuid')
     entity = database.get_video_entity(video_uuid)
     if entity:
         return jsonify({'success': True, 'video_entity': sanitize_dict(entity)})
@@ -1042,7 +1042,10 @@ def retrieve_video_entity():
 
 @app.route('/deleteVideo', methods=['POST'])
 def delete_video():
-    video_uuid = (request.json or {}).get('video_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    video_uuid = data.get('video_uuid')
     if video_uuid:
         background_tasks.active_tasks.pop(video_uuid, None)
         database.delete_video(video_uuid)
@@ -1052,7 +1055,9 @@ def delete_video():
 
 @app.route('/retrieveVideoFrames', methods=['POST'])
 def retrieve_video_frames():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     include_all = bool(data.get('include_all', False))
     video = database.get_video_entity(video_uuid)
@@ -1123,8 +1128,10 @@ def save_frame_annotations():
     username = user.get('username') if user else 'anonymous'
 
     if annotations_json is not None and str(annotations_json).strip() != '':
+        from annotation_model import AnnotationData, assert_finite_numbers, strict_json_loads
         try:
-            parsed_ann = annotations_json if isinstance(annotations_json, dict) else json.loads(annotations_json)
+            parsed_ann = annotations_json if isinstance(annotations_json, dict) else strict_json_loads(annotations_json)
+            assert_finite_numbers(parsed_ann)
         except (TypeError, ValueError) as exc:
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if not isinstance(parsed_ann, dict):
@@ -1139,14 +1146,14 @@ def save_frame_annotations():
                 return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
             if any(not isinstance(c, str) or not c.strip() for c in parsed_ann['classifications']):
                 return jsonify({'success': False, 'message': "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}), 400
-        from annotation_model import AnnotationData
         try:
             ann = AnnotationData.from_dict(parsed_ann)
+            ann.sanitize_classifications()
+            ann.assign_z_orders()
+            assert_finite_numbers(ann.to_dict())
+            annotations_json = ann.to_json()
         except (TypeError, ValueError) as exc:
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
-        ann.sanitize_classifications()
-        ann.assign_z_orders()
-        annotations_json = ann.to_json()
 
     res = database.save_frame_annotations(
         video_uuid, frame_number, annotations_json,
@@ -1241,7 +1248,9 @@ def list_tasks():
 
 @app.route('/createTask', methods=['POST'])
 def create_task():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     assigned_to = data.get('assigned_to')
     description = data.get('description', '')
@@ -1277,14 +1286,19 @@ def create_task():
 
 @app.route('/deleteTask', methods=['POST'])
 def delete_task():
-    task_uuid = (request.json or {}).get('task_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    task_uuid = data.get('task_uuid')
     database.delete_task(task_uuid)
     return jsonify({'success': True})
 
 
 @app.route('/updateTaskStatus', methods=['POST'])
 def update_task_status():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     task_uuid = data.get('task_uuid')
     status = data.get('status')
     if not task_uuid or status not in ['PENDING', 'IN_PROGRESS', 'SUBMITTED', 'COMPLETED', 'REJECTED']:
@@ -1308,7 +1322,9 @@ def login_view():
 
 @app.route('/api/auth/login', methods=['POST'])
 def api_auth_login():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     username = (data.get('username') or '').strip()
     password = data.get('password') or ''
 
@@ -1386,7 +1402,11 @@ def api_list_users():
 @app.route('/api/users', methods=['POST'])
 @roles_required('admin')
 def api_create_user():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     username = (data.get('username') or '').strip()
     password = data.get('password') or ''
     display_name = data.get('display_name')
@@ -1403,7 +1423,11 @@ def api_create_user():
 @app.route('/api/users/<int:user_id>', methods=['PUT'])
 @roles_required('admin')
 def api_update_user(user_id):
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     try:
         database.update_user(
             user_id,
@@ -1459,7 +1483,11 @@ def api_list_tasks():
 @app.route('/api/tasks/<task_uuid>/submit', methods=['POST'])
 @login_required
 def api_submit_task_review(task_uuid):
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     operator = g.user['username']
     notes = data.get('notes', 'Submitted for review.')
     try:
@@ -1476,7 +1504,11 @@ def api_submit_task_review(task_uuid):
 @app.route('/api/tasks/<task_uuid>/review', methods=['POST'])
 @roles_required('admin', 'reviewer')
 def api_review_task_decision(task_uuid):
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     decision = (data.get('decision') or '').upper()
     notes = data.get('notes', '')
     operator = g.user['username']
@@ -1527,7 +1559,9 @@ def set_class_sam3_prompt_route():
     旧接口是"用已标注样本训练/重建一个 embedding 原型"（需要后台异步任务），
     新架构下这只是一次 DB 文本写入，同步返回即可，不再需要 prototype_executor。
     """
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     class_name = data.get('class_name')
     video_uuid = data.get('video_uuid')
     if not class_name:
@@ -1552,7 +1586,11 @@ def list_class_sam3_prompts_route():
 
 @app.route('/api/saveClassKeypointSchema', methods=['POST'])
 def save_class_keypoint_schema_route():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     label = data.get('label')
     schema = data.get('schema')
     video_uuid = data.get('video_uuid')
@@ -1681,7 +1719,9 @@ def api_annotations_z_order():
 
 @app.route('/api/interpolateBboxes', methods=['POST'])
 def interpolate_bboxes():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     object_id = data.get('object_id')
     start_frame_data = data.get('start_frame')
@@ -1754,7 +1794,9 @@ def interpolate_pose_keypoints():
     """
     对跨帧关键点姿态进行线性插值 (Linear Interpolation for Pose Keypoints across frames)
     """
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     object_id = data.get('object_id')
     start_frame_num = data.get('start_frame_number')
@@ -1886,7 +1928,11 @@ def interpolate_track_gaps():
     CVAT benchmark: Batch interpolate bounding box track positions across all
     intermediate unannotated frames between keyframes for an object track.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     object_id = data.get('object_id')
     start_frame = data.get('start_frame')
@@ -2037,7 +2083,11 @@ def api_simplify_polygon():
     X-AnyLabeling benchmark: Douglas-Peucker polygon reduction tool.
     Simplifies high-density polygons down to essential vertices while preserving shape.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     object_id = data.get('object_id')
@@ -2095,7 +2145,11 @@ def api_convert_annotation_shape():
     """
     X-AnyLabeling benchmark: Convert between Bounding Box and Polygon.
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     object_id = data.get('object_id')
@@ -2195,7 +2249,11 @@ def api_convert_annotation_shape():
 
 @app.route('/addClass', methods=['POST'])
 def add_class():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     label_name = data.get('label_name', '').strip()
     video_uuid = data.get('video_uuid')
     if not label_name:
@@ -2206,7 +2264,11 @@ def add_class():
 
 @app.route('/deleteClass', methods=['POST'])
 def delete_class():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     label_name = data.get('label_name')
     video_uuid = data.get('video_uuid')
     if not label_name:
@@ -2217,7 +2279,11 @@ def delete_class():
 
 @app.route('/api/checkClassUsage', methods=['POST'])
 def check_class_usage():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     label_name = data.get('label_name')
     video_uuid = data.get('video_uuid')
     if not label_name:
@@ -2254,22 +2320,18 @@ def get_settings():
 
 @app.route('/api/settings', methods=['POST'])
 def save_settings():
-    new_settings = request.json
-    if not new_settings:
-        return jsonify({'success': False, 'message': 'No settings data provided.'}), 400
+    new_settings = request.get_json(silent=True)
+    if not isinstance(new_settings, dict) or not new_settings:
+        return jsonify({'success': False, 'message': 'No valid settings object provided.'}), 400
 
-    current_settings = settings_manager.load_settings()
+    ok, old_settings, _updated = settings_manager.update_settings(new_settings)
+    if ok:
+        sam_model_changed = 'sam_model_checkpoint' in new_settings and old_settings.get('sam_model_checkpoint') != new_settings.get('sam_model_checkpoint')
+        device_changed = 'gpu_device' in new_settings and old_settings.get('gpu_device') != new_settings.get('gpu_device')
+        max_workers_changed = 'max_workers' in new_settings and str(old_settings.get('max_workers')) != str(new_settings.get('max_workers'))
+        mobilenet_changed = 'mobilenet_model_name' in new_settings and old_settings.get('mobilenet_model_name') != new_settings.get('mobilenet_model_name')
+        restart_required = sam_model_changed or device_changed or max_workers_changed
 
-    sam_model_changed = current_settings.get('sam_model_checkpoint') != new_settings.get('sam_model_checkpoint')
-    device_changed = current_settings.get('gpu_device') != new_settings.get('gpu_device')
-    max_workers_changed = str(current_settings.get('max_workers')) != str(new_settings.get('max_workers'))
-    mobilenet_changed = current_settings.get('mobilenet_model_name') != new_settings.get('mobilenet_model_name')
-
-    restart_required = sam_model_changed or device_changed or max_workers_changed
-
-    current_settings.update(new_settings)
-
-    if settings_manager.save_settings(current_settings):
         if sam_model_changed or device_changed:
             logging.info("SAM model or device setting changed. Clearing SAM2/SAM3 cache.")
             try:
@@ -2333,7 +2395,7 @@ def import_settings_route():
             file = request.files['file']
             data = json.load(file)
         else:
-            data = request.json
+            data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({'success': False, 'message': 'Invalid settings JSON format.'}), 400
 
@@ -2389,7 +2451,11 @@ def get_local_models_status():
 @app.route('/api/local_models/download', methods=['POST'])
 def download_local_model():
     """触发模型下载"""
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     model_id = data.get("model_id")
     use_mirror = data.get("use_mirror", True)
     
@@ -2421,7 +2487,9 @@ def sam_predict():
     except ImportError:
         return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     point_coords = data.get('point')
@@ -2493,8 +2561,8 @@ def sam3_text_predict():
     except ImportError:
         return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
-    data = request.json
-    if not data:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
         return jsonify({'success': False, 'message': 'No request payload provided.'}), 400
 
     video_uuid = data.get('video_uuid')
@@ -2524,7 +2592,9 @@ def interactive_segment_preprocess_route():
             'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
         }), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
 
@@ -2549,9 +2619,14 @@ def interactive_segment_predict_route():
             'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
         }), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
-    frame_number = int(data.get('frame_number'))
+    try:
+        frame_number = int(data.get('frame_number'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid or missing frame_number.'}), 400
     prompt_boxes = data.get('prompt_boxes', [])
     negative_prompt_boxes = data.get('negative_prompt_boxes', [])
     use_color = data.get('use_color', False)
@@ -2583,11 +2658,19 @@ def predict_from_dataset_route():
             'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
         }), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
-    frame_number = int(data.get('frame_number'))
+    try:
+        frame_number = int(data.get('frame_number'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid or missing frame_number.'}), 400
     class_name = data.get('class_name')
-    confidence_threshold = float(data.get('confidence', settings.get('default_preannotation_conf', 0.5)))
+    try:
+        confidence_threshold = float(data.get('confidence', settings.get('default_preannotation_conf', 0.5)))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid confidence threshold.'}), 400
 
     if not all([video_uuid, frame_number is not None, class_name]):
         return jsonify({'success': False, 'message': 'Missing required data.'}), 400
@@ -2609,7 +2692,9 @@ def predict_from_dataset_route():
 
 @app.route('/api/background_preprocess_frame', methods=['POST'])
 def background_preprocess_frame():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
 
@@ -2662,7 +2747,11 @@ def apply_class_to_videos_route():
             'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
         }), 501
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuids = data.get('video_uuids')
     class_name = data.get('class_name')
     confidence_threshold = float(data.get('confidence_threshold', settings.get('default_preannotation_conf', 0.5)))
@@ -2693,7 +2782,11 @@ def apply_class_to_videos_route():
 @app.route('/api/apply_pose_class_to_videos', methods=['POST'])
 def apply_pose_class_to_videos_route():
     """把某个类别的 SAM3 + GKDT 姿态生成推导全量应用到整套数据集（所有视频）的所有帧上"""
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuids = data.get('video_uuids')
     class_name = data.get('class_name')
     confidence_threshold = float(data.get('confidence_threshold', 0.25))
@@ -2776,7 +2869,11 @@ def cluster_classification_images_route():
     if not settings.get('enable_cls_model', True):
         return jsonify({'success': False, 'message': 'Classification (CLIP) features are disabled in System Settings.'}), 400
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     dataset_uuid = data.get('dataset_uuid')
     video_uuids = data.get('video_uuids')
     num_clusters = int(data.get('num_clusters', 6))
@@ -2933,7 +3030,11 @@ def apply_clip_zero_shot_route():
     if not settings.get('enable_cls_model', True):
         return jsonify({'success': False, 'message': 'Classification (CLIP) features are disabled in System Settings.'}), 400
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     dataset_uuid = data.get('dataset_uuid')
     video_uuids = data.get('video_uuids')
     candidate_classes = data.get('candidate_classes', [])
@@ -3049,7 +3150,11 @@ def find_similar_classification_images_route():
     """
     Find top-K visually & semantically similar frames using CLIP embeddings
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     query_video_uuid = data.get('query_video_uuid')
     query_frame_number = data.get('query_frame_number')
     dataset_uuid = data.get('dataset_uuid')
@@ -3133,7 +3238,11 @@ def batch_tag_cluster_images_route():
     """
     一键批量给指定图片列表打上 Classification Tag
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     target_images = data.get('target_images', [])
     tag_name = (data.get('tag_name') or '').strip()
 
@@ -3173,7 +3282,11 @@ def flag_ambiguous_cluster_route():
     """
     一键标记/取消标记某个 Cluster 下的所有图片为"有歧义(Needs Review/Disambiguation)"
     """
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     target_images = data.get('target_images', [])
     is_ambiguous = bool(data.get('is_ambiguous', True))
 
@@ -3263,7 +3376,11 @@ def start_sam2_tracking():
     except ImportError:
         return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     raw_start = data.get('start_frame')
     raw_end = data.get('end_frame')
@@ -3303,7 +3420,11 @@ def start_sam2_batch_tracking():
     except ImportError:
         return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     raw_start = data.get('start_frame')
     raw_end = data.get('end_frame')
@@ -3379,7 +3500,12 @@ def stream_sam2_tracking(tracker_uuid):
 
 @app.route('/stopSam2Tracking', methods=['POST'])
 def stop_sam2_tracking():
-    tracker_uuid = (request.json or {}).get('tracker_uuid')
+    _payload = request.get_json(silent=True)
+    if not isinstance(_payload, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        _payload = {}
+    tracker_uuid = _payload.get('tracker_uuid')
     if tracker_uuid in background_tasks.tracking_sessions:
         session = background_tasks.tracking_sessions[tracker_uuid]
         session['stop_requested'] = True
@@ -3390,7 +3516,9 @@ def stop_sam2_tracking():
 
 @app.route('/prepareToStartTracking', methods=['POST'])
 def prepare_to_start_tracking():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     if background_tasks.active_tasks.get(video_uuid):
         return jsonify(
@@ -3410,7 +3538,12 @@ def prepare_to_start_tracking():
 
 @app.route('/retrieveTrackedBboxes', methods=['POST'])
 def retrieve_tracked_bboxes():
-    tracker_uuid = (request.json or {}).get('tracker_uuid')
+    _payload = request.get_json(silent=True)
+    if not isinstance(_payload, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        _payload = {}
+    tracker_uuid = _payload.get('tracker_uuid')
     session = background_tasks.tracking_sessions.get(tracker_uuid)
     if session:
         session['last_client_update'] = time.time()
@@ -3423,7 +3556,9 @@ def retrieve_tracked_bboxes():
 
 @app.route('/continueTracking', methods=['POST'])
 def continue_tracking():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     tracker_uuid = data.get('tracker_uuid')
     session = background_tasks.tracking_sessions.get(tracker_uuid)
     if session and session['status'] == 'RUNNING':
@@ -3437,7 +3572,12 @@ def continue_tracking():
 
 @app.route('/stopTracking', methods=['POST'])
 def stop_tracking():
-    tracker_uuid = (request.json or {}).get('tracker_uuid')
+    _payload = request.get_json(silent=True)
+    if not isinstance(_payload, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        _payload = {}
+    tracker_uuid = _payload.get('tracker_uuid')
     if tracker_uuid in background_tasks.tracking_sessions:
         background_tasks.tracking_sessions[tracker_uuid]['stop_requested'] = True
     return jsonify({'success': True})
@@ -3451,11 +3591,16 @@ def list_datasets():
 
 @app.route('/createDataset', methods=['POST'])
 def create_dataset():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     desc = data.get('description')
     video_uuids = data.get('video_uuids')
-    eval_percent = float(data.get('eval_percent', 20.0))
-    test_percent = float(data.get('test_percent', 10.0))
+    try:
+        eval_percent = float(data.get('eval_percent', 20.0))
+        test_percent = float(data.get('test_percent', 10.0))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'eval_percent and test_percent must be numbers.'}), 400
     export_format = data.get('export_format', 'yolo_v8_detect')
     augmentation_options = data.get('augmentation_options', {})
     export_options = data.get('export_options', {})
@@ -3480,7 +3625,11 @@ def create_dataset():
 
 @app.route('/regenerateDataset', methods=['POST'])
 def regenerate_dataset():
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     dataset_uuid = data.get('dataset_uuid')
     if not dataset_uuid:
         return jsonify({'success': False, 'message': 'Dataset UUID is required.'}), 400
@@ -3517,7 +3666,11 @@ def update_dataset_augmentation(dataset_uuid):
     if not dataset:
         return jsonify({'success': False, 'message': 'Dataset not found.'}), 404
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     aug_options = data.get('augmentation_options', {})
     database.update_dataset_augmentation_options(dataset_uuid, aug_options)
     return jsonify({'success': True, 'message': 'Augmentation options updated.'})
@@ -3899,7 +4052,10 @@ def download_dataset(dataset_uuid):
 
 @app.route('/deleteDataset', methods=['POST'])
 def delete_dataset():
-    dataset_uuid = (request.json or {}).get('dataset_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    dataset_uuid = data.get('dataset_uuid')
     database.delete_dataset(dataset_uuid)
     file_storage.delete_dataset_files(dataset_uuid)
     return jsonify({'success': True})
@@ -3954,7 +4110,10 @@ def import_model():
 
 @app.route('/deleteModel', methods=['POST'])
 def delete_model():
-    model_uuid = (request.json or {}).get('model_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    model_uuid = data.get('model_uuid')
     database.delete_model(model_uuid)
     file_storage.delete_model_file(model_uuid)
     file_storage.delete_label_file(model_uuid)
@@ -3963,7 +4122,9 @@ def delete_model():
 
 @app.route('/startPreAnnotation', methods=['POST'])
 def start_pre_annotation():
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     model_uuid = data.get('model_uuid')
     options = data.get('options', {})
@@ -4003,7 +4164,10 @@ def start_pre_annotation():
 
 @app.route('/cancelTask', methods=['POST'])
 def cancel_task():
-    video_uuid = (request.json or {}).get('video_uuid')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    video_uuid = data.get('video_uuid')
     if not video_uuid:
         return jsonify({'success': False, 'message': 'Video UUID is required.'}), 400
 
@@ -4321,7 +4485,11 @@ def gkdt_text_pose_predict_route():
     if not settings.get('enable_pose_model', True):
         return jsonify({'success': False, 'message': 'Pose estimation features are disabled in System Settings.'}), 400
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     class_label = data.get('class_label')
@@ -4353,7 +4521,11 @@ def gkdt_sam_pose_predict_route():
     if not settings.get('enable_pose_model', True):
         return jsonify({'success': False, 'message': 'Pose estimation features are disabled in System Settings.'}), 400
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     class_label = data.get('class_label')
@@ -4387,7 +4559,11 @@ def gkdt_sam3_batch_pose_predict_route():
     if not settings.get('enable_pose_model', True):
         return jsonify({'success': False, 'message': 'Pose estimation features are disabled in System Settings.'}), 400
 
-    data = request.json or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        if (request.get_data(cache=True) or b'').strip():
+            return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+        data = {}
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     class_label = data.get('class_label')
@@ -4429,7 +4605,9 @@ def lam_predict_route():
             'message': 'SAM3 retrieval features are disabled in system settings to save resources.'
         }), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     point = data.get('point')
@@ -4456,7 +4634,9 @@ def preview_augmentations():
     if not background_tasks.A:
         return jsonify({'success': False, 'message': 'Albumentations library not installed on server.'}), 501
 
-    data = request.json
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     augmentation_options = data.get('augmentation_options')

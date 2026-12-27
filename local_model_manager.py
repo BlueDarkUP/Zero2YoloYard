@@ -733,11 +733,32 @@ def _task_worker(model_def, full_path, model_id, use_mirror):
         })
 
 
+MODEL_ID_ALIASES = {
+    "sam2.1_t": "sam2_tiny",
+    "sam2.1_s": "sam2_small",
+    "sam2.1_b": "sam2_base",
+    "sam2.1_l": "sam2_large",
+    "sam3": "sam3_image",
+    "clip_vit_b32": "clip_b32",
+    "clip_vit_b16": "clip_b16",
+    "clip_vit_l14": "clip_l14",
+}
+
+
+def resolve_model_id(model_id):
+    """Map legacy/alias model IDs to canonical registry IDs."""
+    if not isinstance(model_id, str):
+        return model_id
+    key = model_id.strip()
+    return MODEL_ID_ALIASES.get(key, key)
+
+
 def start_download(model_id, use_mirror=True):
     """
     触发下载任务。
     如果此前已有任务处于下载中，拒绝重复触发；若是失败任务则允许重新重试续传。
     """
+    model_id = resolve_model_id(model_id)
     if model_id in DOWNLOAD_TASKS and DOWNLOAD_TASKS[model_id].get("status") == "downloading":
         return False, "Task already running"
 
@@ -772,4 +793,5 @@ def start_download(model_id, use_mirror=True):
 
 def get_download_status(model_id):
     """获取指定模型的下载状态字典"""
+    model_id = resolve_model_id(model_id)
     return DOWNLOAD_TASKS.get(model_id, None)

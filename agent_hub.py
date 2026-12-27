@@ -729,7 +729,7 @@ def handle_list_foundation_models(args: Dict[str, Any]) -> Dict[str, Any]:
 @register_tool(
     name="z2yy_download_foundation_model",
     category="models",
-    description="Trigger background download of a foundation model checkpoint by ID ('sam2.1_t', 'sam2.1_s', 'sam2.1_b', 'sam2.1_l', 'clip_vit_b32', etc.).",
+    description="Trigger background download of a foundation model checkpoint by ID ('sam2_tiny', 'sam2_small', 'sam2_base', 'sam2_large', 'sam3_image', 'clip_b32', 'clip_b16', 'clip_l14', etc.; legacy aliases like 'sam2.1_t' and 'clip_vit_b32' are also accepted).",
     parameters={
         "type": "object",
         "properties": {
@@ -743,7 +743,7 @@ def handle_list_foundation_models(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "message": {"type": "string"}}}
 )
 def handle_download_foundation_model(args: Dict[str, Any]) -> Dict[str, Any]:
-    model_id = args.get("model_id")
+    model_id = local_model_manager.resolve_model_id(args.get("model_id"))
     success, msg = local_model_manager.start_download(model_id)
     return {"success": success, "message": msg, "model_id": model_id}
 
@@ -812,15 +812,18 @@ def handle_import_trained_model(args: Dict[str, Any]) -> Dict[str, Any]:
         raise FileNotFoundError(f"Model file not found at path: {src_path}")
 
     filename = os.path.basename(src_path)
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in file_storage.ALLOWED_MODEL_EXTS:
+        raise ValueError(f"Unsupported model file extension: {ext!r}. Allowed: {sorted(file_storage.ALLOWED_MODEL_EXTS)}")
     file_size = os.path.getsize(src_path)
     create_time = int(time.time() * 1000)
 
     model_uuid = database.create_model_entry(desc, filename, file_size, create_time, label_filename, model_type)
-    dst_path = file_storage.get_model_path(model_uuid)
+    dst_path = file_storage.get_model_path(model_uuid, ext=ext)
     os.makedirs(os.path.dirname(dst_path), exist_ok=True)
     shutil.copy2(src_path, dst_path)
 
-    return {"success": True, "model_uuid": model_uuid, "model_type": model_type}
+    return {"success": True, "model_uuid": model_uuid, "model_type": model_type, "path": dst_path}
 
 
 @register_tool(
@@ -1490,14 +1493,30 @@ def handle_sam3_text_predict(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object"}
 )
 def handle_sam_prompt_predict(args: Dict[str, Any]) -> Dict[str, Any]:
-    from ultralytics_sam_tasks import sam_predict
+    import ultralytics_sam_tasks as sam_tasks
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
     pts = args.get("points")
     labels = args.get("point_labels")
     box = args.get("box")
 
-    res = sam_predict(v_uuid, f_num, points=pts, point_labels=labels, box=box)
+    frame_path = file_storage.ensure_frame_image(v_uuid, f_num)
+    if not frame_path or not os.path.exists(frame_path):
+        raise FileNotFoundError(f"Frame {f_num} not found in video {v_uuid}")
+
+    if box and not pts:
+        res = sam_tasks.sam3_query_frame(v_uuid, f_num, positive_boxes=[list(box)[:4]])
+        return {"success": True, "results": res}
+
+    formatted_points = []
+    if isinstance(pts, list) and pts:
+        for i, p in enumerate(pts):
+            lbl = int(labels[i]) if isinstance(labels, list) and i < len(labels) else 1
+            if isinstance(p, dict) and "x" in p and "y" in p:
+                formatted_points.append({"x": float(p["x"]), "y": float(p["y"]), "label": int(p.get("label", lbl))})
+            elif isinstance(p, (list, tuple)) and len(p) >= 2:
+                formatted_points.append({"x": float(p[0]), "y": float(p[1]), "label": lbl})
+    res = sam_tasks.predict_box_from_point_ultralytics(frame_path, points=formatted_points or None)
     return {"success": True, "results": res}
 
 
@@ -1511,9 +1530,10 @@ def handle_sam_prompt_predict(args: Dict[str, Any]) -> Dict[str, Any]:
             "video_uuid": {"type": "string"},
             "frame_number": {"type": "integer"},
             "text_prompt": {"type": "string"},
-            "confidence": {"type": "number", "default": 0.25}
+            "confidence": {"type": "number", "default": 0.25},
+            "point": {"type": "array", "description": "Optional [x, y] click point for point-guided LAM."}
         },
-        "required": ["video_uuid", "frame_number", "text_prompt"]
+        "required": ["video_uuid", "frame_number"]
     },
     returns={"type": "object"}
 )
@@ -1522,22 +1542,32 @@ def handle_lam_predict(args: Dict[str, Any]) -> Dict[str, Any]:
     import cv2
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
+    text_prompt = (args.get("text_prompt") or "").strip()
+    conf = float(args.get("confidence", 0.25))
     point = args.get("point")
 
     frame_path = file_storage.ensure_frame_image(v_uuid, f_num)
-    if not os.path.exists(frame_path):
+    if not frame_path or not os.path.exists(frame_path):
         raise FileNotFoundError(f"Frame {f_num} not found in video {v_uuid}")
+
+    if text_prompt and not point:
+        res = ai_models.predict_by_class_text(v_uuid, f_num, text_prompt, confidence_threshold=conf)
+        return {"success": True, "results": res}
 
     if not point or not isinstance(point, (dict, list, tuple)):
         img = cv2.imread(frame_path)
         if img is None:
             raise ValueError(f"Could not read frame {f_num} for video {v_uuid}")
         h, w = img.shape[:2]
-        point = {"x": w // 2, "y": h // 2}
+        point_coords = [w // 2, h // 2]
+    elif isinstance(point, dict) and "x" in point and "y" in point:
+        point_coords = [float(point["x"]), float(point["y"])]
     elif isinstance(point, (list, tuple)) and len(point) >= 2:
-        point = {"x": float(point[0]), "y": float(point[1])}
+        point_coords = [float(point[0]), float(point[1])]
+    else:
+        raise ValueError("Invalid point format; expected [x, y] or {x, y}.")
 
-    res, err = ai_models.predict_box_and_suggest_classes(v_uuid, f_num, point)
+    res, err = ai_models.lam_predict(v_uuid, f_num, point_coords)
     if err:
         raise RuntimeError(err)
     return {"success": True, "results": res}
@@ -1552,7 +1582,7 @@ def handle_lam_predict(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "video_uuid": {"type": "string"},
             "frame_number": {"type": "integer"},
-            "text_prompt": {"type": "string", "description": "Text prompt to locate subject before pose extraction."},
+            "text_prompt": {"type": "string", "description": "Text prompt / class label to locate subject before pose extraction."},
             "bbox": {"type": "array", "description": "Optional [x1, y1, x2, y2] to bypass text detection."}
         },
         "required": ["video_uuid", "frame_number"]
@@ -1560,22 +1590,17 @@ def handle_lam_predict(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object"}
 )
 def handle_pose_predict(args: Dict[str, Any]) -> Dict[str, Any]:
-    import cv2
-    from gkdt_tasks import gkdt_text_pose_predict, gkdt_bbox_pose_predict
+    import gkdt_tasks
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
-    prompt = args.get("text_prompt", "")
+    prompt = (args.get("text_prompt") or "").strip() or "object"
     bbox = args.get("bbox")
 
-    frame_path = file_storage.get_frame_path(v_uuid, f_num)
-    img = cv2.imread(frame_path)
-    if img is None:
+    frame_path = file_storage.ensure_frame_image(v_uuid, f_num)
+    if not frame_path or not os.path.exists(frame_path):
         raise FileNotFoundError(f"Frame not found: {frame_path}")
 
-    if bbox:
-        res = gkdt_bbox_pose_predict(img, bbox)
-    else:
-        res = gkdt_text_pose_predict(img, prompt)
+    res = gkdt_tasks.predict_pose_from_text(v_uuid, f_num, class_label=prompt, bbox=bbox)
     return {"success": True, "results": res}
 
 
@@ -2478,7 +2503,7 @@ def handle_clip_zero_shot(args: Dict[str, Any]) -> Dict[str, Any]:
     candidates = args.get("candidate_classes", [])
     bbox = args.get("bbox")
 
-    frame_path = file_storage.get_frame_path(v_uuid, f_num)
+    frame_path = file_storage.ensure_frame_image(v_uuid, f_num)
     img = cv2.imread(frame_path)
     if img is None:
         raise FileNotFoundError(f"Frame image not found: {frame_path}")

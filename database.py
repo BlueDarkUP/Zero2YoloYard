@@ -862,14 +862,19 @@ def _format_bbox_line(obj):
 def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None):
     # Validate JSON shape strictly before touching the database
     import json as _json
-    from annotation_model import AnnotationData
+    from annotation_model import AnnotationData, assert_finite_numbers, strict_json_loads
     if annotations_json_str is not None and str(annotations_json_str).strip() != '':
         if isinstance(annotations_json_str, dict):
             parsed = annotations_json_str
-            annotations_json_str = _json.dumps(parsed, ensure_ascii=False)
+            try:
+                assert_finite_numbers(parsed)
+                annotations_json_str = _json.dumps(parsed, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                return {"success": False, "message": f"Invalid annotations_json: {exc}"}
         else:
             try:
-                parsed = _json.loads(annotations_json_str)
+                parsed = strict_json_loads(annotations_json_str)
+                assert_finite_numbers(parsed)
             except (TypeError, ValueError) as exc:
                 return {"success": False, "message": f"Invalid annotations_json: {exc}"}
             if not isinstance(parsed, dict):
@@ -886,6 +891,8 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                     return {"success": False, "message": "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}
         try:
             ann_data = AnnotationData.from_dict(parsed)
+            assert_finite_numbers(ann_data.to_dict())
+            annotations_json_str = _json.dumps(ann_data.to_dict(), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError) as exc:
             return {"success": False, "message": f"Invalid annotations_json: {exc}"}
     else:
@@ -2314,7 +2321,7 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
     Returns number of frames written.
     """
     import json as _json
-    from annotation_model import AnnotationData
+    from annotation_model import AnnotationData, assert_finite_numbers, strict_json_loads
     now_ms = int(time.time() * 1000)
     items = []
     seen_fns = set()
@@ -2327,16 +2334,20 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
             continue
         if aj is not None and str(aj).strip() != '':
             try:
-                parsed = _json.loads(aj) if isinstance(aj, str) else aj
+                parsed = strict_json_loads(aj) if isinstance(aj, str) else aj
+                if not isinstance(parsed, dict):
+                    continue
+                assert_finite_numbers(parsed)
             except (TypeError, ValueError):
-                continue
-            if not isinstance(parsed, dict):
                 continue
             if 'objects' in parsed and (not isinstance(parsed['objects'], list) or any(not isinstance(o, dict) for o in parsed['objects'])):
                 continue
             if 'classifications' in parsed and (not isinstance(parsed['classifications'], list) or any(not isinstance(c, str) or not c.strip() for c in parsed['classifications'])):
                 continue
-            aj_str = _json.dumps(parsed, ensure_ascii=False)
+            try:
+                aj_str = _json.dumps(parsed, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                continue
         else:
             aj_str = ''
         if fn in seen_fns:

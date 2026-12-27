@@ -145,6 +145,12 @@ class YoloObbExporter(BaseExporter):
 
         class_map = {name: idx for idx, name in enumerate(class_list)}
 
+        # Clear stale images/labels so previous exports never pollute this dataset.
+        for subdir in ("images", "labels"):
+            sub_path = os.path.join(export_dir, subdir)
+            if os.path.exists(sub_path):
+                shutil.rmtree(sub_path)
+
         splits = ["train", "val", "test"]
         dirs = {}
         for s in splits:

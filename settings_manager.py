@@ -322,6 +322,40 @@ def save_settings(settings_data, overwrite=False):
             return False
 
 
+def update_settings(delta):
+    """Atomically read-merge-sanitize-write a partial settings dict under _settings_lock."""
+    if not isinstance(delta, dict):
+        logging.warning("update_settings rejected non-dict payload.")
+        return False, {}, {}
+    with _settings_lock:
+        tmp_file = f"{SETTINGS_FILE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            if os.path.exists(SETTINGS_FILE):
+                try:
+                    with open(SETTINGS_FILE, 'r', encoding='utf-8') as f_in:
+                        raw_current = json.load(f_in)
+                    old_settings = sanitize_settings(raw_current) if isinstance(raw_current, dict) else copy.deepcopy(DEFAULT_SETTINGS)
+                except (json.JSONDecodeError, IOError):
+                    old_settings = copy.deepcopy(DEFAULT_SETTINGS)
+            else:
+                old_settings = copy.deepcopy(DEFAULT_SETTINGS)
+            merged = copy.deepcopy(old_settings)
+            merged.update(delta)
+            new_settings = sanitize_settings(merged)
+            with open(tmp_file, 'w', encoding='utf-8') as f:
+                json.dump(new_settings, f, indent=4, ensure_ascii=False)
+            os.replace(tmp_file, SETTINGS_FILE)
+            return True, old_settings, new_settings
+        except IOError as e:
+            logging.error(f"Failed to update settings file: {e}")
+            if os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
+            return False, {}, {}
+
+
 def reset_to_defaults():
     """重置系统配置为出厂默认值（保留已初始化的标记）"""
     current = load_settings()

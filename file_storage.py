@@ -464,11 +464,18 @@ def delete_dataset_files(dataset_uuid):
     if os.path.exists(zip_path): os.remove(zip_path)
 
 
-def get_model_path(model_uuid):
+def get_model_path(model_uuid, ext=None):
     safe_uuid = validate_safe_id(model_uuid, 'model_uuid')
     models_dir = os.path.join(config.STORAGE_DIR, 'models')
-    for ext in ['.tflite', '.pt', '.pth', '.onnx', '.engine', '.safetensors', '.bin', '.weights']:
-        path = safe_join(models_dir, f"{safe_uuid}{ext}")
+    if ext is not None:
+        norm_ext = str(ext).lower()
+        if norm_ext and not norm_ext.startswith('.'):
+            norm_ext = '.' + norm_ext
+        if norm_ext not in ALLOWED_MODEL_EXTS:
+            raise ValueError(f"Unsupported model file extension: {norm_ext!r}. Allowed: {sorted(ALLOWED_MODEL_EXTS)}")
+        return safe_join(models_dir, f"{safe_uuid}{norm_ext}")
+    for candidate_ext in ['.tflite', '.pt', '.pth', '.onnx', '.engine', '.safetensors', '.bin', '.weights']:
+        path = safe_join(models_dir, f"{safe_uuid}{candidate_ext}")
         if os.path.exists(path):
             return path
     return safe_join(models_dir, f"{safe_uuid}.tflite")

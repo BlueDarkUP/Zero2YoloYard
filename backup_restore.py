@@ -412,6 +412,13 @@ def validate_checksums(zip_path: str, manifest: Optional[Dict[str, Any]] = None,
                                  "expected": expected, "actual": actual})
             if progress and checked % 50 == 0:
                 progress(f"Verified {checked}/{len(checksums)} files")
+        archive_files = {
+            info.filename
+            for info in zf.infolist()
+            if not info.is_dir() and info.filename != "manifest.json"
+        }
+        for arcname in sorted(archive_files - set(checksums.keys())):
+            failures.append({"path": arcname, "error": "missing_from_checksums"})
         return {"ok": not failures, "checked": checked, "failures": failures}
 
 

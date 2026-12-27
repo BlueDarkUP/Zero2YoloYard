@@ -81,8 +81,8 @@ def _kitti_corners(location: Sequence[float], dims: Sequence[float], ry: float) 
     for dx in (-l / 2.0, l / 2.0):
         for dy in (-h, 0.0):
             for dz in (-w / 2.0, w / 2.0):
-                rx = dx * cos_r - dz * sin_r
-                rz = dx * sin_r + dz * cos_r
+                rx = dx * cos_r + dz * sin_r
+                rz = -dx * sin_r + dz * cos_r
                 corners.append([x + rx, y + dy, z + rz])
     return corners
 
@@ -173,7 +173,7 @@ class KittiImporter(BaseImporter):
                             points=points,
                             cuboid={
                                 "center": location,
-                                "dimensions": [h, w, l],
+                                "dimensions": [l, w, h],
                                 "rotation_y": ry,
                                 "calib": {"P2": p2} if p2 else {},
                                 "coordinate_system": "camera",
@@ -259,9 +259,10 @@ class KittiTrackingImporter(BaseImporter):
                         frame = frames.setdefault(frame_number, ImportedFrame(frame_number=frame_number))
                         frame.objects.append(ImportedObject(
                             type="cuboid", label=label, bbox=bbox,
-                            cuboid={"center": location, "dimensions": [dims[0], dims[1], dims[2]],
+                            cuboid={"center": location, "dimensions": [dims[2], dims[1], dims[0]],
                                     "rotation_y": ry, "coordinate_system": "camera"},
-                            attributes={"kitti_type": label, "truncated": float(parts[3]) if len(parts) > 3 else 0.0,
+                            attributes={"kitti_type": label, "dimensions_hwl": [dims[0], dims[1], dims[2]],
+                                        "truncated": float(parts[3]) if len(parts) > 3 else 0.0,
                                         "occlusion": int(float(parts[4])) if len(parts) > 4 else 0},
                             track_id=track_id,
                             occluded=(int(float(parts[4])) > 0) if len(parts) > 4 else False,
@@ -374,11 +375,15 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
     occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
     alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
     cuboid = obj.cuboid or {}
-    dims = cuboid.get("dimensions") or attrs.get("dimensions_hwl") or [0.0, 0.0, 0.0]
     loc = cuboid.get("center") or attrs.get("location_xyz") or [0.0, 0.0, 0.0]
     ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
     if mode == "3d" and obj.type == "cuboid":
-        h, w, l = float(dims[0]), float(dims[1]), float(dims[2])
+        if cuboid.get("dimensions") and len(cuboid["dimensions"]) >= 3:
+            l, w, h = float(cuboid["dimensions"][0]), float(cuboid["dimensions"][1]), float(cuboid["dimensions"][2])
+        elif attrs.get("dimensions_hwl") and len(attrs["dimensions_hwl"]) >= 3:
+            h, w, l = float(attrs["dimensions_hwl"][0]), float(attrs["dimensions_hwl"][1]), float(attrs["dimensions_hwl"][2])
+        else:
+            h, w, l = 0.0, 0.0, 0.0
         x, y, z = float(loc[0]), float(loc[1]), float(loc[2])
         return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
                 f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} "

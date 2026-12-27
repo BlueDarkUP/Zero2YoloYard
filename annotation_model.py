@@ -2,6 +2,34 @@ import json
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+
+def _reject_non_finite(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
+def strict_json_loads(raw: Any) -> Any:
+    """Parse JSON while rejecting NaN, Infinity, and -Infinity constants."""
+    if not isinstance(raw, (str, bytes, bytearray)):
+        raise TypeError("Expected JSON string or bytes.")
+    return json.loads(raw, parse_constant=_reject_non_finite)
+
+
+def assert_finite_numbers(obj: Any, path: str = "$") -> None:
+    """Recursively verify that no float in obj is NaN or infinite."""
+    if isinstance(obj, bool):
+        return
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {path}.")
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            assert_finite_numbers(v, f"{path}.{k}")
+        return
+    if isinstance(obj, (list, tuple)):
+        for idx, item in enumerate(obj):
+            assert_finite_numbers(item, f"{path}[{idx}]")
+
 COCO_POSE_17_SCHEMA = {
     "name": "COCO-Pose-17",
     "keypoints": ["nose", "left_eye", "right_eye", "left_ear", "right_ear",
@@ -269,11 +297,11 @@ def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
         cos_r, sin_r = math.cos(ry), math.sin(ry)
         corners3d = []
         for sx in (-0.5, 0.5):
-            for sy in (-0.5, 0.0):
+            for sy in (-1.0, 0.0):
                 for sz in (-0.5, 0.5):
                     dx, dy, dz = sx * l, sy * h, sz * w
-                    rx = dx * cos_r - dz * sin_r
-                    rz = dx * sin_r + dz * cos_r
+                    rx = dx * cos_r + dz * sin_r
+                    rz = -dx * sin_r + dz * cos_r
                     corners3d.append((x + rx, y + dy, z + rz))
         projected = []
         for px, py, pz in corners3d:

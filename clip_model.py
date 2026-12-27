@@ -227,3 +227,59 @@ class CLIPModelManager:
 
 
 clip_manager = CLIPModelManager()
+
+
+def classify_image_zero_shot(image, candidate_classes, model_name=None):
+    """Module-level zero-shot classification returning {class_name: probability}."""
+    results = clip_manager.predict_zero_shot(image, candidate_classes, model_name=model_name)
+    return {item["class_name"]: float(item["score"]) for item in (results or [])}
+
+
+def cluster_video_objects(video_uuid, k_clusters=8, model_name=None):
+    """Extract CLIP (or HSV fallback) embeddings for frames in a video and run K-Means clustering."""
+    import database
+    import file_storage
+
+    frame_numbers = database.get_frame_numbers_for_video(video_uuid) or []
+    if not frame_numbers:
+        return []
+
+    valid_frames = []
+    features = []
+    for fn in frame_numbers:
+        try:
+            frame_path = file_storage.ensure_frame_image(video_uuid, int(fn))
+        except Exception:
+            frame_path = file_storage.get_frame_path(video_uuid, int(fn))
+        if not frame_path or not os.path.exists(frame_path):
+            continue
+        img = cv2.imread(frame_path)
+        if img is None:
+            continue
+        try:
+            feat = clip_manager.extract_image_feature_vector(img, model_name=model_name)
+        except Exception:
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            hist = cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256]).flatten()
+            norm = float(np.linalg.norm(hist))
+            feat = hist / norm if norm > 0 else hist
+        features.append(np.asarray(feat, dtype=np.float32))
+        valid_frames.append(int(fn))
+
+    if not features:
+        return []
+
+    n_clusters = max(1, min(int(k_clusters or 8), len(features)))
+    matrix = np.vstack(features)
+    from sklearn.cluster import KMeans
+    km = KMeans(n_clusters=n_clusters, random_state=42, n_init=5)
+    labels = km.fit_predict(matrix)
+
+    grouped = {idx: [] for idx in range(n_clusters)}
+    for fn, cid in zip(valid_frames, labels):
+        grouped[int(cid)].append(fn)
+
+    return [
+        {"cluster_id": cid, "frame_numbers": grouped[cid], "count": len(grouped[cid])}
+        for cid in range(n_clusters)
+    ]
