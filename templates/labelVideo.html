@@ -645,6 +645,16 @@
         </div>
         {% endif %}
         <div class="ide-canvas-wrapper custom-scrollbar">
+            <div id="conflict-recovery-banner" class="position-absolute align-items-center justify-content-between px-3 py-2 border border-danger rounded" style="top: 20px; left: 50%; transform: translateX(-50%); z-index: 120; min-width: 460px; max-width: 90%; display: none; background: rgba(24, 16, 18, 0.96); gap: 12px;">
+                <div class="d-flex align-items-center" style="gap: 10px;">
+                    <i class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.3rem;"></i>
+                    <span id="conflict-recovery-text" class="text-main small font-monospace">Version conflict detected. Your edits are preserved.</span>
+                </div>
+                <div class="d-flex align-items-center" style="gap: 6px; flex-shrink: 0;">
+                    <button type="button" class="btn btn-xs btn-warning" onclick="window.annotationCore && window.annotationCore.restoreConflictEdits()">Restore My Edits</button>
+                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.annotationCore && window.annotationCore.dismissConflict()">Keep Server Version</button>
+                </div>
+            </div>
             <div id="interpolation-banner" class="position-absolute" style="top: 20px; z-index: 100; min-width: 320px; display: none;">
                 <div class="d-flex align-items-center">
                     <i class="bi bi-bezier2 mr-3" style="font-size: 1.8rem; text-shadow: 0 0 10px var(--color-warning);"></i>
@@ -1687,13 +1697,19 @@
                 trackedBboxCache[frameNum] = bboxesString;
                 if (!isSilent) showToast(`FRAME ${frameNum} CACHED.`, 1000);
             } else {
+                const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
+                const expVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : 1;
                 $.ajax({
                     url: "/storeVideoFrameBboxesText",
                     type: "POST",
                     contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frameNum), bboxes_text: bboxesString }),
+                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frameNum), bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
                         if (response.success) {
+                            if (window.cachedFrames) {
+                                const fd = window.cachedFrames.find(f => f.frame_number == frameNum);
+                                if (fd && response.version) fd.version = response.version;
+                            }
                             if (!isSilent) showToast(`FRAME ${frameNum} SAVED.`);
                             if (window.cachedFrames) {
                                 const frameData = window.cachedFrames.find(f => f.frame_number == frameNum);
@@ -3478,7 +3494,7 @@
 
             $.ajax({
                 url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json", async: false,
-                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes })
+                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, force_overwrite: true })
             });
 
             window.sysConfirm(`Start SAM2 tracking from frame ${startFrame} to ${userEndFrame}?`, function() {
@@ -3574,7 +3590,7 @@
                     const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) =>
                         $.ajax({
                             url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
-                            data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frame_number), bboxes_text: bboxes_text })
+                            data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frame_number), bboxes_text: bboxes_text, force_overwrite: true })
                         })
                     );
                     showToast(`Saving ${savePromises.length} frames...`, 5000);

@@ -1073,17 +1073,28 @@ def get_video_keypoint_schema(video_uuid):
 
 
 @db_retry()
-def save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=None):
+def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=None, user=None):
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
-            text('SELECT frame_id, annotations_json, version FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            text('SELECT frame_id, annotations_json, version, last_modified_by FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
             {"u": video_uuid, "fn": frame_number}
         ).fetchone()
 
         if not frame:
             logging.error(f"无法为 video {video_uuid}, frame {frame_number} 找到 frame_id。")
             return {"success": False, "not_found": True, "message": "Frame not found."}
+
+        curr_ver = frame._mapping.get('version') or 1
+        curr_user = frame._mapping.get('last_modified_by') or 'unknown'
+        if expected_version is not None and int(expected_version) != int(curr_ver):
+            return {
+                "success": False,
+                "conflict": True,
+                "current_version": int(curr_ver),
+                "last_modified_by": curr_user,
+                "message": f"Version conflict: expected v{expected_version}, current is v{curr_ver} (modified by {curr_user}).",
+            }
 
         frame_id = frame._mapping['frame_id']
         aj = frame._mapping.get('annotations_json')
@@ -1138,7 +1149,7 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=None):
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
 
-        return {"success": True, "labeled_count": new_labeled_count}
+        return {"success": True, "version": int(curr_ver) + 1, "labeled_count": new_labeled_count}
 
 
 

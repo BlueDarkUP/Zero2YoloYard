@@ -1086,7 +1086,9 @@ def retrieve_video_frames():
 
 @app.route('/storeVideoFrameBboxesText', methods=['POST'])
 def store_video_frame_bboxes_text():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
     frame_num_raw = data.get('frame_number')
     if not video_uuid or frame_num_raw is None:
@@ -1099,12 +1101,40 @@ def store_video_frame_bboxes_text():
 
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'
-    res = database.save_frame_bboxes(video_uuid, frame_number, bboxes_text, user=username)
+    expected_version = data.get('expected_version')
+    if expected_version is None:
+        expected_version = data.get('version')
+    force_overwrite = data.get('force_overwrite') is True
+    if force_overwrite:
+        if not user or user.get('role') != 'admin':
+            return jsonify({'success': False, 'message': 'Admin privileges required for force_overwrite.'}), 403
+        expected_version = None
+    else:
+        if expected_version is None:
+            return jsonify({'success': False, 'message': 'expected_version is required to prevent overwriting concurrent edits.'}), 400
+        try:
+            expected_version = int(expected_version)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Invalid expected_version: must be an integer.'}), 400
+        if expected_version < 1:
+            return jsonify({'success': False, 'message': 'Invalid expected_version: must be >= 1.'}), 400
+
+    res = database.save_frame_bboxes(
+        video_uuid, frame_number, bboxes_text,
+        expected_version=expected_version,
+        user=username
+    )
     if isinstance(res, dict) and not res.get('success', False):
+        if res.get('conflict'):
+            return jsonify(res), 409
         status_code = 404 if res.get('not_found') else 400
         return jsonify(res), status_code
 
-    return jsonify({'success': True, 'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None})
+    return jsonify({
+        'success': True,
+        'version': res.get('version', 1) if isinstance(res, dict) else 1,
+        'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None
+    })
 
 
 
@@ -1119,6 +1149,9 @@ def save_frame_annotations():
         frame_number = int(frame_num_raw)
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
+    user = get_current_user()
+    username = user.get('username') if user else 'anonymous'
+
     annotations_json = data.get('annotations_json')
     expected_version = data.get('expected_version')
     if expected_version is None:
@@ -1134,10 +1167,9 @@ def save_frame_annotations():
         if expected_version < 1:
             return jsonify({'success': False, 'message': 'Invalid expected_version: must be >= 1.'}), 400
     else:
+        if not user or user.get('role') != 'admin':
+            return jsonify({'success': False, 'message': 'Admin privileges required for force_overwrite.'}), 403
         expected_version = None
-
-    user = get_current_user()
-    username = user.get('username') if user else 'anonymous'
 
     if annotations_json is not None and str(annotations_json).strip() != '':
         from annotation_model import AnnotationData, assert_finite_numbers, assert_no_bool_numbers, strict_json_loads

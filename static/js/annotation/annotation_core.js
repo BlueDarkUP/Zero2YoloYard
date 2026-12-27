@@ -37,6 +37,7 @@ class AnnotationCore {
         this.historyLimit = s.canvas_history_limit || 50;
         this.currentMousePos = null;
         this._fetchSeq = 0;
+        this._canvasFrame = null;
         this._isSaving = false;
         this._frameStates = new Map();
         this._saveQueue = new Set();
@@ -63,6 +64,9 @@ class AnnotationCore {
     }
 
     undo() {
+        if (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== this.currentFrame) {
+            return;
+        }
         if (this.historyIndex > 0) {
             this.historyIndex--;
             this.annotations = JSON.parse(JSON.stringify(this.history[this.historyIndex]));
@@ -77,6 +81,9 @@ class AnnotationCore {
     }
 
     redo() {
+        if (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== this.currentFrame) {
+            return;
+        }
         if (this.historyIndex < this.history.length - 1) {
             this.historyIndex++;
             this.annotations = JSON.parse(JSON.stringify(this.history[this.historyIndex]));
@@ -289,11 +296,48 @@ class AnnotationCore {
 
     loadFrame(frameNumber, imageUrl) {
         this.currentFrame = frameNumber;
+        this.selectedObjectId = null;
+        this.history = [];
+        this.historyIndex = -1;
         const st = this._getFrameState(frameNumber);
-        if (st.status !== 'saving' && st.status !== 'queued' && st.status !== 'failed') {
+        if ((st.status === 'saving' || st.status === 'queued' || st.status === 'failed') && st.dirtySnapshot) {
+            try {
+                this.annotations = JSON.parse(st.dirtySnapshot.annotationsJson);
+                if (!this.annotations.objects) this.annotations.objects = [];
+                if (!this.annotations.classifications) this.annotations.classifications = [];
+            } catch (_e) {
+                this.annotations = { objects: [], classifications: [] };
+            }
+            this._canvasFrame = frameNumber;
+            this.history = [JSON.parse(JSON.stringify(this.annotations))];
+            this.historyIndex = 0;
+            this.updateSidebarList();
+            this.render();
+        } else {
             st.loaded = false;
+            this._canvasFrame = null;
+            this.annotations = { objects: [], classifications: [] };
+            this.updateSidebarList();
+            this.render();
         }
+        this._updateConflictUI();
         this.fetchAnnotations();
+    }
+
+    _updateConflictUI() {
+        if (typeof document === 'undefined' || !document.getElementById) return;
+        const banner = document.getElementById('conflict-recovery-banner');
+        if (!banner || !banner.style) return;
+        const cs = this.getConflictSnapshot(this.currentFrame);
+        if (cs) {
+            banner.style.display = 'flex';
+            const textEl = document.getElementById('conflict-recovery-text');
+            if (textEl) {
+                textEl.textContent = `Conflict on Frame #${this.currentFrame}: modified by ${cs.lastModifiedBy || 'another user'} (v${cs.serverVersion || '?'}). Your edits are preserved.`;
+            }
+        } else {
+            banner.style.display = 'none';
+        }
     }
 
     _getFrameState(frameNum) {
@@ -330,6 +374,7 @@ class AnnotationCore {
         st.conflictSnapshot = null;
         if (st.status === 'conflict') st.status = 'clean';
         if (this._conflictSaves) this._conflictSaves.delete(frameNum);
+        this._updateConflictUI();
     }
 
     async restoreConflictEdits(frameNum = this.currentFrame) {
@@ -445,8 +490,10 @@ class AnnotationCore {
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
                 st.version = this.currentVersion;
                 st.loaded = true;
+                this._canvasFrame = reqFrame;
                 st.status = st.conflictSnapshot ? 'conflict' : 'clean';
                 this._frameVersions.set(reqFrame, this.currentVersion);
+                this._updateConflictUI();
                 if (this.annotations && this.annotations.is_ambiguous) {
                     this.annotations.is_ambiguous = false;
                     const savePromise = this.saveAnnotations(false);
@@ -504,7 +551,8 @@ class AnnotationCore {
         if (!this._failedSaves) this._failedSaves = new Map();
         if (!this._conflictSaves) this._conflictSaves = new Map();
         const st = this._getFrameState(frameNum);
-        if (!st.loaded || st.version == null) {
+        const canvasMismatch = (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== frameNum);
+        if (!st.loaded || st.version == null || canvasMismatch) {
             if (typeof window.showToast === 'function') {
                 window.showToast(`⏳ Frame #${frameNum} is still loading; please wait before saving.`, 3000);
             }
@@ -582,8 +630,13 @@ class AnnotationCore {
                         }
                         st.dirtySnapshot = null;
                         st.status = 'conflict';
+                        st.loaded = false;
+                        if (saveFrame === this.currentFrame) {
+                            this._canvasFrame = null;
+                        }
                         this._pendingSaves.delete(saveFrame);
                         this._failedSaves.delete(saveFrame);
+                        this._updateConflictUI();
                         if (typeof window.showToast === 'function') {
                             window.showToast(msg, 5000);
                         } else {
@@ -631,6 +684,7 @@ class AnnotationCore {
                         if (snapshot.fromConflictResolution) {
                             st.conflictSnapshot = null;
                             this._conflictSaves.delete(saveFrame);
+                            this._updateConflictUI();
                         }
                     }
                     lastResult = data;

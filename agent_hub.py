@@ -1920,6 +1920,22 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "version": {"type": "integer"}}}
 )
+def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent"):
+    """Save frame annotations with optimistic locking and raise on failure/not-found/conflict."""
+    if expected_version is None:
+        meta = database.get_frame_annotations_meta(v_uuid, f_num)
+        expected_version = meta.get("version", 1) if isinstance(meta, dict) else 1
+    res = database.save_frame_annotations(
+        v_uuid, f_num, ann_json,
+        expected_version=expected_version,
+        user=user,
+    )
+    if not isinstance(res, dict) or not res.get("success", False):
+        msg = (res or {}).get("message") if isinstance(res, dict) else "Failed to save frame annotations."
+        raise ValueError(msg or "Failed to save frame annotations.")
+    return res
+
+
 def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
@@ -1930,14 +1946,22 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
 
+    if force:
+        if not user or user.get("role") != "admin":
+            raise PermissionError("Admin privileges required for force overwrite.")
+    else:
+        if expected_version is None:
+            raise ValueError("expected_version is required unless force=True as admin.")
+        expected_version = int(expected_version)
+
     ann_json = json.dumps(ann_dict) if isinstance(ann_dict, dict) else str(ann_dict)
     res = database.save_frame_annotations(
         v_uuid, f_num, ann_json,
         expected_version=None if force else expected_version,
         user=username
     )
-    if isinstance(res, dict) and res.get("conflict"):
-        raise ValueError(res["message"])
+    if not isinstance(res, dict) or not res.get("success", False):
+        raise ValueError((res or {}).get("message") or "Failed to save frame annotations.")
 
     return {
         "success": True,
@@ -2365,7 +2389,7 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         objs.append(new_obj)
 
-    database.save_frame_annotations(v_uuid, f_num, json.dumps(ann_dict))
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
     return {"success": True, "object_id": obj_id, "video_uuid": v_uuid, "frame_number": f_num}
 
 
@@ -2397,7 +2421,7 @@ def handle_delete_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     ann_dict["objects"] = [o for o in ann_dict["objects"] if o.get("id") != obj_id]
     deleted = len(ann_dict["objects"]) < initial_len
     if deleted:
-        database.save_frame_annotations(v_uuid, f_num, json.dumps(ann_dict))
+        _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
     return {"success": True, "deleted": deleted, "object_id": obj_id}
 
 
@@ -2419,7 +2443,7 @@ def handle_clear_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
     empty_ann = {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
-    database.save_frame_annotations(v_uuid, f_num, json.dumps(empty_ann))
+    _save_frame_checked(v_uuid, f_num, json.dumps(empty_ann), expected_version=args.get("expected_version"))
     return {"success": True, "video_uuid": v_uuid, "frame_number": f_num}
 
 
@@ -2445,7 +2469,7 @@ def handle_set_frame_ambiguous(args: Dict[str, Any]) -> Dict[str, Any]:
 
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["is_ambiguous"] = is_amb
-    database.save_frame_annotations(v_uuid, f_num, json.dumps(ann_dict))
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
     return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "is_ambiguous": is_amb}
 
 
@@ -2567,7 +2591,7 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
     for fn in frames:
         curr = database.get_frame_annotations(v_uuid, int(fn)) or {"objects": []}
         curr.setdefault("classifications", []).append(cls)
-        database.save_frame_annotations(v_uuid, int(fn), json.dumps(curr))
+        _save_frame_checked(v_uuid, int(fn), json.dumps(curr))
 
     return {"success": True, "tagged_count": len(frames), "class_name": cls}
 
@@ -2593,7 +2617,7 @@ def handle_set_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
 
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["classifications"] = list(dict.fromkeys(classes))
-    database.save_frame_annotations(v_uuid, f_num, json.dumps(ann_dict))
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
     return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "classifications": ann_dict["classifications"]}
 
 
@@ -2616,7 +2640,7 @@ def handle_clear_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
     f_num = int(args.get("frame_number"))
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["classifications"] = []
-    database.save_frame_annotations(v_uuid, f_num, json.dumps(ann_dict))
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
     return {"success": True, "video_uuid": v_uuid, "frame_number": f_num}
 
 
