@@ -1128,7 +1128,7 @@ def save_frame_annotations():
     username = user.get('username') if user else 'anonymous'
 
     if annotations_json is not None and str(annotations_json).strip() != '':
-        from annotation_model import AnnotationData, assert_finite_numbers, strict_json_loads
+        from annotation_model import AnnotationData, assert_finite_numbers, assert_no_bool_numbers, strict_json_loads
         try:
             parsed_ann = annotations_json if isinstance(annotations_json, dict) else strict_json_loads(annotations_json)
             assert_finite_numbers(parsed_ann)
@@ -1141,6 +1141,11 @@ def save_frame_annotations():
                 return jsonify({'success': False, 'message': "Invalid annotations_json: 'objects' must be a list."}), 400
             if any(not isinstance(o, dict) for o in parsed_ann['objects']):
                 return jsonify({'success': False, 'message': "Invalid annotations_json: every item in 'objects' must be a JSON object."}), 400
+            try:
+                for idx, o in enumerate(parsed_ann['objects']):
+                    assert_no_bool_numbers(o, f'$.objects[{idx}]')
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if 'classifications' in parsed_ann:
             if not isinstance(parsed_ann['classifications'], list):
                 return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
@@ -1150,6 +1155,9 @@ def save_frame_annotations():
             ann = AnnotationData.from_dict(parsed_ann)
             ann.sanitize_classifications()
             ann.assign_z_orders()
+            val_errors = ann.validate()
+            if val_errors:
+                return jsonify({'success': False, 'message': f'Invalid annotation object(s): {val_errors[0]}', 'errors': val_errors}), 400
             assert_finite_numbers(ann.to_dict())
             annotations_json = ann.to_json()
         except (TypeError, ValueError) as exc:
@@ -4175,7 +4183,9 @@ def cancel_task():
     if not video:
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
-    if video['status'] in ['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS']:
+    if video['status'] in ['EXTRACTING', 'PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS'] or video_uuid in background_tasks.active_tasks:
+        background_tasks.cancel_requests.add(video_uuid)
+        background_tasks.active_tasks[video_uuid] = 'CANCELLING'
         database.update_video_status(video_uuid, 'CANCELLING', 'Cancellation requested by user.')
         return jsonify({'success': True, 'message': 'Cancellation request sent.'})
     else:

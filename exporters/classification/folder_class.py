@@ -98,13 +98,11 @@ class FolderClassificationExporter(BaseExporter):
                             os.makedirs(target_dir, exist_ok=True)
                             shutil.copy(src_img_path, os.path.join(target_dir, base_name))
 
-        # Clean up empty directories in splits
+        # Only remove completely empty split directories; keep all class subdirs inside
+        # non-empty splits so class-to-index mapping stays aligned across train/val/test.
         for split_name, _ in splits:
             split_dir = os.path.join(export_dir, split_name)
             if os.path.exists(split_dir):
-                for sub_dir in os.listdir(split_dir):
-                    sub_path = os.path.join(split_dir, sub_dir)
-                    if os.path.isdir(sub_path) and not os.listdir(sub_path):
-                        os.rmdir(sub_path)
-                if not os.listdir(split_dir):
-                    os.rmdir(split_dir)
+                has_files = any(bool(files) for _r, _d, files in os.walk(split_dir))
+                if not has_files:
+                    shutil.rmtree(split_dir, ignore_errors=True)

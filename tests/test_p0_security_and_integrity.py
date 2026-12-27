@@ -481,7 +481,13 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             ],
             classifications=['day_scene'],
         )
-        database.save_frame_annotations(vu, 0, ann0.to_json())
+        # Seed legacy DB row directly (save_frame_annotations now strictly rejects empty labels)
+        from sqlalchemy import text as sa_text
+        with database.engine.begin() as conn:
+            conn.execute(
+                sa_text("UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :vu AND frame_number = 0"),
+                {"aj": ann0.to_json(), "vu": vu},
+            )
         # Frames 1 & 2 are background (no objects)
 
         ds_uuid = f'ds_{uuid.uuid4().hex[:8]}'
@@ -597,7 +603,13 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             ],
             classifications=['cls_ignore'],
         )
-        database.save_frame_annotations(vu, 0, ann0.to_json())
+        # Seed legacy DB row directly (save_frame_annotations now strictly rejects empty labels)
+        from sqlalchemy import text as sa_text
+        with database.engine.begin() as conn:
+            conn.execute(
+                sa_text("UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :vu AND frame_number = 0"),
+                {"aj": ann0.to_json(), "vu": vu},
+            )
 
         ds_uuid = f'ds_{uuid.uuid4().hex[:8]}'
         database.create_dataset_entry(ds_uuid, f'p0_obb_{ds_uuid}', json.dumps([vu]), 0.0, 0.0, 'yolo_obb')

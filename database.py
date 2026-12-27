@@ -862,12 +862,15 @@ def _format_bbox_line(obj):
 def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None):
     # Validate JSON shape strictly before touching the database
     import json as _json
-    from annotation_model import AnnotationData, assert_finite_numbers, strict_json_loads
+    from annotation_model import AnnotationData, assert_finite_numbers, assert_no_bool_numbers, strict_json_loads
     if annotations_json_str is not None and str(annotations_json_str).strip() != '':
         if isinstance(annotations_json_str, dict):
             parsed = annotations_json_str
             try:
                 assert_finite_numbers(parsed)
+                for idx, o in enumerate(parsed.get('objects') or [] if isinstance(parsed.get('objects'), list) else []):
+                    if isinstance(o, dict):
+                        assert_no_bool_numbers(o, f'$.objects[{idx}]')
                 annotations_json_str = _json.dumps(parsed, ensure_ascii=False, allow_nan=False)
             except (TypeError, ValueError) as exc:
                 return {"success": False, "message": f"Invalid annotations_json: {exc}"}
@@ -884,6 +887,11 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                     return {"success": False, "message": "Invalid annotations_json: 'objects' must be a list."}
                 if any(not isinstance(o, dict) for o in parsed['objects']):
                     return {"success": False, "message": "Invalid annotations_json: every item in 'objects' must be a JSON object."}
+                try:
+                    for idx, o in enumerate(parsed['objects']):
+                        assert_no_bool_numbers(o, f'$.objects[{idx}]')
+                except ValueError as exc:
+                    return {"success": False, "message": f"Invalid annotations_json: {exc}"}
             if 'classifications' in parsed:
                 if not isinstance(parsed['classifications'], list):
                     return {"success": False, "message": "Invalid annotations_json: 'classifications' must be a list."}
@@ -891,6 +899,9 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                     return {"success": False, "message": "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}
         try:
             ann_data = AnnotationData.from_dict(parsed)
+            val_errors = ann_data.validate()
+            if val_errors:
+                return {"success": False, "message": f"Invalid annotation object(s): {val_errors[0]}", "errors": val_errors}
             assert_finite_numbers(ann_data.to_dict())
             annotations_json_str = _json.dumps(ann_data.to_dict(), ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError) as exc:
@@ -2121,7 +2132,15 @@ def delete_dataset(dataset_uuid):
         conn.execute(text('DELETE FROM datasets WHERE dataset_uuid = :du'), {"du": dataset_uuid})
 
 
+ALLOWED_MODEL_TYPES = {
+    'yolo_detect', 'yolo_seg', 'yolo_pose', 'yolo_obb', 'yolo_cls',
+    'float32', 'float16', 'uint8', 'int8',
+}
+
+
 def import_model_metadata(description, label_filename, model_type, create_time_ms):
+    if not isinstance(model_type, str) or model_type not in ALLOWED_MODEL_TYPES:
+        raise ValueError(f"Unsupported model_type: {model_type!r}. Allowed: {sorted(ALLOWED_MODEL_TYPES)}")
     model_uuid = str(uuid.uuid4().hex)
     with engine.begin() as conn:
         conn.execute(
@@ -2345,7 +2364,13 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
             if 'classifications' in parsed and (not isinstance(parsed['classifications'], list) or any(not isinstance(c, str) or not c.strip() for c in parsed['classifications'])):
                 continue
             try:
+                from annotation_model import assert_no_bool_numbers
+                for idx, o in enumerate(parsed.get('objects') or [] if isinstance(parsed.get('objects'), list) else []):
+                    if isinstance(o, dict):
+                        assert_no_bool_numbers(o, f'$.objects[{idx}]')
                 ann_obj = AnnotationData.from_dict(parsed)
+                if ann_obj.validate():
+                    continue
                 assert_finite_numbers(ann_obj.to_dict())
                 aj_str = ann_obj.to_json()
             except (TypeError, ValueError):

@@ -367,26 +367,35 @@ class Kitti3DExporter(KittiExporter):
 
 def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
     bbox = obj.get_bbox()
-    if not bbox:
+    if not bbox or len(bbox) != 4:
         return None
-    x1, y1, x2, y2 = [float(v) for v in bbox]
-    attrs = obj.attributes or {}
-    trunc = float(attrs.get("truncated", 0.0) or 0.0)
-    occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
-    alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
-    cuboid = obj.cuboid or {}
-    loc = cuboid.get("center") or attrs.get("location_xyz") or [0.0, 0.0, 0.0]
-    ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
-    if mode == "3d" and obj.type == "cuboid":
-        if cuboid.get("dimensions") and len(cuboid["dimensions"]) >= 3:
-            l, w, h = float(cuboid["dimensions"][0]), float(cuboid["dimensions"][1]), float(cuboid["dimensions"][2])
-        elif attrs.get("dimensions_hwl") and len(attrs["dimensions_hwl"]) >= 3:
-            h, w, l = float(attrs["dimensions_hwl"][0]), float(attrs["dimensions_hwl"][1]), float(attrs["dimensions_hwl"][2])
-        else:
-            h, w, l = 0.0, 0.0, 0.0
-        x, y, z = float(loc[0]), float(loc[1]), float(loc[2])
+    try:
+        x1, y1, x2, y2 = [float(v) for v in bbox]
+        if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+            return None
+        attrs = obj.attributes or {}
+        trunc = float(attrs.get("truncated", 0.0) or 0.0)
+        occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
+        alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
+        cuboid = obj.cuboid or {}
+        loc = cuboid.get("center") or attrs.get("location_xyz") or [0.0, 0.0, 0.0]
+        ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
+        if not all(math.isfinite(v) for v in (trunc, alpha, ry)):
+            return None
+        if mode == "3d" and obj.type == "cuboid":
+            if cuboid.get("dimensions") and len(cuboid["dimensions"]) >= 3:
+                l, w, h = float(cuboid["dimensions"][0]), float(cuboid["dimensions"][1]), float(cuboid["dimensions"][2])
+            elif attrs.get("dimensions_hwl") and len(attrs["dimensions_hwl"]) >= 3:
+                h, w, l = float(attrs["dimensions_hwl"][0]), float(attrs["dimensions_hwl"][1]), float(attrs["dimensions_hwl"][2])
+            else:
+                h, w, l = 0.0, 0.0, 0.0
+            x, y, z = float(loc[0]), float(loc[1]), float(loc[2])
+            if not all(math.isfinite(v) for v in (h, w, l, x, y, z)):
+                return None
+            return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
+                    f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} "
+                    f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
         return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
-                f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} "
-                f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
-    return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
-            f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")
+                f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")
+    except (TypeError, ValueError):
+        return None

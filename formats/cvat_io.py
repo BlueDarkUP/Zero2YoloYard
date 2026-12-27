@@ -605,6 +605,7 @@ class CvatXmlExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
         mode = options.get("cvat_mode") or "auto"
         video_mode = mode == "video"
@@ -684,6 +685,8 @@ class CvatXmlExporter(BaseFormatExporter):
                     shape_elem = _object_to_xml_element(obj, include_frame=frame_number)
                     if shape_elem is not None:
                         track.append(shape_elem)
+                    else:
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
         else:
             from .base import is_multi_video, unique_frame_stem
             multi = is_multi_video(frames_data)
@@ -709,6 +712,8 @@ class CvatXmlExporter(BaseFormatExporter):
                     elem = _object_to_xml_element(obj)
                     if elem is not None:
                         image_elem.append(elem)
+                    else:
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)
@@ -730,6 +735,7 @@ class CvatJsonExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
         mode = options.get("cvat_mode") or "auto"
         video_mode = mode == "video" or (mode == "auto" and any(
@@ -766,6 +772,8 @@ class CvatJsonExporter(BaseFormatExporter):
                     if shape is not None:
                         shape["frame"] = frame_number
                         track["shapes"].append(shape)
+                    else:
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
             payload["tracks"] = list(tracks.values())
         else:
             from .base import is_multi_video, unique_frame_stem
@@ -791,6 +799,8 @@ class CvatJsonExporter(BaseFormatExporter):
                     if shape is not None:
                         shape["frame"] = out_frame_id
                         payload["shapes"].append(shape)
+                    else:
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)

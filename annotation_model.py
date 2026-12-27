@@ -24,6 +24,29 @@ def is_finite_bbox(bbox: Any) -> bool:
         return False
 
 
+def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
+    """Reject boolean values passed in numeric coordinate/geometry fields."""
+    if not isinstance(obj, dict):
+        return
+
+    def _check_val(val: Any, p: str) -> None:
+        if isinstance(val, bool):
+            raise ValueError(f"Boolean is not allowed as a numeric coordinate at {p}.")
+        if isinstance(val, (list, tuple)):
+            for idx, item in enumerate(val):
+                _check_val(item, f"{p}[{idx}]")
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                if k in ("cx", "cy", "rx", "ry", "x", "y", "w", "h", "v", "rotation", "rotation_y", "angle_deg", "score"):
+                    _check_val(v, f"{p}.{k}")
+                elif k in ("points", "corners", "corners_2d", "points2d", "center", "location", "dimensions", "scale", "size"):
+                    _check_val(v, f"{p}.{k}")
+
+    for field in ("bbox", "points", "polygon", "holes", "angle_deg", "rotation", "score", "ellipse", "cuboid", "obb", "keypoints"):
+        if field in obj:
+            _check_val(obj[field], f"{path}.{field}")
+
+
 def assert_finite_numbers(obj: Any, path: str = "$") -> None:
     """Recursively verify that no float in obj is NaN or infinite."""
     if isinstance(obj, bool):
@@ -358,6 +381,9 @@ class AnnotationObject:
         self.id = id
         self.type = normalize_object_type(type)
         self.label = label
+        self._bool_coord_error: Optional[str] = None
+        if bbox is not None and any(isinstance(v, bool) for v in (bbox if isinstance(bbox, (list, tuple)) else [])):
+            self._bool_coord_error = "Boolean is not allowed as a numeric coordinate at $.bbox."
         self.bbox = [float(v) for v in bbox] if bbox is not None else None
         self.points = polygon if polygon is not None else points
         if self.points is not None:
@@ -481,10 +507,22 @@ class AnnotationObject:
     def validate(self) -> List[str]:
         """Validate shape allocation following CVAT's ShapeSerializer rules."""
         errors = []
+        if getattr(self, "_bool_coord_error", None):
+            errors.append(self._bool_coord_error)
         t = self.type
+        if t not in SUPPORTED_OBJECT_TYPES:
+            errors.append(f"unknown object type: {t!r}")
+        try:
+            assert_finite_numbers(self.to_dict())
+        except (TypeError, ValueError) as exc:
+            errors.append(str(exc))
         if t == "bbox":
             if not self.bbox or len(self.bbox) != 4:
                 errors.append("bbox requires 4 coordinates")
+            elif is_finite_bbox(self.bbox):
+                x1, y1, x2, y2 = (float(v) for v in self.bbox)
+                if x2 <= x1 or y2 <= y1:
+                    errors.append("bbox must have positive area (x2 > x1 and y2 > y1)")
         elif t == "ellipse":
             if not self.ellipse:
                 errors.append("ellipse requires cx, cy, rx, ry")
@@ -506,7 +544,7 @@ class AnnotationObject:
         elif t == "obb":
             if not self.points or len(self.points) < 4:
                 errors.append("obb requires 4 corners")
-        if not self.label:
+        if not str(self.label or "").strip():
             errors.append("label is required")
         return errors
 
@@ -577,7 +615,12 @@ class AnnotationObject:
                 ellipse_val = ellipse_from_points(pts[0][0], pts[0][1], pts[1][0], pts[1][1],
                                                   data.get("rotation", 0.0))
         cuboid_val = data.get("cuboid")
-        return AnnotationObject(
+        bool_err = None
+        try:
+            assert_no_bool_numbers(data, "$")
+        except ValueError as exc:
+            bool_err = str(exc)
+        obj = AnnotationObject(
             id=data.get("id", ""),
             type=data.get("type", "bbox"),
             label=data.get("label", ""),
@@ -601,6 +644,9 @@ class AnnotationObject:
             score=data.get("score"),
             track_id=data.get("track_id"),
         )
+        if bool_err:
+            obj._bool_coord_error = bool_err
+        return obj
 
 
 def _normalize_points(points: Any) -> List[Any]:

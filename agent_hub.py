@@ -815,6 +815,8 @@ def handle_import_trained_model(args: Dict[str, Any]) -> Dict[str, Any]:
     ext = os.path.splitext(filename)[1].lower()
     if ext not in file_storage.ALLOWED_MODEL_EXTS:
         raise ValueError(f"Unsupported model file extension: {ext!r}. Allowed: {sorted(file_storage.ALLOWED_MODEL_EXTS)}")
+    if model_type not in database.ALLOWED_MODEL_TYPES:
+        raise ValueError(f"Unsupported model_type: {model_type!r}. Allowed: {sorted(database.ALLOWED_MODEL_TYPES)}")
     file_size = os.path.getsize(src_path)
     create_time = int(time.time() * 1000)
 

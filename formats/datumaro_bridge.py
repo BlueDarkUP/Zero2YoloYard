@@ -57,9 +57,26 @@ except Exception as exc:  # pragma: no cover
     _DATUMARO_IMPORT_ERROR = exc
 
 
+def _ensure_datumaro_image_backend():
+    """Ensure Datumaro's IMAGE_BACKEND ContextVar is initialized in the current thread."""
+    try:
+        from datumaro.util.image import IMAGE_BACKEND, ImageBackend
+        try:
+            IMAGE_BACKEND.get()
+        except LookupError:
+            try:
+                import cv2  # noqa: F401
+                IMAGE_BACKEND.set(ImageBackend.cv2)
+            except Exception:
+                IMAGE_BACKEND.set(ImageBackend.PIL)
+    except Exception:
+        pass
+
+
 def _require_datumaro():
     if not DATUMARO_AVAILABLE:
         raise RuntimeError(f"Datumaro is not available: {_DATUMARO_IMPORT_ERROR}")
+    _ensure_datumaro_image_backend()
 
 
 def _label_name(label_cat, label_id) -> str:
@@ -371,6 +388,11 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         else:
             cx = sum(float(p[0]) for p in pts) / 4.0
             cy = sum(float(p[1]) for p in pts) / 4.0
+        has_explicit_angle = (
+            (obj.angle_deg is not None)
+            or ("angle_deg" in obb_meta)
+            or (obj.rotation is not None and abs(float(obj.rotation)) > 1e-6)
+        )
         explicit_angle = obj.angle_deg if obj.angle_deg is not None else obb_meta.get("angle_deg", obj.rotation)
         e0x, e0y = float(pts[1][0]) - float(pts[0][0]), float(pts[1][1]) - float(pts[0][1])
         e1x, e1y = float(pts[2][0]) - float(pts[1][0]), float(pts[2][1]) - float(pts[1][1])
@@ -379,16 +401,20 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         if obb_meta.get("w") is not None and obb_meta.get("h") is not None:
             w, h = float(obb_meta["w"]), float(obb_meta["h"])
             r = float(explicit_angle or 0.0)
-        elif explicit_angle is not None:
+        elif has_explicit_angle and explicit_angle is not None:
             r = float(explicit_angle)
             rad = math.radians(r)
             cos_r, sin_r = math.cos(rad), math.sin(rad)
             align0 = abs(e0x * cos_r + e0y * sin_r) / max(len0, 1e-9)
             align1 = abs(e1x * cos_r + e1y * sin_r) / max(len1, 1e-9)
-            if align1 > align0:
-                w, h = len1, len0
+            if max(align0, align1) >= 0.985:
+                if align1 > align0:
+                    w, h = len1, len0
+                else:
+                    w, h = len0, len1
             else:
                 w, h = len0, len1
+                r = math.degrees(math.atan2(e0y, e0x))
         else:
             w, h = len0, len1
             r = math.degrees(math.atan2(e0y, e0x))

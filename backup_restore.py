@@ -517,12 +517,16 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
 
         video_map: Dict[str, str] = {}
         skipped_videos: Set[str] = set()
+        warnings: List[str] = []
+        if not restore_media:
+            warnings.append("restore_media=False: media files were not restored.")
         for video in source_videos:
             old = video.get("video_uuid")
             file_storage.validate_safe_id(old, "video_uuid")
             new = _map_uuid(old, policy, existing_video_ids)
             if new is None:
                 skipped_videos.add(old)
+                warnings.append(f"Skipped existing video {old} due to conflict_policy='skip'.")
                 continue
             file_storage.validate_safe_id(new, "video_uuid")
             video_map[old] = new
@@ -763,6 +767,8 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                     archive_name = f"data/datasets/{old_uuid}.zip"
                     zip_dest = file_storage.get_dataset_zip_path(new_uuid)
                     if archive_name in namelist_set:
+                        if policy == "overwrite" and os.path.exists(zip_dest):
+                            _stage_existing(zip_dest, f"datasets/{new_uuid}.zip")
                         os.makedirs(os.path.dirname(zip_dest), exist_ok=True)
                         with open(zip_dest, "wb") as fh:
                             fh.write(zf.read(archive_name))
@@ -773,6 +779,7 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         row["zip_path"] = ""
                         row["status"] = "FAILED"
                         row["status_message"] = "Archive was not included in this backup"
+                        warnings.append(f"Dataset {old_uuid} archive missing from backup; restored metadata only.")
                     columns = [c for c in DATASET_FIELDS if c in row]
                     placeholders = ", ".join(f":{c}" for c in columns)
                     conn.execute(
@@ -815,7 +822,7 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
         "annotated_frames_restored": annotation_count,
         "video_map": video_map,
         "task_map": task_map,
-        "warnings": [],
+        "warnings": warnings,
     }
     if backup_uuid:
         database.update_backup_archive(
