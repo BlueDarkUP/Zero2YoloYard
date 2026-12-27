@@ -1517,6 +1517,8 @@ def handle_sam_prompt_predict(args: Dict[str, Any]) -> Dict[str, Any]:
             elif isinstance(p, (list, tuple)) and len(p) >= 2:
                 formatted_points.append({"x": float(p[0]), "y": float(p[1]), "label": lbl})
     res = sam_tasks.predict_box_from_point_ultralytics(frame_path, points=formatted_points or None)
+    if res is None:
+        return {"success": False, "error": "SAM model unavailable or failed to segment target.", "results": None}
     return {"success": True, "results": res}
 
 
@@ -2668,6 +2670,19 @@ def handle_get_task_status(args: Dict[str, Any]) -> Dict[str, Any]:
     if task_ent:
         return {"task_uuid": t_uuid, "type": "db_task", **task_ent}
 
+    # Check active video tasks (e.g., extraction / pre-annotation)
+    active_state = background_tasks.active_tasks.get(t_uuid)
+    video_ent = database.get_video_entity(t_uuid) if t_uuid else None
+    if active_state or video_ent:
+        return {
+            "task_uuid": t_uuid,
+            "type": "video_task",
+            "status": active_state or (video_ent.get("status") if video_ent else "UNKNOWN"),
+            "video_status": video_ent.get("status") if video_ent else None,
+            "frame_count": video_ent.get("frame_count") if video_ent else None,
+            "message": video_ent.get("status_message") if video_ent else None,
+        }
+
     return {"task_uuid": t_uuid, "status": "UNKNOWN_OR_COMPLETED"}
 
 
@@ -2687,12 +2702,25 @@ def handle_get_task_status(args: Dict[str, Any]) -> Dict[str, Any]:
 def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     t_uuid = args.get("task_uuid")
+    cancelled = False
 
-    if v_uuid and v_uuid in background_tasks.active_tasks:
-        del background_tasks.active_tasks[v_uuid]
+    if v_uuid:
+        active_state = background_tasks.active_tasks.get(v_uuid)
+        video_ent = database.get_video_entity(v_uuid)
+        db_status = video_ent.get("status") if video_ent else None
+        if active_state or db_status in ("EXTRACTING", "PRE_ANNOTATING", "APPLYING_PROTOTYPES", "APPLYING_CLASS"):
+            background_tasks.cancel_requests.add(v_uuid)
+            background_tasks.active_tasks[v_uuid] = "CANCELLING"
+            if video_ent:
+                database.update_video_status(v_uuid, "CANCELLING", "Cancellation requested by agent.")
+            cancelled = True
 
     if t_uuid and t_uuid in background_tasks.batch_apply_sessions:
         background_tasks.batch_apply_sessions[t_uuid]["status"] = "canceled"
+        cancelled = True
+
+    if not cancelled:
+        return {"success": False, "message": "No active background task found to cancel."}
 
     return {"success": True, "message": "Abort signal sent."}
 

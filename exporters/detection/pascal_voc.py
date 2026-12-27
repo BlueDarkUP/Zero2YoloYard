@@ -41,6 +41,7 @@ class PascalVOCExporter(BaseExporter):
             ET.SubElement(size_elem, "depth").text = "3"
 
             annotations: AnnotationData = frame_info["annotations"]
+            annotations.sanitize_non_finite()
             for obj in annotations.objects:
                 if class_list and obj.label not in class_list:
                     continue

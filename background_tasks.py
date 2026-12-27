@@ -47,6 +47,7 @@ except ImportError:
     A = None
 
 active_tasks = {}
+cancel_requests = set()
 tracking_sessions = {}
 # 批量应用任务进度表（按 task_uuid 索引）
 batch_apply_sessions = {}
@@ -459,6 +460,7 @@ def extract_frames_task(video_uuid, frame_interval=1):
         return
 
     active_tasks[video_uuid] = 'EXTRACTING'
+    cancel_requests.discard(video_uuid)
     logging.info(f"Starting frame extraction for {video_uuid} (Frame Interval: {frame_interval})")
     video_path = file_storage.get_video_path(video_uuid)
     vid = None
@@ -504,6 +506,11 @@ def extract_frames_task(video_uuid, frame_interval=1):
         extracted_index = 0
 
         while True:
+            if video_uuid in cancel_requests or active_tasks.get(video_uuid) == 'CANCELLING':
+                cancel_requests.discard(video_uuid)
+                logging.info(f"Frame extraction cancelled for {video_uuid} at frame {extracted_index}.")
+                database.update_video_status(video_uuid, 'CANCELLED', 'Frame extraction cancelled by user.')
+                return
             success, frame = vid.read()
             if not success:
                 break
@@ -535,8 +542,9 @@ def extract_frames_task(video_uuid, frame_interval=1):
         # 无论是否异常都释放视频句柄，防止文件句柄泄漏
         if vid is not None:
             vid.release()
-        if active_tasks.get(video_uuid) == 'EXTRACTING':
+        if active_tasks.get(video_uuid) in ('EXTRACTING', 'CANCELLING'):
             del active_tasks[video_uuid]
+        cancel_requests.discard(video_uuid)
 
 
 def pre_annotate_video_task(video_uuid, model_uuid, options):
@@ -1033,10 +1041,37 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
 
         frames_to_include = []
         all_labels = set()
-        is_cls_export = export_format in ('yolo_cls', 'folder_class', 'imagenet', 'imagenet_txt')
-        is_pose_export = 'pose' in str(export_format or '').lower()
-        is_obb_export = 'obb' in str(export_format or '').lower()
-        is_detect_export = str(export_format or '').lower() in ('yolo_v8_detect', 'yolo_v11_detect', 'yolo_detect', 'coco_detection', 'pascal_voc_detection')
+
+        # Resolve exporter BEFORE gathering frames so classification formats from both
+        # ExporterRegistry and formats registry are detected accurately.
+        try:
+            exporter = ExporterRegistry.get(export_format)
+        except ValueError:
+            exporter = None
+        fmt_exporter = None
+        if exporter is None:
+            try:
+                import formats
+                fmt_exporter = formats.get_exporter(export_format)
+            except Exception:
+                fmt_exporter = None
+
+        fmt_lower = str(export_format or '').lower()
+        is_cls_export = (
+            fmt_lower in (
+                'yolo_cls', 'yolo_v8_cls', 'yolo_v11_cls',
+                'folder_classification', 'folder_class',
+                'imagenet', 'imagenet_txt',
+                'cifar', 'mnist', 'mnist_csv', 'lfw', 'vgg_face2',
+                'voc_classification', 'coco_labels', 'market1501',
+            )
+            or getattr(exporter, 'annotation_types', None) == ['classification']
+            or bool(getattr(fmt_exporter, 'classification_mode', False))
+        )
+        is_pose_export = 'pose' in fmt_lower
+        is_obb_export = 'obb' in fmt_lower
+        is_detect_export = fmt_lower in ('yolo_v8_detect', 'yolo_v11_detect', 'yolo_detect', 'coco_detection', 'pascal_voc_detection')
+        is_general_export = not (is_cls_export or is_pose_export or is_obb_export or is_detect_export)
         include_background = (
             bool(export_options['include_background'])
             if 'include_background' in export_options
@@ -1110,7 +1145,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                         ann_data = AnnotationData(
                             version=ann_data.version,
                             objects=compat_objs,
-                            classifications=[],
+                            classifications=(ann_data.classifications if is_general_export else []),
                             is_ambiguous=ann_data.is_ambiguous,
                             frame_attributes=ann_data.frame_attributes,
                         )
@@ -1195,14 +1230,25 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         compress_type = zipfile.ZIP_STORED if zip_setting == 'fast' else zipfile.ZIP_DEFLATED
         compress_level = 1 if zip_setting == 'fast' else (9 if zip_setting == 'max' else 6)
 
+        files_written = 0
         with zipfile.ZipFile(zip_path, 'w', compression=compress_type, compresslevel=compress_level) as zipf:
             for root, _, files in os.walk(dataset_dir):
                 for file in files:
                     file_path = os.path.join(root, file)
                     arcname = os.path.relpath(file_path, dataset_dir)
                     zipf.write(file_path, arcname)
+                    files_written += 1
 
-        shutil.rmtree(dataset_dir)
+        if os.path.exists(dataset_dir):
+            shutil.rmtree(dataset_dir)
+
+        if files_written == 0:
+            if os.path.exists(zip_path):
+                try:
+                    os.remove(zip_path)
+                except OSError:
+                    pass
+            raise ValueError("Export produced an empty archive (0 files).")
 
         # Execute auto-cleanup of orphan frames
         if settings.get('auto_cleanup_frames', False):

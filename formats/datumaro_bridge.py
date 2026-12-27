@@ -371,12 +371,27 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         else:
             cx = sum(float(p[0]) for p in pts) / 4.0
             cy = sum(float(p[1]) for p in pts) / 4.0
+        explicit_angle = obj.angle_deg if obj.angle_deg is not None else obb_meta.get("angle_deg", obj.rotation)
+        e0x, e0y = float(pts[1][0]) - float(pts[0][0]), float(pts[1][1]) - float(pts[0][1])
+        e1x, e1y = float(pts[2][0]) - float(pts[1][0]), float(pts[2][1]) - float(pts[1][1])
+        len0 = math.hypot(e0x, e0y)
+        len1 = math.hypot(e1x, e1y)
         if obb_meta.get("w") is not None and obb_meta.get("h") is not None:
             w, h = float(obb_meta["w"]), float(obb_meta["h"])
+            r = float(explicit_angle or 0.0)
+        elif explicit_angle is not None:
+            r = float(explicit_angle)
+            rad = math.radians(r)
+            cos_r, sin_r = math.cos(rad), math.sin(rad)
+            align0 = abs(e0x * cos_r + e0y * sin_r) / max(len0, 1e-9)
+            align1 = abs(e1x * cos_r + e1y * sin_r) / max(len1, 1e-9)
+            if align1 > align0:
+                w, h = len1, len0
+            else:
+                w, h = len0, len1
         else:
-            w = math.hypot(float(pts[1][0]) - float(pts[0][0]), float(pts[1][1]) - float(pts[0][1]))
-            h = math.hypot(float(pts[2][0]) - float(pts[1][0]), float(pts[2][1]) - float(pts[1][1]))
-        r = float(obj.angle_deg if obj.angle_deg is not None else obb_meta.get("angle_deg", obj.rotation or 0))
+            w, h = len0, len1
+            r = math.degrees(math.atan2(e0y, e0x))
         if convert_rotated_to_polygon:
             attrs["angle_deg"] = r
             attrs["rotation"] = r

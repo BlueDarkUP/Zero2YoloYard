@@ -107,6 +107,7 @@ global.fetch = (url, opts) => {
       return firstSavePromise;
     }
     return Promise.resolve({
+      ok: true,
       status: 200,
       json: () => Promise.resolve({ success: true, version: body.expected_version + 1 })
     });
@@ -127,6 +128,10 @@ vm.runInThisContext(code);
   core.currentVersion = 5;
   core._frameVersions = new Map([[1, 5], [2, 1]]);
   core._pendingSaves = new Map();
+  core._failedSaves = new Map();
+  core._conflictSaves = new Map();
+  core._inFlightSaveFrame = null;
+  core._inFlightSaveSnapshot = null;
   core._isSaving = false;
   core._fetchSeq = 0;
   core.annotations = { objects: [{ id: 'a1' }], classifications: [] };
@@ -147,7 +152,7 @@ vm.runInThisContext(code);
   core.annotations = { objects: [{ id: 'b1' }], classifications: [] };
 
   // Complete first save on Frame 1 -> version bumps to 6
-  resolveFirstSave({ status: 200, json: () => Promise.resolve({ success: true, version: 6 }) });
+  resolveFirstSave({ ok: true, status: 200, json: () => Promise.resolve({ success: true, version: 6 }) });
   await p;
 
   console.log(JSON.stringify(calls));

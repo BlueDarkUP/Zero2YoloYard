@@ -2345,7 +2345,9 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
             if 'classifications' in parsed and (not isinstance(parsed['classifications'], list) or any(not isinstance(c, str) or not c.strip() for c in parsed['classifications'])):
                 continue
             try:
-                aj_str = _json.dumps(parsed, ensure_ascii=False, allow_nan=False)
+                ann_obj = AnnotationData.from_dict(parsed)
+                assert_finite_numbers(ann_obj.to_dict())
+                aj_str = ann_obj.to_json()
             except (TypeError, ValueError):
                 continue
         else:

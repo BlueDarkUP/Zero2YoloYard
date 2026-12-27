@@ -40,6 +40,10 @@ class AnnotationCore {
         this._isSaving = false;
         this._pendingSaves = new Map();
         this._frameVersions = new Map();
+        this._inFlightSaveFrame = null;
+        this._inFlightSaveSnapshot = null;
+        this._failedSaves = new Map();
+        this._conflictSaves = new Map();
         this._savePromise = null;
 
         this.initEvents();
@@ -285,10 +289,36 @@ class AnnotationCore {
         this.fetchAnnotations();
     }
 
-    fetchAnnotations() {
+    async fetchAnnotations() {
         const reqFrame = this.currentFrame;
         const reqSeq = ++this._fetchSeq;
-        fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
+        // Wait for any in-flight or queued save targeting reqFrame so we never fetch stale server state
+        while ((this._inFlightSaveFrame === reqFrame || this._pendingSaves.has(reqFrame)) && this._savePromise) {
+            try {
+                await this._savePromise;
+            } catch (_e) {
+                break;
+            }
+            if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
+                return;
+            }
+        }
+        // If the most recent save for this frame failed, keep local unsaved annotations instead of clobbering them
+        if (this._failedSaves && this._failedSaves.has(reqFrame)) {
+            const failed = this._failedSaves.get(reqFrame);
+            try {
+                this.annotations = JSON.parse(failed.annotationsJson);
+                if (!this.annotations.objects) this.annotations.objects = [];
+                if (!this.annotations.classifications) this.annotations.classifications = [];
+            } catch (_e) {}
+            this.updateSidebarList();
+            this.render();
+            if (typeof window.showToast === 'function') {
+                window.showToast(`⚠️ Showing unsaved local edits for Frame #${reqFrame} (last save failed)`, 4000);
+            }
+            return;
+        }
+        return fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
             .then(res => res.json())
             .then(data => {
                 if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
@@ -386,6 +416,8 @@ class AnnotationCore {
                     annotations_json: snapshot.annotationsJson,
                     expected_version: expectedVersion
                 };
+                this._inFlightSaveFrame = saveFrame;
+                this._inFlightSaveSnapshot = snapshot;
                 try {
                     const res = await fetch('/saveFrameAnnotations', {
                         method: 'POST',
@@ -401,6 +433,9 @@ class AnnotationCore {
                         } else {
                             alert(msg);
                         }
+                        if (this._pendingSaves.has(saveFrame)) {
+                            this._conflictSaves.set(saveFrame, this._pendingSaves.get(saveFrame));
+                        }
                         this._pendingSaves.delete(saveFrame);
                         if (saveFrame === this.currentFrame) {
                             this.fetchAnnotations();
@@ -408,6 +443,19 @@ class AnnotationCore {
                         lastResult = data;
                         continue;
                     }
+                    if (!res.ok || data.success === false) {
+                        const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${data.message || 'Server error'}`;
+                        this._failedSaves.set(saveFrame, snapshot);
+                        if (typeof window.showToast === 'function') {
+                            window.showToast(errMsg, 5000);
+                        } else {
+                            alert(errMsg);
+                        }
+                        lastResult = { success: false, status: res.status, ...data };
+                        continue;
+                    }
+                    this._failedSaves.delete(saveFrame);
+                    this._conflictSaves.delete(saveFrame);
                     if (data.success && data.version) {
                         this._frameVersions.set(saveFrame, data.version);
                         if (saveFrame === this.currentFrame) {
@@ -417,12 +465,16 @@ class AnnotationCore {
                     lastResult = data;
                 } catch (err) {
                     console.error('[AnnotationCore] 标注保存失败:', err);
+                    this._failedSaves.set(saveFrame, snapshot);
                     if (typeof window.showToast === 'function') {
                         window.showToast('❌ Annotation save failed! Check network or reload page.', 5000);
                     } else {
                         alert('Annotation save failed, check network connection!');
                     }
                     lastResult = { success: false, error: err };
+                } finally {
+                    this._inFlightSaveFrame = null;
+                    this._inFlightSaveSnapshot = null;
                 }
             }
             return lastResult;

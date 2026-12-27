@@ -14,6 +14,16 @@ def strict_json_loads(raw: Any) -> Any:
     return json.loads(raw, parse_constant=_reject_non_finite)
 
 
+def is_finite_bbox(bbox: Any) -> bool:
+    """Return True if bbox is a 4-element sequence of finite numbers."""
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return False
+    try:
+        return all(math.isfinite(float(v)) for v in bbox)
+    except (TypeError, ValueError):
+        return False
+
+
 def assert_finite_numbers(obj: Any, path: str = "$") -> None:
     """Recursively verify that no float in obj is NaN or infinite."""
     if isinstance(obj, bool):
@@ -732,6 +742,21 @@ class AnnotationData:
         if self.frame_attributes:
             payload["attributes"] = self.frame_attributes
         return json.dumps(payload, allow_nan=False)
+
+    def sanitize_non_finite(self) -> int:
+        """Drop objects containing any NaN/Infinity numeric values; returns count dropped."""
+        import logging
+        kept = []
+        dropped = 0
+        for obj in self.objects:
+            try:
+                assert_finite_numbers(obj.to_dict())
+                kept.append(obj)
+            except (TypeError, ValueError) as exc:
+                dropped += 1
+                logging.warning(f"Dropping annotation object '{getattr(obj, 'id', '')}' with non-finite value: {exc}")
+        self.objects = kept
+        return dropped
 
     def to_dict(self) -> Dict[str, Any]:
         self.sanitize_classifications()

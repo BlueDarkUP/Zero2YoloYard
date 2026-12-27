@@ -229,6 +229,7 @@ def process_frame_worker(args):
         
         # Process annotations
         annotations: AnnotationData = frame_info["annotations"]
+        annotations.sanitize_non_finite()
         img_w = float(frame_info['width'])
         img_h = float(frame_info['height'])
         

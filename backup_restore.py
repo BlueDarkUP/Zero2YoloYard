@@ -218,8 +218,19 @@ def export_backup(backup_uuid: str, scope: str = "project",
         checksums[arcname] = _sha256_bytes(data)
         counters["bytes"] += len(data)
 
+    storage_root_real = os.path.realpath(config.STORAGE_DIR)
+
+    def _is_safe_storage_file(src: str) -> bool:
+        if not src or os.path.islink(src) or not os.path.exists(src):
+            return False
+        real_src = os.path.realpath(src)
+        try:
+            return os.path.commonpath([storage_root_real, real_src]) == storage_root_real
+        except ValueError:
+            return False
+
     def add_file(zf: zipfile.ZipFile, arcname: str, src: str):
-        if not os.path.exists(src):
+        if not _is_safe_storage_file(src):
             return False
         zf.write(src, arcname)
         checksums[arcname] = _sha256_file(src)
@@ -257,7 +268,7 @@ def export_backup(backup_uuid: str, scope: str = "project",
                             if os.path.exists(src):
                                 add_file(zf, f"data/video_index/{vu}/{name}", src)
                     frame_dir = file_storage.get_frame_dir(vu)
-                    if storage_mode != "video" and os.path.isdir(frame_dir):
+                    if storage_mode != "video" and os.path.isdir(frame_dir) and not os.path.islink(frame_dir):
                         annotated_numbers = set()
                         if media_mode == "annotations":
                             annotated_numbers = {r["frame_number"] for r in _iter_frame_rows(vu)}
@@ -485,6 +496,21 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
         class_labels = entities.get("class_labels", {})
         review_logs = entities.get("review_logs", [])
 
+        # Pre-validate and parse ALL annotation rows in memory BEFORE mutating DB or media
+        parsed_annotations: List[Tuple[str, int, Dict[str, Any]]] = []
+        if "annotations.jsonl.gz" in zf.namelist():
+            raw_ann = zf.read("annotations.jsonl.gz")
+            with gzip.GzipFile(fileobj=io.BytesIO(raw_ann), mode="rb") as gz:
+                for line in gz:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line.decode("utf-8"))
+                    if not isinstance(row, dict):
+                        raise ValueError("Invalid annotation row in backup archive: expected JSON object.")
+                    old_vu = row.pop("video_uuid", None)
+                    fn = int(row.pop("frame_number", 0))
+                    parsed_annotations.append((old_vu, fn, row))
+
         existing_video_ids = {v["video_uuid"] for v in database.get_all_video_list()}
         existing_task_ids = {t["task_uuid"] for t in database.get_all_tasks()}
         existing_dataset_ids = {d["dataset_uuid"] for d in database.get_dataset_list()}
@@ -501,99 +527,146 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
             file_storage.validate_safe_id(new, "video_uuid")
             video_map[old] = new
 
-        # Remove overwritten videos first (DB + media).
-        for old, new in video_map.items():
-            if policy == "overwrite" and old in existing_video_ids:
-                database.delete_video(old)
-                file_storage.delete_video_files(old)
+        # Stage overwritten media so it can be restored if anything fails
+        import tempfile as _tempfile
+        rollback_dir = _tempfile.mkdtemp(prefix="z2yy_restore_rb_")
+        staged_moves: List[Tuple[str, str]] = []
+        created_paths: List[str] = []
+        namelist = zf.namelist()
+        namelist_set = set(namelist)
 
-        status(f"Restoring {len(video_map)} video(s)...")
-        archives_to_extract = []
-        for video in source_videos:
-            old = video["video_uuid"]
-            if old in skipped_videos:
-                continue
-            new = video_map[old]
-            row = {k: video.get(k) for k in COL_VIDEO_FIELDS if k in video}
-            row["video_uuid"] = new
-            row["description"] = _unique_description(database.engine, row.get("description") or "restored")
-            if policy == "duplicate" and new != old:
-                row["status"] = row.get("status") or "READY"
+        def _stage_existing(path: str, tag: str) -> None:
+            if os.path.exists(path) or os.path.islink(path):
+                dst = os.path.join(rollback_dir, tag)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.move(path, dst)
+                staged_moves.append((dst, path))
+
+        try:
+            for old, new in video_map.items():
+                if policy == "overwrite" and old in existing_video_ids:
+                    _stage_existing(file_storage.get_video_path(old), f"videos/{old}.mp4")
+                    _stage_existing(file_storage.get_frame_dir(old), f"frames/{old}")
+                    _stage_existing(os.path.join(config.STORAGE_DIR, "video_index", old), f"video_index/{old}")
+                    _stage_existing(file_storage.get_pointcloud_dir(old), f"pointclouds/{old}")
+
+            status(f"Restoring {len(video_map)} video(s)...")
+            annotation_count = 0
+            task_map: Dict[str, str] = {}
+            dataset_count = 0
+
             with database.engine.begin() as conn:
-                columns = [c for c in COL_VIDEO_FIELDS if c in row]
-                placeholders = ", ".join(f":{c}" for c in columns)
-                conn.execute(
-                    database.text(f"INSERT INTO videos ({', '.join(columns)}) VALUES ({placeholders})"),
-                    {c: row.get(c) for c in columns}
-                )
-            frame_count = int(row.get("frame_count") or 0)
-            if frame_count > 0:
-                database.bulk_create_video_frames(new, frame_count)
-            # class registry
-            for label_row in class_labels.get(old, []) or []:
-                with database.engine.begin() as conn:
-                    conn.execute(
-                        database.text("""INSERT INTO class_labels
-                            (video_uuid, label_name, create_time_ms, sam3_prompt,
-                             keypoint_schema, attribute_schema)
-                            VALUES (:vu, :ln, :c, :sp, :ks, :aschema)
-                            ON CONFLICT(video_uuid, label_name) DO UPDATE SET
-                             sam3_prompt=:sp, keypoint_schema=:ks, attribute_schema=:aschema"""),
-                        {"vu": new, "ln": label_row.get("label_name"),
-                         "c": label_row.get("create_time_ms") or int(time.time() * 1000),
-                         "sp": label_row.get("sam3_prompt"),
-                         "ks": label_row.get("keypoint_schema"),
-                         "aschema": label_row.get("attribute_schema")}
-                    )
-            # media entries
-            if restore_media:
-                for arcname in zf.namelist():
-                    if arcname == f"data/videos/{old}.mp4":
-                        dest = file_storage.get_video_path(new)
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with open(dest, "wb") as fh:
-                            fh.write(zf.read(arcname))
-                    elif arcname.startswith(f"data/frames/{old}/"):
-                        fname = os.path.basename(arcname)
-                        if not fname:
-                            continue
-                        dest = file_storage.safe_join(file_storage.get_frame_dir(new), fname)
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with open(dest, "wb") as fh:
-                            fh.write(zf.read(arcname))
-                    elif arcname.startswith(f"data/video_index/{old}/"):
-                        fname = os.path.basename(arcname)
-                        if not fname:
-                            continue
-                        base_idx = file_storage.safe_join(os.path.join(config.STORAGE_DIR, "video_index"), new)
-                        dest = file_storage.safe_join(base_idx, fname)
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with open(dest, "wb") as fh:
-                            fh.write(zf.read(arcname))
-                    elif arcname.startswith(f"data/pointclouds/{old}/"):
-                        fname = os.path.basename(arcname)
-                        if not fname:
-                            continue
-                        dest = file_storage.safe_join(file_storage.get_pointcloud_dir(new), fname)
-                        os.makedirs(os.path.dirname(dest), exist_ok=True)
-                        with open(dest, "wb") as fh:
-                            fh.write(zf.read(arcname))
+                # Delete overwritten DB rows inside the SAME transaction
+                for old, new in video_map.items():
+                    if policy == "overwrite" and old in existing_video_ids:
+                        conn.execute(database.text("DELETE FROM review_logs WHERE video_uuid = :u"), {"u": old})
+                        conn.execute(database.text("DELETE FROM annotation_tasks WHERE video_uuid = :u"), {"u": old})
+                        conn.execute(database.text(
+                            "DELETE FROM frame_labels WHERE frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :u)"
+                        ), {"u": old})
+                        conn.execute(database.text("DELETE FROM video_frames WHERE video_uuid = :u"), {"u": old})
+                        conn.execute(database.text("DELETE FROM class_labels WHERE video_uuid = :u"), {"u": old})
+                        conn.execute(database.text("DELETE FROM videos WHERE video_uuid = :u"), {"u": old})
 
-        # annotations
-        status("Restoring annotations...")
-        annotation_count = 0
-        if "annotations.jsonl.gz" in zf.namelist():
-            raw = zf.read("annotations.jsonl.gz")
-            with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gz:
-                for line in gz:
-                    if not line.strip():
+                for video in source_videos:
+                    old = video["video_uuid"]
+                    if old in skipped_videos:
                         continue
-                    row = json.loads(line.decode("utf-8"))
-                    old = row.pop("video_uuid", None)
+                    new = video_map[old]
+                    row = {k: video.get(k) for k in COL_VIDEO_FIELDS if k in video}
+                    row["video_uuid"] = new
+                    desc_base = row.get("description") or "restored"
+                    row["description"] = desc_base
+                    suffix = 1
+                    while conn.execute(
+                        database.text("SELECT 1 FROM videos WHERE description = :d LIMIT 1"),
+                        {"d": row["description"]}
+                    ).fetchone():
+                        row["description"] = f"{desc_base}_restored_{suffix}"
+                        suffix += 1
+                    if policy == "duplicate" and new != old:
+                        row["status"] = row.get("status") or "READY"
+                    columns = [c for c in COL_VIDEO_FIELDS if c in row]
+                    placeholders = ", ".join(f":{c}" for c in columns)
+                    conn.execute(
+                        database.text(f"INSERT INTO videos ({', '.join(columns)}) VALUES ({placeholders})"),
+                        {c: row.get(c) for c in columns}
+                    )
+                    frame_count = int(row.get("frame_count") or 0)
+                    if frame_count > 0:
+                        for start in range(0, frame_count, 5000):
+                            end = min(frame_count, start + 5000)
+                            batch = [
+                                {"u": new, "fn": fn, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
+                                for fn in range(start, end)
+                            ]
+                            conn.execute(
+                                database.text("""INSERT INTO video_frames
+                                    (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, tags,
+                                     annotations_json, include_frame_in_dataset)
+                                    VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)"""),
+                                batch
+                            )
+                    # class registry
+                    for label_row in class_labels.get(old, []) or []:
+                        conn.execute(
+                            database.text("""INSERT INTO class_labels
+                                (video_uuid, label_name, create_time_ms, sam3_prompt,
+                                 keypoint_schema, attribute_schema)
+                                VALUES (:vu, :ln, :c, :sp, :ks, :aschema)
+                                ON CONFLICT(video_uuid, label_name) DO UPDATE SET
+                                 sam3_prompt=:sp, keypoint_schema=:ks, attribute_schema=:aschema"""),
+                            {"vu": new, "ln": label_row.get("label_name"),
+                             "c": label_row.get("create_time_ms") or int(time.time() * 1000),
+                             "sp": label_row.get("sam3_prompt"),
+                             "ks": label_row.get("keypoint_schema"),
+                             "aschema": label_row.get("attribute_schema")}
+                        )
+                    # media entries
+                    if restore_media:
+                        for arcname in namelist:
+                            if arcname == f"data/videos/{old}.mp4":
+                                dest = file_storage.get_video_path(new)
+                                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                                with open(dest, "wb") as fh:
+                                    fh.write(zf.read(arcname))
+                                created_paths.append(dest)
+                            elif arcname.startswith(f"data/frames/{old}/"):
+                                fname = os.path.basename(arcname)
+                                if not fname:
+                                    continue
+                                dest = file_storage.safe_join(file_storage.get_frame_dir(new), fname)
+                                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                                with open(dest, "wb") as fh:
+                                    fh.write(zf.read(arcname))
+                                created_paths.append(dest)
+                            elif arcname.startswith(f"data/video_index/{old}/"):
+                                fname = os.path.basename(arcname)
+                                if not fname:
+                                    continue
+                                base_idx = file_storage.safe_join(os.path.join(config.STORAGE_DIR, "video_index"), new)
+                                dest = file_storage.safe_join(base_idx, fname)
+                                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                                with open(dest, "wb") as fh:
+                                    fh.write(zf.read(arcname))
+                                created_paths.append(dest)
+                            elif arcname.startswith(f"data/pointclouds/{old}/"):
+                                fname = os.path.basename(arcname)
+                                if not fname:
+                                    continue
+                                dest = file_storage.safe_join(file_storage.get_pointcloud_dir(new), fname)
+                                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                                with open(dest, "wb") as fh:
+                                    fh.write(zf.read(arcname))
+                                created_paths.append(dest)
+
+                # annotations (all pre-parsed and validated)
+                if progress:
+                    progress("Restoring annotations...")
+                for old, frame_number, row in parsed_annotations:
                     new = video_map.get(old)
                     if not new:
                         continue
-                    frame_number = int(row.pop("frame_number", 0))
                     updates = {k: row.get(k) for k in (
                         "annotations_json", "bboxes_text", "tags", "include_frame_in_dataset",
                         "version", "updated_at_ms", "last_modified_by") if k in row}
@@ -601,107 +674,135 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                     if pc_old:
                         updates["pointcloud_path"] = file_storage.safe_join(
                             file_storage.get_pointcloud_dir(new), os.path.basename(pc_old))
+                    if not updates:
+                        continue
                     sets = ", ".join(f"{k} = :{k}" for k in updates)
                     params = {**updates, "u": new, "fn": frame_number}
-                    with database.engine.begin() as conn:
-                        conn.execute(
-                            database.text(f"UPDATE video_frames SET {sets} "
-                                          f"WHERE video_uuid = :u AND frame_number = :fn"),
-                            params
-                        )
+                    conn.execute(
+                        database.text(f"UPDATE video_frames SET {sets} "
+                                      f"WHERE video_uuid = :u AND frame_number = :fn"),
+                        params
+                    )
                     annotation_count += 1
 
-        # Rebuild labels / labeled counts for each restored video.
-        for old, new in video_map.items():
-            _rebuild_video_derived(new)
+                # Rebuild derived labels/counts inside the same transaction
+                for old, new in video_map.items():
+                    _rebuild_video_derived_conn(conn, new)
 
-        # tasks + review logs
-        status("Restoring tasks...")
-        task_map: Dict[str, str] = {}
-        for task in source_tasks:
-            old_video = task.get("video_uuid")
-            if old_video not in video_map:
-                continue
-            old_task = task.get("task_uuid")
-            file_storage.validate_safe_id(old_task, "task_uuid")
-            new_task = _map_uuid(old_task, policy, existing_task_ids)
-            if new_task is None:
-                continue
-            file_storage.validate_safe_id(new_task, "task_uuid")
-            task_map[old_task] = new_task
-            row = {k: task.get(k) for k in TASK_FIELDS if k in task}
-            row["task_uuid"] = new_task
-            row["video_uuid"] = video_map[old_video]
-            with database.engine.begin() as conn:
-                columns = [c for c in TASK_FIELDS if c in row]
-                placeholders = ", ".join(f":{c}" for c in columns)
-                conn.execute(
-                    database.text(f"INSERT OR REPLACE INTO annotation_tasks "
-                                  f"({', '.join(columns)}) VALUES ({placeholders})"),
-                    {c: row.get(c) for c in columns}
-                )
-        for log in review_logs:
-            new_task = task_map.get(log.get("task_uuid"))
-            if not new_task:
-                continue
-            new_video = video_map.get(log.get("video_uuid"))
-            if not new_video:
-                continue
-            with database.engine.begin() as conn:
-                conn.execute(
-                    database.text("""INSERT INTO review_logs
-                        (task_uuid, video_uuid, action, operator, notes, timestamp_ms)
-                        VALUES (:tu, :vu, :a, :op, :n, :t)"""),
-                    {"tu": new_task, "vu": new_video, "a": log.get("action"),
-                     "op": log.get("operator"), "n": log.get("notes"),
-                     "t": log.get("timestamp_ms") or int(time.time() * 1000)}
-                )
+                # tasks + review logs
+                if progress:
+                    progress("Restoring tasks...")
+                for task in source_tasks:
+                    old_video = task.get("video_uuid")
+                    if old_video not in video_map:
+                        continue
+                    old_task = task.get("task_uuid")
+                    file_storage.validate_safe_id(old_task, "task_uuid")
+                    new_task = _map_uuid(old_task, policy, existing_task_ids)
+                    if new_task is None:
+                        continue
+                    file_storage.validate_safe_id(new_task, "task_uuid")
+                    task_map[old_task] = new_task
+                    row = {k: task.get(k) for k in TASK_FIELDS if k in task}
+                    row["task_uuid"] = new_task
+                    row["video_uuid"] = video_map[old_video]
+                    columns = [c for c in TASK_FIELDS if c in row]
+                    placeholders = ", ".join(f":{c}" for c in columns)
+                    conn.execute(
+                        database.text(f"INSERT OR REPLACE INTO annotation_tasks "
+                                      f"({', '.join(columns)}) VALUES ({placeholders})"),
+                        {c: row.get(c) for c in columns}
+                    )
+                for log in review_logs:
+                    new_task = task_map.get(log.get("task_uuid"))
+                    if not new_task:
+                        continue
+                    new_video = video_map.get(log.get("video_uuid"))
+                    if not new_video:
+                        continue
+                    conn.execute(
+                        database.text("""INSERT INTO review_logs
+                            (task_uuid, video_uuid, action, operator, notes, timestamp_ms)
+                            VALUES (:tu, :vu, :a, :op, :n, :t)"""),
+                        {"tu": new_task, "vu": new_video, "a": log.get("action"),
+                         "op": log.get("operator"), "n": log.get("notes"),
+                         "t": log.get("timestamp_ms") or int(time.time() * 1000)}
+                    )
 
-        # datasets (metadata + optional archive)
-        status("Restoring datasets...")
-        dataset_count = 0
-        for ds in source_datasets:
-            try:
-                refs = json.loads(ds.get("video_uuids") or "[]")
-            except Exception:
-                refs = []
-            mapped_refs = [video_map[r] for r in refs if r in video_map]
-            if not mapped_refs:
-                continue
-            old_uuid = ds.get("dataset_uuid")
-            new_uuid = _map_uuid(old_uuid, policy, existing_dataset_ids)
-            if new_uuid is None:
-                continue
-            row = {k: ds.get(k) for k in DATASET_FIELDS if k in ds}
-            row["dataset_uuid"] = new_uuid
-            row["video_uuids"] = json.dumps(mapped_refs)
-            for json_field in ("sorted_label_list", "export_options", "augmentation_options"):
-                value = row.get(json_field)
-                if isinstance(value, (dict, list)):
-                    row[json_field] = json.dumps(value, ensure_ascii=False)
-            row["description"] = _unique_dataset_description(database.engine,
-                                                              row.get("description") or "restored_dataset")
-            archive_name = f"data/datasets/{old_uuid}.zip"
-            zip_dest = file_storage.get_dataset_zip_path(new_uuid)
-            if archive_name in zf.namelist():
-                os.makedirs(os.path.dirname(zip_dest), exist_ok=True)
-                with open(zip_dest, "wb") as fh:
-                    fh.write(zf.read(archive_name))
-                row["zip_path"] = zip_dest
-                row["status"] = "READY"
-            else:
-                row["zip_path"] = ""
-                row["status"] = "FAILED"
-                row["status_message"] = "Archive was not included in this backup"
-            with database.engine.begin() as conn:
-                columns = [c for c in DATASET_FIELDS if c in row]
-                placeholders = ", ".join(f":{c}" for c in columns)
-                conn.execute(
-                    database.text(f"INSERT OR REPLACE INTO datasets "
-                                  f"({', '.join(columns)}) VALUES ({placeholders})"),
-                    {c: row.get(c) for c in columns}
-                )
-            dataset_count += 1
+                # datasets (metadata + optional archive)
+                if progress:
+                    progress("Restoring datasets...")
+                for ds in source_datasets:
+                    try:
+                        refs = json.loads(ds.get("video_uuids") or "[]")
+                    except Exception:
+                        refs = []
+                    mapped_refs = [video_map[r] for r in refs if r in video_map]
+                    if not mapped_refs:
+                        continue
+                    old_uuid = ds.get("dataset_uuid")
+                    new_uuid = _map_uuid(old_uuid, policy, existing_dataset_ids)
+                    if new_uuid is None:
+                        continue
+                    row = {k: ds.get(k) for k in DATASET_FIELDS if k in ds}
+                    row["dataset_uuid"] = new_uuid
+                    row["video_uuids"] = json.dumps(mapped_refs)
+                    for json_field in ("sorted_label_list", "export_options", "augmentation_options"):
+                        value = row.get(json_field)
+                        if isinstance(value, (dict, list)):
+                            row[json_field] = json.dumps(value, ensure_ascii=False)
+                    ds_desc_base = row.get("description") or "restored_dataset"
+                    row["description"] = ds_desc_base
+                    ds_suffix = 1
+                    while conn.execute(
+                        database.text("SELECT 1 FROM datasets WHERE description = :d LIMIT 1"),
+                        {"d": row["description"]}
+                    ).fetchone():
+                        row["description"] = f"{ds_desc_base}_restored_{ds_suffix}"
+                        ds_suffix += 1
+                    archive_name = f"data/datasets/{old_uuid}.zip"
+                    zip_dest = file_storage.get_dataset_zip_path(new_uuid)
+                    if archive_name in namelist_set:
+                        os.makedirs(os.path.dirname(zip_dest), exist_ok=True)
+                        with open(zip_dest, "wb") as fh:
+                            fh.write(zf.read(archive_name))
+                        created_paths.append(zip_dest)
+                        row["zip_path"] = zip_dest
+                        row["status"] = "READY"
+                    else:
+                        row["zip_path"] = ""
+                        row["status"] = "FAILED"
+                        row["status_message"] = "Archive was not included in this backup"
+                    columns = [c for c in DATASET_FIELDS if c in row]
+                    placeholders = ", ".join(f":{c}" for c in columns)
+                    conn.execute(
+                        database.text(f"INSERT OR REPLACE INTO datasets "
+                                      f"({', '.join(columns)}) VALUES ({placeholders})"),
+                        {c: row.get(c) for c in columns}
+                    )
+                    dataset_count += 1
+        except Exception:
+            # Remove newly written media and restore staged original media
+            for p in reversed(created_paths):
+                try:
+                    if os.path.isfile(p) or os.path.islink(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+            for staged_dst, orig_path in reversed(staged_moves):
+                try:
+                    if os.path.exists(orig_path):
+                        if os.path.isdir(orig_path):
+                            shutil.rmtree(orig_path, ignore_errors=True)
+                        else:
+                            os.remove(orig_path)
+                    os.makedirs(os.path.dirname(orig_path), exist_ok=True)
+                    shutil.move(staged_dst, orig_path)
+                except OSError:
+                    pass
+            raise
+        finally:
+            shutil.rmtree(rollback_dir, ignore_errors=True)
 
     result = {
         "success": True,
@@ -723,9 +824,14 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
     return result
 
 
-def _rebuild_video_derived(video_uuid: str) -> None:
-    """Rebuild frame_labels, class_labels and labeled_frame_count for a video."""
-    rows = database.get_video_frames(video_uuid)
+def _rebuild_video_derived_conn(conn, video_uuid: str) -> None:
+    """Rebuild frame_labels, class_labels and labeled_frame_count on an existing DB transaction."""
+    rows = [
+        dict(r._mapping) for r in conn.execute(
+            database.text("SELECT frame_id, annotations_json, bboxes_text, tags FROM video_frames WHERE video_uuid = :u"),
+            {"u": video_uuid}
+        ).fetchall()
+    ]
     label_rows = []
     classes = set()
     labeled = 0
@@ -753,37 +859,42 @@ def _rebuild_video_derived(video_uuid: str) -> None:
             labeled += 1
             classes.update(labels)
             label_rows.extend({"fid": frame["frame_id"], "ln": label} for label in labels)
+    video_fids = [f["frame_id"] for f in rows]
+    for start in range(0, len(video_fids), 900):
+        chunk = video_fids[start:start + 900]
+        if not chunk:
+            continue
+        placeholders = ",".join(str(int(x)) for x in chunk)
+        conn.execute(database.text(f"DELETE FROM frame_labels WHERE frame_id IN ({placeholders})"))
+    if label_rows:
+        for start in range(0, len(label_rows), 5000):
+            conn.execute(database.text("INSERT INTO frame_labels (frame_id, label_name) "
+                                       "VALUES (:fid, :ln)"), label_rows[start:start + 5000])
+    for label in classes:
+        conn.execute(
+            database.text("""INSERT INTO class_labels (video_uuid, label_name, create_time_ms)
+                             VALUES (:vu, :ln, :c)
+                             ON CONFLICT(video_uuid, label_name) DO NOTHING"""),
+            {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
+        )
+    conn.execute(database.text("UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u"),
+                 {"c": labeled, "u": video_uuid})
+    frame_dir = file_storage.get_frame_dir(video_uuid)
+    if os.path.isdir(frame_dir):
+        actual = len([n for n in os.listdir(frame_dir)
+                      if n.lower().endswith((".jpg", ".jpeg", ".png"))])
+        conn.execute(database.text("UPDATE videos SET extracted_frame_count = :c WHERE video_uuid = :u"),
+                     {"c": actual, "u": video_uuid})
+    conn.execute(database.text("""UPDATE videos SET
+                    status = CASE WHEN status IN ('UPLOADING','EXTRACTING','INDEXING') THEN 'READY' ELSE status END,
+                    index_status = CASE WHEN storage_mode = 'video' THEN COALESCE(index_status,'READY') ELSE index_status END
+                    WHERE video_uuid = :u"""), {"u": video_uuid})
+
+
+def _rebuild_video_derived(video_uuid: str) -> None:
+    """Rebuild frame_labels, class_labels and labeled_frame_count for a video."""
     with database.engine.begin() as conn:
-        video_fids = [f["frame_id"] for f in rows]
-        for start in range(0, len(video_fids), 900):
-            chunk = video_fids[start:start + 900]
-            if not chunk:
-                continue
-            placeholders = ",".join(str(int(x)) for x in chunk)
-            conn.execute(database.text(f"DELETE FROM frame_labels WHERE frame_id IN ({placeholders})"))
-        if label_rows:
-            for start in range(0, len(label_rows), 5000):
-                conn.execute(database.text("INSERT INTO frame_labels (frame_id, label_name) "
-                                           "VALUES (:fid, :ln)"), label_rows[start:start + 5000])
-        for label in classes:
-            conn.execute(
-                database.text("""INSERT INTO class_labels (video_uuid, label_name, create_time_ms)
-                                 VALUES (:vu, :ln, :c)
-                                 ON CONFLICT(video_uuid, label_name) DO NOTHING"""),
-                {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
-            )
-        conn.execute(database.text("UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u"),
-                     {"c": labeled, "u": video_uuid})
-        frame_dir = file_storage.get_frame_dir(video_uuid)
-        if os.path.isdir(frame_dir):
-            actual = len([n for n in os.listdir(frame_dir)
-                          if n.lower().endswith((".jpg", ".jpeg", ".png"))])
-            conn.execute(database.text("UPDATE videos SET extracted_frame_count = :c WHERE video_uuid = :u"),
-                         {"c": actual, "u": video_uuid})
-        conn.execute(database.text("""UPDATE videos SET
-                        status = CASE WHEN status IN ('UPLOADING','EXTRACTING','INDEXING') THEN 'READY' ELSE status END,
-                        index_status = CASE WHEN storage_mode = 'video' THEN COALESCE(index_status,'READY') ELSE index_status END
-                        WHERE video_uuid = :u"""), {"u": video_uuid})
+        _rebuild_video_derived_conn(conn, video_uuid)
 
 
 # ==================== ASYNC WORKERS ====================

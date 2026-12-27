@@ -52,6 +52,7 @@ class COCODetectionExporter(BaseExporter):
             })
 
             annotations: AnnotationData = frame_info["annotations"]
+            annotations.sanitize_non_finite()
             for obj in annotations.objects:
                 if obj.label in class_map:
                     bbox = obj.get_bbox()
@@ -78,4 +79,4 @@ class COCODetectionExporter(BaseExporter):
 
         annotations_json_path = os.path.join(export_dir, "annotations.json")
         with open(annotations_json_path, 'w', encoding='utf-8') as f:
-            json.dump(coco_data, f, indent=2, ensure_ascii=False)
+            json.dump(coco_data, f, indent=2, ensure_ascii=False, allow_nan=False)
