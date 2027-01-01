@@ -36,20 +36,20 @@
             left: 0 !important;
             right: 0 !important;
             width: 100% !important;
-            height: 58px !important;
-            min-height: 58px !important;
-            max-height: none !important;
+            height: var(--nav-h) !important;
+            min-height: var(--nav-h) !important;
+            max-height: var(--nav-h) !important;
             z-index: 1030 !important;
             background-color: var(--bg-glass) !important;
-            backdrop-filter: blur(16px) saturate(180%) !important;
-            -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+            backdrop-filter: blur(12px) !important;
+            -webkit-backdrop-filter: blur(12px) !important;
             border-bottom: 1px solid var(--border-color) !important;
             box-shadow: none !important;
             transform: none !important;
         }
 
         body {
-            padding-top: 58px !important;
+            padding-top: var(--nav-h) !important;
         }
 
         .system-status-bar {
@@ -57,20 +57,20 @@
             bottom: 0;
             left: 0;
             width: 100%;
-            height: 26px;
+            height: var(--statusbar-h);
             background-color: var(--bg-glass);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
             border-top: 1px solid var(--border-color);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 20px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.7rem;
+            padding: 0 12px;
+            font-family: var(--font-mono);
+            font-size: 11px;
             color: var(--text-secondary);
             z-index: 1020;
-            transition: background-color 0.25s ease, border-color 0.25s ease;
+            transition: none;
         }
 
         .status-item {
@@ -80,38 +80,38 @@
         }
 
         .status-indicator {
-            width: 8px;
-            height: 8px;
+            width: 7px;
+            height: 7px;
             background-color: var(--color-success);
             margin-right: 8px;
             border-radius: 50%;
-            box-shadow: 0 0 8px var(--color-success-glow);
+            box-shadow: none;
         }
 
         main {
-            padding-bottom: 40px;
+            padding-bottom: 32px;
         }
 
         /* Navbar Brand Hover Animation */
         .navbar-brand-icon {
             font-size: 1.35rem;
             color: var(--text-main);
-            transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.3s ease;
+            transition: none;
         }
         .navbar-brand:hover .navbar-brand-icon {
-            transform: rotate(90deg) scale(1.1);
+            transform: none;
             color: var(--color-primary-accent) !important;
         }
 
         /* Toast Container & Animated Notifications */
         #sys-toast-container {
             position: fixed;
-            top: 72px;
+            top: 60px;
             right: 24px;
-            z-index: 999999;
+            z-index: var(--z-toast);
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 8px;
             align-items: flex-end;
             pointer-events: none;
             width: auto;
@@ -130,26 +130,26 @@
             min-height: unset !important;
             background: var(--bg-surface) !important;
             border: 1px solid var(--border-highlight) !important;
-            border-left: 3.5px solid var(--color-primary) !important;
+            border-left: 3px solid var(--color-primary) !important;
             color: var(--text-main);
             box-shadow: 0 10px 28px -4px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-color);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
             border-radius: var(--radius-sm);
-            animation: toastSlideIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+            animation: toastSlideIn var(--dur-base) var(--ease-enter) forwards;
             overflow: hidden;
             margin-bottom: 0 !important;
-            transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease, opacity 0.2s ease;
+            transition: transform var(--dur-fast) var(--ease-exit), opacity var(--dur-fast) var(--ease-exit);
         }
 
         .sys-toast:hover {
-            transform: translateX(-4px) translateY(-1px);
+            transform: none;
             box-shadow: 0 14px 32px -4px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-highlight);
         }
 
         @keyframes toastSlideIn {
-            from { opacity: 0; transform: translateX(30px) scale(0.92); }
-            to { opacity: 1; transform: translateX(0) scale(1); }
+            from { opacity: 0; transform: translateX(12px); }
+            to { opacity: 1; transform: translateX(0); }
         }
 
         .sys-toast.toast-error { border-left-color: var(--color-danger) !important; }
@@ -195,12 +195,12 @@
             line-height: 1;
             padding: 0;
             margin: 0 0 0 auto;
-            transition: color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
+            transition: none;
         }
         .sys-toast .close:hover {
             color: var(--text-main);
             opacity: 1;
-            transform: scale(1.15);
+            transform: none;
         }
     
         /* ==================== FLOATING ANIMATED OVERLAY SCROLLBAR ==================== */
@@ -225,14 +225,14 @@
 
         .sys-floating-scrollbar {
             position: fixed !important;
-            right: 3px;
-            top: 64px;
-            bottom: 16px;
-            width: 14px;
+            right: 2px;
+            top: 52px;
+            bottom: 28px;
+            width: 12px;
             z-index: 1040;
             pointer-events: none;
             opacity: 0;
-            transition: opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+            transition: opacity var(--dur-base) var(--ease-std);
         }
 
         .sys-floating-scrollbar.has-overflow {
@@ -264,19 +264,16 @@
             position: absolute;
             top: 0;
             right: 3px;
-            width: 5px;
+            width: 6px;
             min-height: 40px;
             border-radius: 9999px;
-            backdrop-filter: blur(8px);
-            -webkit-backdrop-filter: blur(8px);
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
             pointer-events: none;
             cursor: grab;
-            will-change: transform, height, width, background-color, box-shadow;
+            will-change: transform;
             transform: translate3d(0, 0, 0);
-            transition: width 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
-                        right 0.25s cubic-bezier(0.34, 1.56, 0.64, 1),
-                        background-color 0.2s ease,
-                        box-shadow 0.25s ease;
+            transition: none;
         }
 
         .sys-floating-scrollbar.is-scrolling .sys-scrollbar-thumb,
@@ -306,19 +303,19 @@
         [data-theme="dark"] .sys-floating-scrollbar.is-hovered .sys-scrollbar-thumb,
         [data-theme="dark"] .sys-floating-scrollbar.is-dragging .sys-scrollbar-thumb {
             background-color: var(--color-primary-light, #60a5fa);
-            box-shadow: 0 0 14px rgba(96, 165, 250, 0.6), 0 0 2px rgba(255, 255, 255, 0.85);
+            box-shadow: none;
         }
 
         [data-theme="light"] .sys-floating-scrollbar:hover .sys-scrollbar-thumb,
         [data-theme="light"] .sys-floating-scrollbar.is-hovered .sys-scrollbar-thumb,
         [data-theme="light"] .sys-floating-scrollbar.is-dragging .sys-scrollbar-thumb {
             background-color: var(--color-primary, #2563eb);
-            box-shadow: 0 0 10px rgba(37, 99, 235, 0.45);
+            box-shadow: none;
         }
 
         .sys-floating-scrollbar.is-dragging .sys-scrollbar-thumb {
             cursor: grabbing !important;
-            filter: brightness(1.15);
+            
         }
 
     </style>
