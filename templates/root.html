@@ -1508,7 +1508,7 @@
         <input type="text" class="form-control" id="video-description" name="description" placeholder="CAM_01_FEED..." required maxlength="{{ limit_data.MAX_DESCRIPTION_LENGTH }}">
     </div>
     <div class="form-group">
-        <label class="font-weight-bold small text-muted">SOURCE_FILE (.MP4)</label>
+        <label class="font-weight-bold small text-muted">SOURCE_FILE (.MP4) 仅支持 MP4</label>
         <div class="custom-file">
             <input type="file" class="custom-file-input" id="video-file" name="video_file" accept="video/mp4" required>
             <label class="custom-file-label" for="video-file">SELECT_DATA_STREAM...</label>
@@ -1516,12 +1516,12 @@
     </div>
     <div class="form-group">
         <label class="font-weight-bold small text-muted">
-            FRAME EXTRACTION INTERVAL (EXTRACT 1 FRAME EVERY X FRAMES, 1 = ALL FRAMES)
+            FRAME EXTRACTION INTERVAL 每 X 帧抽 1 帧（1=全部；与 Config 抽帧策略独立，以此处为准）
         </label>
         <input type="number" class="form-control" id="frame-interval" name="frame_interval" value="5" min="1" max="1000" step="1" required>
     </div>
     <div class="form-group">
-        <label class="font-weight-bold small text-muted">ANNOTATION TYPE</label>
+        <label class="font-weight-bold small text-muted">ANNOTATION TYPE 标注类型（创建后不可改）</label>
         <select class="form-control custom-select" id="annotation-type" name="annotation_type" required>
             <option value="detection" selected>Bounding Box (Detection)</option>
             <option value="obb">Oriented Bounding Box (OBB)</option>
@@ -1560,12 +1560,12 @@
         <input type="text" class="form-control" id="dataset-description" placeholder="DS_ID_2049..." required maxlength="{{ limit_data.MAX_DESCRIPTION_LENGTH }}">
     </div>
     <div class="form-group">
-        <label class="font-weight-bold small text-muted">SOURCE_STREAMS</label>
+        <label class="font-weight-bold small text-muted">SOURCE_STREAMS（Ctrl/Cmd+点击多选）</label><div id="dataset-compile-summary" class="small text-warning mb-1"></div>
         <select multiple class="form-control custom-select" id="dataset-videos" required size="5"></select>
     </div>
     <div class="form-row">
-        <div class="form-group col-6"><label class="font-weight-bold small text-muted">VALIDATION %</label><input type="number" class="form-control" id="eval-percent" value="20"></div>
-        <div class="form-group col-6"><label class="font-weight-bold small text-muted">TESTING %</label><input type="number" class="form-control" id="test-percent" value="10"></div>
+        <div class="form-group col-6"><label class="font-weight-bold small text-muted">VALIDATION %</label><input type="number" class="form-control" id="eval-percent" value="20" min="0" max="100" required></div>
+        <div class="form-group col-6"><label class="font-weight-bold small text-muted">TESTING %</label><input type="number" class="form-control" id="test-percent" value="10" min="0" max="100" required></div>
     </div>
     <div class="form-group">
         <label class="font-weight-bold small text-muted">EXPORT FORMAT</label>
@@ -1589,10 +1589,10 @@
         <div class="card-body p-3">
             <div class="d-flex justify-content-between align-items-center">
                 <h6 class="mb-0 font-weight-bold text-uppercase text-primary">Data Augmentation</h6>
-                <div class="custom-control custom-switch"><input type="checkbox" class="custom-control-input" id="aug-enabled"><label class="custom-control-label" for="aug-enabled"></label></div>
+                <div class="custom-control custom-switch"><input type="checkbox" class="custom-control-input" id="aug-enabled"><label class="custom-control-label" for="aug-enabled">启用增强 Enable</label></div>
             </div>
             <div id="augmentation-options-panel" class="mt-3 border-top pt-3 border-secondary" style="display: none;">
-                <div class="form-group"><label class="small text-muted font-weight-bold">REPLICATION_FACTOR</label><input type="number" class="form-control" id="aug-multiply-factor" value="3"></div>
+                <div class="form-group"><label class="small text-muted font-weight-bold">REPLICATION_FACTOR</label><input type="number" class="form-control" id="aug-multiply-factor" value="3" min="1" max="20" step="1"></div>
                 {% include '_augmentation_controls.html' %}
             </div>
         </div>
@@ -1609,13 +1609,13 @@
             <select class="form-control custom-select font-monospace" id="import-format" required>
                 <option value="auto">AUTO-DETECT</option>
             </select>
-            <small class="form-text text-muted">60+ formats registered via CVAT-native parsers + Datumaro.</small>
+            <small class="form-text text-muted">支持 CVAT/Datumaro 等多种格式，AUTO-DETECT 自动识别。</small>
         </div>
         <div class="form-group col-md-5">
             <label class="font-weight-bold small text-muted">MERGE MODE</label>
             <select class="form-control custom-select" id="import-merge-mode">
-                <option value="replace" selected>REPLACE frame annotations</option>
-                <option value="merge">MERGE with existing objects</option>
+                <option value="merge" selected>MERGE with existing objects 合并（推荐）</option>
+                <option value="replace">REPLACE frame annotations 替换已有标注（危险）</option>
             </select>
         </div>
     </div>
@@ -1632,7 +1632,7 @@
             <input type="text" class="form-control" id="import-project-name" placeholder="imported_dataset" maxlength="{{ limit_data.MAX_DESCRIPTION_LENGTH }}">
         </div>
         <div class="form-group col-md-3">
-            <label class="font-weight-bold small text-muted">FRAME OFFSET</label>
+            <label class="font-weight-bold small text-muted">FRAME OFFSET 帧偏移（可为负，表示标注帧号减去该值对齐）</label>
             <input type="number" class="form-control" id="import-frame-offset" value="0" step="1">
         </div>
         <div class="form-group col-md-3">
@@ -1666,7 +1666,7 @@
                 <label class="font-weight-bold small text-muted">SCOPE</label>
                 <select class="form-control custom-select" id="backup-scope">
                     <option value="project" selected>PROJECT — selected videos + tasks + datasets</option>
-                    <option value="workspace">WORKSPACE — everything</option>
+                    <option value="workspace">WORKSPACE — everything 全部（含用户/设置/任务/数据集）</option>
                     <option value="task">TASK — single task by UUID</option>
                 </select>
             </div>
@@ -1680,7 +1680,7 @@
             </div>
         </div>
         <div class="form-group" id="backup-video-select-group">
-            <label class="font-weight-bold small text-muted">VIDEOS (NONE = ALL)</label>
+            <label class="font-weight-bold small text-muted">VIDEOS（不选 = 全部视频）<span id="backup-video-count" class="text-warning"></span></label>
             <select multiple class="form-control custom-select" id="backup-videos" size="4"></select>
         </div>
         <div class="form-group" id="backup-task-group" style="display:none;">
@@ -1691,14 +1691,14 @@
             <input type="checkbox" class="custom-control-input" id="backup-include-archives">
             <label class="custom-control-label small" for="backup-include-archives">Include compiled dataset ZIP archives</label>
         </div>
-        <button type="button" id="btn-create-backup" class="btn btn-warning btn-block font-weight-bold">EXPORT_BACKUP</button>
+        <button type="button" id="btn-create-backup" class="btn btn-primary btn-block font-weight-bold">EXPORT_BACKUP 创建备份</button>
         <div id="backup-create-status" class="small font-monospace mt-2"></div>
         <hr style="border-color: var(--border-color);">
         <h6 class="font-weight-bold text-info text-uppercase mt-3">Available Backups</h6>
         <div id="backup-list" class="small font-monospace" style="max-height:220px; overflow-y:auto;">Loading...</div>
     </div>
     <div class="col-lg-5">
-        <h6 class="font-weight-bold text-success text-uppercase">Restore Backup</h6>
+        <h6 class="font-weight-bold text-danger text-uppercase">Restore Backup 恢复（会写入数据）</h6>
         <div class="form-group">
             <label class="font-weight-bold small text-muted">BACKUP ARCHIVE (.ZIP)</label>
             <div class="custom-file">
@@ -1722,7 +1722,7 @@
             <input type="checkbox" class="custom-control-input" id="restore-media" checked>
             <label class="custom-control-label small" for="restore-media">Restore media files</label>
         </div>
-        <button type="button" id="btn-restore-upload" class="btn btn-success btn-block font-weight-bold">RESTORE_UPLOADED_BACKUP</button>
+        <button type="button" id="btn-restore-upload" class="btn btn-danger btn-block font-weight-bold">RESTORE_UPLOADED_BACKUP 恢复上传的备份</button>
         <div id="restore-status" class="small font-monospace mt-2"></div>
         <div class="alert alert-secondary mt-3 p-2 small font-monospace" style="background:var(--bg-surface-secondary); border-color:var(--border-color);">
             Backup layout: <b>manifest.json</b>, <b>entities.json</b>, <b>annotations.jsonl.gz</b>, <b>data/videos|frames|video_index|pointclouds|datasets</b>. Every entry is SHA-256 verified on restore.
@@ -1739,7 +1739,7 @@
         <div class="custom-file"><input type="file" class="custom-file-input" id="model-file" name="model_file" accept=".tflite,.pt" required><label class="custom-file-label" for="model-file">SELECT_FILE...</label></div>
     </div>
     <div class="form-group">
-        <label class="font-weight-bold small text-muted">LABEL_MAP (.TXT) [OPTIONAL FOR YOLO .PT]</label>
+        <label class="font-weight-bold small text-muted">LABEL_MAP (.TXT) [.TFLITE 必填，YOLO .PT 可选]</label>
         <div class="custom-file"><input type="file" class="custom-file-input" id="label-file" name="label_file" accept=".txt,.labels"><label class="custom-file-label" for="label-file">SELECT_FILE...</label></div>
     </div>
     <div class="form-group">
@@ -1768,8 +1768,8 @@
     </div>
     <div class="form-group">
          <label class="font-weight-bold d-block mb-2 small text-muted">MERGE_STRATEGY</label>
-         <div class="custom-control custom-radio custom-control-inline"><input type="radio" id="strategy-overwrite" name="merge_strategy" value="overwrite" class="custom-control-input" checked><label class="custom-control-label font-monospace" for="strategy-overwrite">OVERWRITE_EXISTING</label></div>
-        <div class="custom-control custom-radio custom-control-inline"><input type="radio" id="strategy-skip" name="merge_strategy" value="skip_labeled" class="custom-control-input"><label class="custom-control-label font-monospace" for="strategy-skip">FILL_GAPS_ONLY</label></div>
+         <div class="custom-control custom-radio custom-control-inline"><input type="radio" id="strategy-overwrite" name="merge_strategy" value="overwrite" class="custom-control-input"><label class="custom-control-label font-monospace" for="strategy-overwrite">OVERWRITE_EXISTING 覆盖已有标注</label></div>
+        <div class="custom-control custom-radio custom-control-inline"><input type="radio" id="strategy-skip" name="merge_strategy" value="skip_labeled" class="custom-control-input" checked><label class="custom-control-label font-monospace" for="strategy-skip">FILL_GAPS_ONLY 只填未标注帧（推荐）</label></div>
     </div>
     <button type="submit" class="btn btn-primary btn-block tracking-wider font-weight-bold">ENGAGE_AUTO_LABELER</button>
 </form>
@@ -1790,11 +1790,12 @@
                 <form id="create-task-form">
                     <input type="hidden" id="task-video-uuid">
                     <div class="form-row">
-                        <div class="form-group col-md-4"><input type="text" class="form-control form-control-sm" id="task-assigned-to" placeholder="OPERATOR_ID" required></div>
-                        <div class="form-group col-md-3"><input type="number" class="form-control form-control-sm" id="task-start-frame" placeholder="START" required></div>
-                        <div class="form-group col-md-3"><input type="number" class="form-control form-control-sm" id="task-end-frame" placeholder="END" required></div>
+                        <div class="form-group col-md-4"><select class="form-control form-control-sm" id="task-assigned-to" required><option value="">选择标注员…</option></select></div>
+                        <div class="form-group col-md-3"><input type="number" class="form-control form-control-sm" id="task-start-frame" placeholder="START" min="0" required></div>
+                        <div class="form-group col-md-3"><input type="number" class="form-control form-control-sm" id="task-end-frame" placeholder="END" min="0" required></div>
                         <div class="form-group col-md-2"><button type="submit" class="btn btn-sm btn-success btn-block tracking-wider">ASSIGN</button></div>
                     </div>
+                    <div class="form-group"><input type="text" class="form-control form-control-sm" id="task-description" placeholder="备注 NOTES（可选）"></div>
                 </form>
             </div>
         </div>
@@ -3386,8 +3387,20 @@
             $('#multilabel-strategy-desc').text(multilabelDescriptions[val] || multilabelDescriptions['first']);
         });
 
+        function updateCompileSummary() {
+            const ev = parseFloat($('#eval-percent').val()) || 0, te = parseFloat($('#test-percent').val()) || 0;
+            const train = 100 - ev - te;
+            const n = ($('#dataset-videos').val() || []).length;
+            let txt = `已选 ${n} 个视频 · Train ${train}% / Val ${ev}% / Test ${te}%`;
+            if (currentSettings && currentSettings.auto_cleanup_frames) txt += ' · ⚠ 自动清理已开：编译将删除未标注帧！';
+            $('#dataset-compile-summary').text(txt);
+        }
+        $('#eval-percent, #test-percent, #dataset-videos').on('input change', updateCompileSummary);
         $('#createDatasetModal').on('show.bs.modal', function() {
-            if (currentSettings) {
+            updateCompileSummary();
+            const $fmt = $('#dataset-export-format'); const prevFmt = $fmt.val();
+            $fmt.prop('disabled', true);
+            if (currentSettings && !$('#dataset-description').val()) {
                 $('#eval-percent').val(currentSettings.default_eval_percent || 20);
                 $('#test-percent').val(currentSettings.default_test_percent || 10);
             }
@@ -3405,9 +3418,10 @@
                         }
                         formatSelect.append(opt);
                     });
+                    if (prevFmt) formatSelect.val(prevFmt);
                     updateMultilabelVisibility();
                 }
-            });
+            }).always(function() { $('#dataset-export-format').prop('disabled', false); });
         });
 
         $('#aug-enabled').on('change', function() {
@@ -3442,6 +3456,12 @@
         // Form Submissions
         $('#create-dataset-form').on('submit', function(e) {
             e.preventDefault();
+            const _ev = parseFloat($('#eval-percent').val()), _te = parseFloat($('#test-percent').val());
+            if (isNaN(_ev) || isNaN(_te) || _ev < 0 || _te < 0 || _ev + _te > 100) { window.sysAlert('Val/Test 百分比非法：合计不能超过 100%。', 'warning'); return; }
+            if (!($('#dataset-videos').val() || []).length) { window.sysAlert('请至少选择一个源视频。', 'warning'); return; }
+            const _mf = parseInt($('#aug-multiply-factor').val(), 10);
+            if ($('#aug-enabled').is(':checked') && (isNaN(_mf) || _mf < 1 || _mf > 20)) { window.sysAlert('增强倍数须在 1–20。', 'warning'); return; }
+            const $dsBtn = $(this).find('[type=submit]'); $dsBtn.prop('disabled', true);
             const augmentation_options = getAugmentationOptions('#createDatasetModal');
             const datasetData = {
                 description: $('#dataset-description').val(),
@@ -3459,17 +3479,24 @@
                 data: JSON.stringify(datasetData),
                 success: function(response) {
                     if (response.success) {
-                        showSuccess('COMPILATION_STARTED' + ((response.warnings && response.warnings.length) ? ' — ' + response.warnings.join(' ') : ''));
+                        showSuccess('COMPILATION_STARTED 编译已开始' + ((response.warnings && response.warnings.length) ? ' — ' + response.warnings.join(' ') : ''));
                         $('#createDatasetModal').modal('hide');
+                        $('#create-dataset-form')[0].reset();
                         refreshDatasets(true);
                     } else { showError(response.message); }
                 },
-                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); }
+                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); },
+                complete: function() { $dsBtn.prop('disabled', false); }
             });
         });
 
+        $('#storage-mode').on('change', function() {
+            $('#chunk-size').prop('disabled', $(this).val() === 'frames')
+                .attr('title', $(this).val() === 'frames' ? '抽帧模式不用 chunk size' : '');
+        }).trigger('change');
         $('#upload-video-form').on('submit', function(e) {
             e.preventDefault();
+            const $upBtn = $(this).find('[type=submit]'); $upBtn.prop('disabled', true).text('上传中 Uploading...');
             const formData = new FormData(this);
             $.ajax({
                 url: '/uploadVideo', type: 'POST', data: formData, processData: false, contentType: false,
@@ -3478,16 +3505,22 @@
                         showSuccess('UPLOAD_ACKNOWLEDGED. PROCESSING_STREAM...');
                         $('#uploadVideoModal').modal('hide');
                         $(this).trigger('reset');
-                        $('.custom-file-label').html('SELECT_DATA_STREAM...');
+                        $('#upload-video-form .custom-file-label').text('SELECT_DATA_STREAM...');
                         refreshVideos(true);
                     } else { showError(response.message); }
                 }.bind(this),
-                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); }
+                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); },
+                complete: function() { $upBtn.prop('disabled', false).text('INITIATE_UPLOAD'); }
             });
         });
 
         $('#import-model-form').on('submit', function(e) {
             e.preventDefault();
+            const _mf2 = $('#model-file')[0].files[0];
+            if (_mf2 && _mf2.name.toLowerCase().endsWith('.tflite') && !$('#label-file')[0].files.length) {
+                window.sysAlert('.tflite 模型必须提供 label map。', 'warning'); return;
+            }
+            const $imBtn = $(this).find('[type=submit]'); $imBtn.prop('disabled', true);
             const formData = new FormData(this);
             $.ajax({
                 url: '/importModel', type: 'POST', data: formData, processData: false, contentType: false,
@@ -3496,11 +3529,12 @@
                         showSuccess('ENGINE_IMPORTED_SUCCESSFULLY');
                         $('#importModelModal').modal('hide');
                         $(this).trigger('reset');
-                        $('.custom-file-label').html('SELECT_FILE...');
+                        $('#import-model-form .custom-file-label').text('SELECT_FILE...');
                         refreshModels(true);
                     } else { showError(response.message); }
                 }.bind(this),
-                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); }
+                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'UNKNOWN_ERROR'); },
+                complete: function() { $imBtn.prop('disabled', false); }
             });
         });
 
@@ -3800,6 +3834,13 @@
             $('#task-end-frame').attr('max', frameCount - 1);
 
             refreshTasksInModal(videoUuid);
+            $.get('/api/users', function(res) {
+                const $sel = $('#task-assigned-to').empty().append('<option value="">选择标注员…</option>');
+                if (res.success) (res.users || []).filter(u => u.is_active).forEach(u => {
+                    $sel.append($('<option>').val(u.username).text((u.display_name || u.username) + ' (@' + u.username + ')'));
+                });
+                if ($sel.children().length <= 1) $sel.append('<option value="" disabled>暂无可用用户</option>');
+            }).fail(function() { $('#task-assigned-to').html('<option value="" disabled>用户列表加载失败</option>'); });
             $('#manageTasksModal').modal('show');
         });
 
@@ -3813,9 +3854,9 @@
                     data.tasks.forEach(task => {
                         const row = `
                             <tr>
-                                <td class="align-middle font-weight-bold font-monospace text-primary">${task.assigned_to}</td>
+                                <td class="align-middle font-weight-bold font-monospace text-primary">${escapeHtml(task.assigned_to)}</td>
                                 <td class="align-middle font-monospace">${task.start_frame} - ${task.end_frame}</td>
-                                <td class="align-middle text-muted small">${task.description || '-'}</td>
+                                <td class="align-middle text-muted small">${escapeHtml(task.description || '-')}</td>
                                 <td class="align-middle text-right">
                                     <a href="/labelVideo?task_uuid=${task.task_uuid}" class="btn btn-sm btn-primary" title="EXECUTE"><i class="bi bi-pencil-square"></i></a>
                                     <button class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>
@@ -3823,14 +3864,21 @@
                             </tr>`;
                         taskListBody.append(row);
                     });
+                } else if (data.success) {
+                    taskListBody.html('<tr><td colspan="4" class="text-center text-muted p-3 font-monospace">NO_ACTIVE_TASKS 暂无任务，用下方表单分配</td></tr>');
                 } else {
-                    taskListBody.html('<tr><td colspan="4" class="text-center text-muted p-3 font-monospace">NO_ACTIVE_TASKS</td></tr>');
+                    taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">任务加载失败</td></tr>');
                 }
+            }).fail(function() {
+                taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">任务加载失败（不是没有任务）</td></tr>');
             });
         }
 
         $('#create-task-form').on('submit', function(e) {
             e.preventDefault();
+            const _ts = parseInt($('#task-start-frame').val(), 10), _te2 = parseInt($('#task-end-frame').val(), 10);
+            if (!$('#task-assigned-to').val()) { window.sysAlert('请选择标注员。', 'warning'); return; }
+            if (isNaN(_ts) || isNaN(_te2) || _ts < 0 || _te2 < _ts) { window.sysAlert('帧范围非法：end 必须 ≥ start ≥ 0。', 'warning'); return; }
             const videoUuid = $('#task-video-uuid').val();
             const taskData = {
                 video_uuid: videoUuid,
@@ -3844,10 +3892,11 @@
                 success: function(response) {
                     if (response.success) {
                         $('#create-task-form')[0].reset();
+                        window.sysAlert('任务已分配。', 'success');
                         refreshTasksInModal(videoUuid);
                     } else { showError(response.message); }
                 },
-                error: function() { showError('FAILED_TO_ASSIGN_TASK'); }
+                error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '分配任务失败'); }
             });
         });
 
@@ -3858,7 +3907,7 @@
 
             $('#pre-annotate-video-uuid').val(videoUuid).data('frame-count', frameCount).data('labeled-count', labeledCount);
             const modelSelect = $('#pre-annotate-model-select');
-            modelSelect.html('<option>SCANNING_MODELS...</option>');
+            modelSelect.html('<option value="" disabled selected>SCANNING_MODELS...</option>');
 
             $('#pre-annotate-start-frame').val(0).attr('max', frameCount - 1);
             $('#pre-annotate-end-frame').val(frameCount - 1).attr('max', frameCount - 1);
@@ -3867,12 +3916,12 @@
                 modelSelect.empty();
                 if (data.models && data.models.length > 0) {
                     data.models.forEach(model => {
-                        modelSelect.append(`<option value="${model.model_uuid}">${model.description} (${model.model_type})</option>`);
+                        modelSelect.append($('<option>').val(model.model_uuid).text(model.description + ' (' + model.model_type + ')'));
                     });
                 } else {
-                    modelSelect.append('<option disabled>NO_MODELS_FOUND.</option>');
+                    modelSelect.append('<option value="" disabled>NO_MODELS_FOUND 暂无模型，请先导入</option>');
                 }
-            });
+            }).fail(function() { modelSelect.html('<option value="" disabled>模型列表加载失败</option>'); });
             $('#preAnnotateModal').modal('show');
         });
 
@@ -3884,11 +3933,11 @@
             const modelUuid = $('#pre-annotate-model-select').val();
             const labeledCount = parseInt($('#pre-annotate-video-uuid').data('labeled-count'));
 
-            if (!modelUuid) return showError("MODEL_SELECTION_REQUIRED.");
+            if (!modelUuid) return showError('请选择模型（列表加载中或暂无模型）。');
 
             let msg = "INITIATE AUTO-LABELING SEQUENCE?";
             if (labeledCount > 0 && $('input[name="merge_strategy"]:checked').val() === 'overwrite') {
-                msg = `WARNING: ${labeledCount} LABELS DETECTED. OVERWRITE PROTOCOL ACTIVE. PROCEED?`;
+                msg = `警告：已有 ${labeledCount} 个已标注帧，OVERWRITE 将覆盖这些帧的标注。确定？`;
             }
 
             window.sysConfirm(msg, function() {
@@ -3926,65 +3975,81 @@
             formData.append('video_uuid', videoUuidForImport);
             for (let i = 0; i < e.target.files.length; i++) formData.append('frame_files', e.target.files[i]);
 
-            window.sysAlert(`IMPORTING ${e.target.files.length} FRAMES...`, 'success');
+            window.sysAlert(`正在导入 ${e.target.files.length} 个文件（按文件名排序，同名帧可能覆盖）...`, 'info');
             $.ajax({
                 url: '/importFrames', type: 'POST', data: formData, processData: false, contentType: false,
                 success: function(res) {
-                    if(res.success) { showSuccess(`IMPORTED ${res.imported_count} FRAMES.`); refreshVideos(true); }
+                    if(res.success) { showSuccess(`导入完成：成功 ${res.imported_count} 帧${res.skipped_count !== undefined ? '，跳过 ' + res.skipped_count : ''}${res.failed_count !== undefined ? '，失败 ' + res.failed_count : ''}。`); refreshVideos(true); }
                     else showError(res.message);
                 },
-                error: function() { showError('IMPORT_ABORTED.'); },
+                error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '导入帧失败'); },
                 complete: function() { videoUuidForImport = null; $('#frame-import-input').val(''); }
             });
         });
 
         $(document).on("click", ".btn-delete-video", function() {
             const uuid = $(this).data('uuid');
-            window.sysConfirm('CONFIRM PURGE: DELETE VIDEO AND ALL LABELS?', function() {
-                $.ajax({ url: '/deleteVideo', type: 'POST', contentType: 'application/json', data: JSON.stringify({ video_uuid: uuid }), success: () => refreshVideos(true) });
-            });
+            const name = $(this).data('name') || uuid;
+            window.sysConfirm('删除视频「' + name + '」？不可撤销，关联标注/文件将一并删除。', function() {
+                $.ajax({ url: '/deleteVideo', type: 'POST', contentType: 'application/json', data: JSON.stringify({ video_uuid: uuid }),
+                    success: function(res) { if (res.success) { window.sysAlert('已删除「' + name + '」。', 'success'); refreshVideos(true); } else showError(res.message || '删除失败'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '删除失败'); } });
+            }, {confirmText: '删除'});
         });
 
         $(document).on("click", ".btn-delete-dataset", function() {
             const uuid = $(this).data('uuid');
-            window.sysConfirm('CONFIRM DELETION: DATASET ARCHIVE?', function() {
-                $.ajax({ url: '/deleteDataset', type: 'POST', contentType: 'application/json', data: JSON.stringify({ dataset_uuid: uuid }), success: () => refreshDatasets(true) });
-            });
+            const name = $(this).data('name') || uuid;
+            window.sysConfirm('删除数据集「' + name + '」？不可撤销，关联标注/文件将一并删除。', function() {
+                $.ajax({ url: '/deleteDataset', type: 'POST', contentType: 'application/json', data: JSON.stringify({ dataset_uuid: uuid }),
+                    success: function(res) { if (res.success) { window.sysAlert('已删除「' + name + '」。', 'success'); refreshDatasets(true); } else showError(res.message || '删除失败'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '删除失败'); } });
+            }, {confirmText: '删除'});
         });
 
         $(document).on("click", ".btn-delete-model", function() {
             const uuid = $(this).data('uuid');
-            window.sysConfirm('CONFIRM DELETION: INFERENCE ENGINE?', function() {
-                $.ajax({ url: '/deleteModel', type: 'POST', contentType: 'application/json', data: JSON.stringify({ model_uuid: uuid }), success: () => refreshModels(true) });
-            });
+            const name = $(this).data('name') || uuid;
+            window.sysConfirm('删除模型「' + name + '」？不可撤销，关联标注/文件将一并删除。', function() {
+                $.ajax({ url: '/deleteModel', type: 'POST', contentType: 'application/json', data: JSON.stringify({ model_uuid: uuid }),
+                    success: function(res) { if (res.success) { window.sysAlert('已删除「' + name + '」。', 'success'); refreshModels(true); } else showError(res.message || '删除失败'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '删除失败'); } });
+            }, {confirmText: '删除'});
         });
 
         $(document).on("click", ".btn-delete-task", function() {
             const taskUuid = $(this).data('task-uuid');
             const videoUuid = $(this).data('video-uuid');
-            window.sysConfirm('REVOKE TASK ASSIGNMENT?', function() {
-                $.ajax({ url: '/deleteTask', type: 'POST', contentType: 'application/json', data: JSON.stringify({ task_uuid: taskUuid }), success: function() { refreshTasksInModal(videoUuid); } });
-            });
+            window.sysConfirm('撤销该任务分配？标注数据保留。', function() {
+                $.ajax({ url: '/deleteTask', type: 'POST', contentType: 'application/json', data: JSON.stringify({ task_uuid: taskUuid }),
+                    success: function(res) { if (res.success) refreshTasksInModal(videoUuid); else showError(res.message || '删除任务失败'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '删除任务失败'); } });
+            }, {confirmText: '撤销任务'});
         });
 
         $(document).on("click", ".btn-regenerate-dataset", function() {
             const uuid = $(this).data('uuid');
             window.sysConfirm('RECOMPILE DATASET? EXISTING FILES WILL BE OVERWRITTEN.', function() {
-                $.ajax({ url: '/regenerateDataset', type: 'POST', contentType: 'application/json', data: JSON.stringify({ dataset_uuid: uuid }), success: function(res) { if(res.success){ window.sysAlert('RECOMPILATION_STARTED.', 'success'); refreshDatasets(true); } else window.sysAlert(res.message, 'error'); } });
+                $.ajax({ url: '/regenerateDataset', type: 'POST', contentType: 'application/json', data: JSON.stringify({ dataset_uuid: uuid }),
+                    success: function(res) { if(res.success){ window.sysAlert('RECOMPILATION_STARTED.', 'success'); refreshDatasets(true); } else window.sysAlert(res.message, 'error'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '重编译失败'); } });
             });
         });
 
         $(document).on("click", ".btn-cancel-task", function() {
             const uuid = $(this).data('uuid');
             window.sysConfirm('ABORT CURRENT OPERATION?', function() {
-                $.ajax({ url: '/cancelTask', type: 'POST', contentType: 'application/json', data: JSON.stringify({ video_uuid: uuid }), success: function(res) { if(res.success){ window.sysAlert('ABORT_SIGNAL_SENT.', 'success'); refreshVideos(true); } else window.sysAlert(res.message, 'error'); } });
+                $.ajax({ url: '/cancelTask', type: 'POST', contentType: 'application/json', data: JSON.stringify({ video_uuid: uuid }),
+                    success: function(res) { if(res.success){ window.sysAlert('已发送取消信号，最终状态见列表。', 'info'); refreshVideos(true); setTimeout(() => refreshVideos(true), 3000); } else window.sysAlert(res.message, 'error'); },
+                    error: function(xhr) { showError((xhr.responseJSON && xhr.responseJSON.message) || '取消失败'); } });
             });
         });
 
+        window.loadLocalModelsStatus = loadLocalModelsStatus;
         function loadLocalModelsStatus() {
             const btn = $('#btn-refresh-models');
             const icon = btn.find('i');
-            icon.addClass('fa-spin');
+            icon.addClass('spin-animation');
             $('#local-model-table').hide();
             $('#local-model-loading').show();
             $('#local-model-tbody').empty();
@@ -3998,7 +4063,7 @@
                         if (m.present) {
                             statusHtml = `<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY</span>`;
                         } else if (m.download_status && m.download_status.status === 'downloading') {
-                            const pct = Math.max(5, m.download_status.percent || 5);
+                            const pct = Math.min(100, Math.max(0, m.download_status.percent || 0));
                             statusHtml = `
                                 <div id="dl-container-${m.id}" class="d-flex flex-column align-items-end w-100">
                                     <div class="small text-info font-monospace mb-1 dl-text-${m.id}" style="font-size: 0.65rem;">${m.download_status.progress || 'DOWNLOADING...'}</div>
@@ -4026,19 +4091,23 @@
 
                         html += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-primary">${m.engine}</td>
-                                <td class="align-middle text-main">${m.name}</td>
+                                <td class="align-middle font-weight-bold text-primary">${escapeHtml(m.engine)}</td>
+                                <td class="align-middle text-main">${escapeHtml(m.name)}</td>
                                 <td class="align-middle text-muted small font-monospace">${m.ext}${rareBadge}</td>
                                 <td class="align-middle text-info font-monospace">${sizeStr}</td>
-                                <td class="align-middle text-muted small">${m.purpose}</td>
+                                <td class="align-middle text-muted small">${escapeHtml(m.purpose)}</td>
                                 <td class="align-middle text-right" style="width: 220px;">${statusHtml}</td>
                             </tr>
                         `;
                     });
                     $('#local-model-tbody').html(html);
+                } else {
+                    $('#local-model-tbody').html('<tr><td colspan="6" class="text-center text-danger py-3">本地模型状态加载失败</td></tr>');
                 }
+            }).fail(function() {
+                $('#local-model-tbody').html('<tr><td colspan="6" class="text-center text-danger py-3">本地模型状态加载失败 <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="loadLocalModelsStatus()">重试</button></td></tr>');
             }).always(function() {
-                icon.removeClass('fa-spin');
+                icon.removeClass('spin-animation');
                 $('#local-model-loading').hide();
                 $('#local-model-table').fadeIn();
             });
@@ -4052,9 +4121,12 @@
         $(document).on('click', '.btn-download-model', function() {
             const btn = $(this);
             const modelId = btn.data('id');
+            if (btn.prop('disabled')) return;
+            const sizeTxt = btn.closest('tr').find('td').eq(3).text().trim();
+            if (!window.confirm('下载模型 ' + modelId + (sizeTxt && sizeTxt !== '--' ? '（' + sizeTxt + '）' : '（可能为 GB 级）') + '？')) return;
             const useMirror = $('#use-mirror-switch').is(':checked');
             
-            btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>STARTING...');
+            btn.prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>STARTING...');
             
             $.ajax({
                 url: '/api/local_models/download',
@@ -4088,7 +4160,7 @@
                     <div class="d-flex flex-column align-items-end w-100">
                         <div class="small text-info font-monospace mb-1 dl-text-${modelId}" style="font-size: 0.65rem;">CONNECTING...</div>
                         <div class="progress w-100" style="height: 6px; background: rgba(255,255,255,0.1); border-radius: 3px;">
-                            <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${modelId}" role="progressbar" style="width: 5%"></div>
+                            <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${modelId}" role="progressbar" style="width: 0%"></div>
                         </div>
                     </div>
                 `);
@@ -4103,13 +4175,13 @@
                         if (res.status.status === 'downloading') {
                             $(`.dl-text-${modelId}`).text(res.status.progress);
                             if (res.status.percent !== undefined) {
-                                $(`.dl-bar-${modelId}`).css('width', Math.max(5, res.status.percent) + '%');
+                                $(`.dl-bar-${modelId}`).css('width', Math.min(100, Math.max(0, res.status.percent)) + '%');
                             }
                             if (isThisMobilenet) {
-                                const badgeHtml = `<span class="badge badge-info font-monospace"><i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING</span>`;
+                                const badgeHtml = `<span class="badge badge-info font-monospace"><i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING</span>`;
                                 $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(badgeHtml);
                                 $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc')
-                                    .show().prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING...');
+                                    .show().prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING...');
                                 $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
                                     .text(res.status.progress || 'DOWNLOADING...');
                             }
@@ -4135,6 +4207,9 @@
                             }
                         }
                     }
+                }).fail(function() {
+                    clearInterval(activePolls[modelId]); delete activePolls[modelId];
+                    window.sysAlert('下载状态查询失败，已停止轮询，请刷新模型列表确认。', 'error');
                 });
             }, 800);
         }
@@ -4154,7 +4229,7 @@
                 const statusBadge = isReady ?
                     `<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY (${m.size_mb} MB)</span>` :
                     (isDownloading ?
-                        `<span class="badge badge-info font-monospace"><i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING</span>` :
+                        `<span class="badge badge-info font-monospace"><i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING</span>` :
                         (isError ?
                             `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">ERROR</span>` :
                             `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">NOT DOWNLOADED</span>`));
@@ -4166,7 +4241,7 @@
                     $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status')
                         .html('<span class="text-success"><i class="bi bi-check-circle mr-1"></i>Weights verified in checkpoints/mobilenet/</span>');
                 } else if (isDownloading) {
-                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').show().prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>DOWNLOADING...');
+                    $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc').show().prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING...');
                     const prog = (m && m.download_status && m.download_status.progress) ? m.download_status.progress : 'DOWNLOADING...';
                     $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status').text(prog);
                 } else if (isError) {
@@ -4209,7 +4284,7 @@
             const modelId = $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large';
             const useMirror = $('#use-mirror-switch').is(':checked');
             const btn = $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc');
-            btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>STARTING...');
+            btn.prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>STARTING...');
             $('#mobilenet-quick-download-status, #mobilenet-qc-quick-download-status').text('CONNECTING...');
 
             $.ajax({
@@ -4270,11 +4345,15 @@
             });
         }
 
+        let activeImportJob = null, activeBackupJob = null;
         function pollImportJob(jobUuid) {
+            activeImportJob = jobUuid;
             const $status = $('#import-job-status');
+            let tries = 0;
             const tick = function () {
+                if (++tries > 600) { $status.append($('<div class="text-warning mt-1">').text('轮询超时，任务可能仍在后台运行，请稍后刷新列表确认。')); return; }
                 $.get('/api/import_jobs/' + jobUuid, function (res) {
-                    if (!res.success) return;
+                    if (!res.success) { $status.append($('<div class="text-danger mt-1">').text('状态查询失败：' + (res.message || ''))); return; }
                     const job = res.job;
                     $status.text('[' + (job.status || '?') + '] ' + (job.status_message || ''));
                     if (job.status === 'COMPLETED') {
@@ -4283,12 +4362,19 @@
                             'Imported: ' + (r.video_count || 0) + ' project(s), ' +
                             (r.frames_imported || 0) + ' frames, ' + (r.objects || 0) + ' objects.'
                         ));
+                        if (r.warnings && r.warnings.length) $status.append($('<div class="text-warning mt-1">').text('警告：' + r.warnings.join(' ')));
+                        activeImportJob = null;
+                        $('#import-annotations-form button[type="submit"]').prop('disabled', false).html('START_IMPORT');
                         refreshVideos(true); refreshDatasets(true);
                     } else if (job.status === 'FAILED') {
+                        activeImportJob = null;
+                        $('#import-annotations-form button[type="submit"]').prop('disabled', false).html('START_IMPORT');
                         $status.append($('<div class="text-danger mt-1">').text(job.status_message || 'Import failed'));
                     } else {
                         setTimeout(tick, 1200);
                     }
+                }).fail(function () {
+                    $status.append($('<div class="text-danger mt-1">').text('状态查询失败（网络），已停止轮询；任务可能仍在运行。'));
                 });
             };
             tick();
@@ -4297,6 +4383,7 @@
         $('#importAnnotationsModal').on('show.bs.modal', function () {
             loadImportFormats();
             populateVideoSelect('#import-target-video', 'CREATE NEW PROJECT FROM IMPORTED MEDIA');
+            if (activeImportJob) $('#import-job-status').text('导入任务 ' + activeImportJob + ' 仍在运行…');
         });
 
         $('#import-archive').on('change', function () {
@@ -4306,6 +4393,11 @@
 
         $('#import-annotations-form').on('submit', function (e) {
             e.preventDefault();
+            const _archive0 = $('#import-archive')[0].files[0];
+            const _path0 = $('#import-source-path').val().trim();
+            if (_archive0 && _path0) { window.sysAlert('ZIP 与服务器路径只能填一个，请清空其一。', 'warning'); return; }
+            if (!_archive0 && !_path0) { window.sysAlert('请选择 ZIP 或填写服务器路径。', 'warning'); return; }
+            if ($('#import-merge-mode').val() === 'replace' && !window.confirm('REPLACE 将替换目标帧已有标注，不可撤销。确定？')) return;
             const $btn = $(this).find('button[type="submit"]');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span>IMPORTING...');
             $('#import-job-status').empty();
@@ -4313,7 +4405,7 @@
             const common = {
                 format: $('#import-format').val(),
                 target_video_uuid: $('#import-target-video').val() || '',
-                merge_mode: $('#import-merge-mode').val() || 'replace',
+                merge_mode: $('#import-merge-mode').val() || 'merge',
                 project_name: $('#import-project-name').val() || '',
                 frame_offset: parseInt($('#import-frame-offset').val()) || 0,
                 max_frames: parseInt($('#import-max-frames').val()) || 0
@@ -4324,8 +4416,8 @@
                     pollImportJob(res.job_uuid);
                 } else {
                     $('#import-job-status').empty().append($('<span class="text-danger">').text((res && res.message) || 'Import failed'));
+                    $btn.prop('disabled', false).html('START_IMPORT');
                 }
-                $btn.prop('disabled', false).html('START_IMPORT');
             };
             if (archive) {
                 const fd = new FormData();
@@ -4341,45 +4433,55 @@
         function refreshBackupList() {
             $.get('/api/backups', function (res) {
                 const $list = $('#backup-list').empty();
-                if (!res.success || !(res.backups || []).length) {
-                    $list.text('No backups yet.');
+                if (!res.success) { $list.html('<span class="text-danger">备份列表加载失败</span>'); return; }
+                if (!(res.backups || []).length) {
+                    $list.text('No backups yet. 暂无备份，用左侧表单创建。');
                     return;
                 }
                 res.backups.forEach(function (b) {
                     const $row = $('<div class="d-flex justify-content-between align-items-center border-bottom py-1">');
                     const $info = $('<div class="text-truncate mr-2">');
                     $info.append($('<div class="font-weight-bold text-main">').text(b.description || b.scope));
+                    const _date = b.created_at ? new Date(b.created_at).toLocaleString() : (b.create_time_ms ? new Date(b.create_time_ms).toLocaleString() : '');
                     $info.append($('<div class="text-muted" style="font-size:0.72rem;">').text(
-                        (b.scope || '') + ' · ' + (b.status || '') + ' · ' + (b.file_size ? (b.file_size / 1048576).toFixed(2) + ' MB' : '-')));
+                        (b.scope || '') + ' · ' + (b.status || '') + ' · ' + (b.file_size ? (b.file_size / 1048576).toFixed(2) + ' MB' : '-') + (_date ? ' · ' + _date : '') + (b.status_message ? ' · ' + b.status_message : '')));
                     $row.append($info);
                     const $actions = $('<div class="flex-shrink-0">');
                     if (b.status === 'READY' || b.status === 'RESTORED') {
-                        $actions.append($('<a class="btn btn-xs btn-outline-success mr-1" target="_blank">').attr('href', '/api/backup/' + b.backup_uuid + '/download').text('DL'));
-                        $actions.append($('<button class="btn btn-xs btn-outline-info mr-1 btn-restore-archive">').attr('data-uuid', b.backup_uuid).text('RESTORE'));
+                        $actions.append($('<a class="btn btn-xs btn-outline-success mr-1" target="_blank">').attr('href', '/api/backup/' + b.backup_uuid + '/download').text('Download 下载'));
+                        $actions.append($('<button class="btn btn-xs btn-outline-danger mr-1 btn-restore-archive">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('RESTORE 恢复'));
                     }
-                    $actions.append($('<button class="btn btn-xs btn-outline-danger btn-delete-backup">').attr('data-uuid', b.backup_uuid).text('X'));
+                    $actions.append($('<button class="btn btn-xs btn-outline-danger btn-delete-backup">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('Delete 删除'));
                     $row.append($actions);
                     $list.append($row);
                 });
-            });
+            }).fail(function () { $('#backup-list').html('<span class="text-danger">备份列表加载失败（不是没有备份）</span>'); });
         }
 
         function pollBackup(backupUuid, label) {
+            activeBackupJob = backupUuid;
             const $status = label === 'restore' ? $('#restore-status') : $('#backup-create-status');
+            let tries = 0;
+            const finish = function () { activeBackupJob = null; $('#btn-create-backup, #btn-restore-upload, .btn-restore-archive').prop('disabled', false); };
             const tick = function () {
+                if (++tries > 900) { $status.append($('<div class="text-warning">').text('轮询超时，任务可能仍在后台运行。')); finish(); return; }
                 $.get('/api/backup/' + backupUuid, function (res) {
-                    if (!res.success) return;
+                    if (!res.success) { $status.append($('<div class="text-danger">').text('状态查询失败：' + (res.message || ''))); finish(); return; }
                     const b = res.backup;
                     $status.text('[' + (b.status || '?') + '] ' + (b.status_message || ''));
                     if (b.status === 'READY') {
-                        refreshBackupList();
+                        finish(); refreshBackupList();
                     } else if (b.status === 'RESTORED') {
+                        finish(); window.sysAlert('备份恢复完成。', 'success');
                         refreshBackupList(); refreshVideos(true); refreshDatasets(true);
                     } else if (b.status === 'FAILED') {
+                        finish();
                         $status.append($('<div class="text-danger">').text(b.status_message || 'Backup job failed'));
                     } else {
                         setTimeout(tick, 1200);
                     }
+                }).fail(function () {
+                    $status.append($('<div class="text-danger">').text('状态查询失败（网络），已停止轮询。')); finish();
                 });
             };
             tick();
@@ -4396,9 +4498,17 @@
             $('#backup-video-select-group').toggle(val === 'project');
         });
 
+        $('#backup-videos').on('change', function () {
+            const n = ($(this).val() || []).length;
+            $('#backup-video-count').text(n ? '（已选 ' + n + ' 个）' : '（未选 = 全部）');
+        });
         $('#btn-create-backup').on('click', function () {
-            const $btn = $(this).prop('disabled', true);
             const scope = $('#backup-scope').val();
+            if (scope === 'task' && !$('#backup-task-uuid').val().trim()) { window.sysAlert('TASK 范围必须填任务 UUID。', 'warning'); return; }
+            if (scope === 'project' && !($('#backup-videos').val() || []).length
+                && !window.confirm('未选视频 = 备份全部视频，确定？')) return;
+            if (scope === 'workspace' && !window.confirm('WORKSPACE 备份包含全部数据（含用户/设置），确定？')) return;
+            const $btn = $(this).prop('disabled', true);
             const payload = {
                 scope: scope,
                 media_mode: $('#backup-media-mode').val(),
@@ -4415,8 +4525,8 @@
                         pollBackup(res.backup_uuid, 'backup');
                     } else {
                         $('#backup-create-status').empty().append($('<span class="text-danger">').text(res.message || 'Backup failed'));
+                        $btn.prop('disabled', false);
                     }
-                    $btn.prop('disabled', false);
                 },
                 error: function (xhr) {
                     $('#backup-create-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Backup request failed'));
@@ -4427,13 +4537,26 @@
 
         $(document).on('click', '.btn-delete-backup', function () {
             const uuid = $(this).data('uuid');
-            window.sysConfirm('Delete backup ' + uuid + '?', function () {
-                $.ajax({ url: '/api/backup/' + uuid, type: 'DELETE', success: refreshBackupList });
-            });
+            const name = $(this).data('name') || uuid;
+            window.sysConfirm('删除备份「' + name + '」？不可撤销。', function () {
+                $.ajax({ url: '/api/backup/' + uuid, type: 'DELETE',
+                    success: function (res) { if (res.success) refreshBackupList(); else window.sysAlert(res.message || '删除备份失败', 'error'); },
+                    error: function (xhr) { window.sysAlert((xhr.responseJSON && xhr.responseJSON.message) || '删除备份失败', 'error'); } });
+            }, {confirmText: '删除备份'});
         });
 
+        function confirmRestore(what, cb) {
+            const policy = $('#restore-conflict-policy').val();
+            const policyTxt = policy === 'overwrite' ? 'OVERWRITE：将覆盖同 UUID 的现有数据！' : (policy === 'skip' ? 'SKIP：跳过已存在的数据' : 'DUPLICATE：复制为新 UUID，与现有数据并存');
+            let msg = '确认恢复备份「' + what + '」？冲突策略：' + policyTxt;
+            if (!$('#restore-verify-checksums').is(':checked')) msg += ' ⚠ 未勾选校验和验证，损坏的备份也可能写入。';
+            window.sysConfirm(msg, cb, {confirmText: '确认恢复'});
+        }
         $(document).on('click', '.btn-restore-archive', function () {
             const uuid = $(this).data('uuid');
+            const $btn = $(this);
+            confirmRestore($(this).data('name') || uuid, function () {
+            $btn.prop('disabled', true);
             $('#restore-status').text('Restoring ' + uuid + '...');
             $.ajax({
                 url: '/api/backup/' + uuid + '/restore', type: 'POST', contentType: 'application/json',
@@ -4442,7 +4565,8 @@
                     if (res.success) pollBackup(uuid, 'restore');
                     else $('#restore-status').empty().append($('<span class="text-danger">').text(res.message || 'Restore failed'));
                 },
-                error: function (xhr) { $('#restore-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Restore failed')); }
+                error: function (xhr) { $('#restore-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Restore failed')); $btn.prop('disabled', false); }
+            });
             });
         });
 
@@ -4453,8 +4577,10 @@
 
         $('#btn-restore-upload').on('click', function () {
             const file = $('#restore-archive')[0].files[0];
-            if (!file) { window.sysAlert('Select a backup ZIP first.', 'error'); return; }
-            const $btn = $(this).prop('disabled', true);
+            if (!file) { window.sysAlert('请先选择备份 ZIP。', 'error'); return; }
+            const $btn0 = $(this);
+            confirmRestore(file.name, function () {
+            const $btn = $btn0.prop('disabled', true);
             const fd = new FormData();
             fd.append('archive', file);
             fd.append('conflict_policy', $('#restore-conflict-policy').val());
@@ -4469,12 +4595,13 @@
                     } else {
                         $('#restore-status').empty().append($('<span class="text-danger">').text(res.message || 'Restore failed'));
                     }
-                    $btn.prop('disabled', false);
+                    if (!res.success) $btn.prop('disabled', false);
                 },
                 error: function (xhr) {
                     $('#restore-status').empty().append($('<span class="text-danger">').text((xhr.responseJSON && xhr.responseJSON.message) || 'Restore request failed'));
                     $btn.prop('disabled', false);
                 }
+            });
             });
         });
 

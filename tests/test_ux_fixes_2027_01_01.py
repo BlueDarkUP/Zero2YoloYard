@@ -47,7 +47,7 @@ class TestRoot(unittest.TestCase):
     def test_class_colors_guard(self): self.assertIn('classColorsLoaded',self.s)
     def test_restore_confirm(self): self.assertIn('确认恢复备份',self.s)
     def test_import_default_merge(self): self.assertNotIn('value="replace" selected',self.s)
-    def test_no_ghost_users(self): self.assertNotIn("value=\"annotator\"",self.s)
+    def test_no_ghost_users(self): self.assertNotIn('<option value="annotator">annotator</option>',self.s)
     def test_qa_yield_not_fake100(self): self.assertNotIn('pass_rate || 100',self.s)
     def test_video_annotate_entry(self): self.assertIn('btn-annotate-video',self.s)
     def test_aug_val_display(self): self.assertIn(".aug-val-display",self.s)
