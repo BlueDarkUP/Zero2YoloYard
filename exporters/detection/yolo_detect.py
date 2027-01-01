@@ -206,7 +206,8 @@ def build_augmentation_pipeline_for_keypoints(options):
     return A.Compose(transforms, keypoint_params=A.KeypointParams(format='xy', label_fields=['keypoint_labels'], remove_invisible=False))
 
 def process_frame_worker(args):
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args
+    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+    _image_format = args[5] if len(args) > 5 else None
 
     augment_pipeline = None
     is_augmented = frame_info.get("type") == "augmented"
@@ -283,7 +284,7 @@ def process_frame_worker(args):
             bboxes_aug_yolo = [(class_indices[i], *box) for i, box in enumerate(yolo_bboxes)]
 
         final_image_bgr = cv2.cvtColor(image_aug_rgb, cv2.COLOR_RGB2BGR)
-        output_image_path = os.path.join(target_img_dir, base_filename + export_image_extension())
+        output_image_path = os.path.join(target_img_dir, base_filename + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         write_export_image(output_image_path, final_image_bgr)
 
         yolo_content_lines = [f"{class_id} {x:.6f} {y:.6f} {w:.6f} {h:.6f}" for class_id, x, y, w, h in bboxes_aug_yolo]
@@ -346,7 +347,7 @@ class YoloDetectionExporter(BaseExporter):
         for split_name, split_data in [('train', train_data), ('val', val_data), ('test', test_data)]:
             img_dir, lbl_dir = dir_map[split_name]
             for frame_info in split_data:
-                all_tasks.append((frame_info, img_dir, lbl_dir, class_map, augmentation_options))
+                all_tasks.append((frame_info, img_dir, lbl_dir, class_map, augmentation_options, export_image_extension(options)[1:]))
 
         settings = settings_manager.load_settings()
         max_workers_setting = settings.get('max_workers', 8)

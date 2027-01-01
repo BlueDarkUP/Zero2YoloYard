@@ -22,7 +22,8 @@ except ImportError:
 
 
 def process_seg_frame_worker(args):
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args
+    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+    _image_format = args[5] if len(args) > 5 else None
 
     is_augmented = frame_info.get("type") == "augmented"
     augment_pipeline = None
@@ -39,7 +40,7 @@ def process_seg_frame_worker(args):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
             return None
 
-        dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension())
+        dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         txt_filename = f"{base_filename}.txt"
         dst_lbl_path = os.path.join(target_lbl_dir, txt_filename)
 
@@ -174,7 +175,7 @@ class YoloSegmentationExporter(BaseExporter):
         for split_name, split_data in [('train', train_data), ('val', val_data), ('test', test_data)]:
             img_dir, lbl_dir = dir_map[split_name]
             for frame_info in split_data:
-                all_tasks.append((frame_info, img_dir, lbl_dir, class_map, augmentation_options))
+                all_tasks.append((frame_info, img_dir, lbl_dir, class_map, augmentation_options, export_image_extension(options)[1:]))
 
         settings = settings_manager.load_settings()
         max_workers_setting = settings.get('max_workers', 8)

@@ -394,7 +394,16 @@ class AnnotationCore {
         if (badge.className !== cls) badge.className = cls;
         if (badge.textContent !== m[1]) badge.textContent = m[1];
         const saveBtn = document.getElementById('save-bboxes');
-        if (saveBtn) saveBtn.disabled = (worst === 'saving' || worst === 'queued');
+        if (saveBtn) {
+            saveBtn.disabled = (worst === 'saving' || worst === 'queued');
+            saveBtn.classList.toggle('btn-danger', worst === 'failed' || worst === 'conflict');
+            saveBtn.classList.toggle('btn-primary', !(worst === 'failed' || worst === 'conflict'));
+            const label = (worst === 'failed' || worst === 'conflict') ? 'Retry Save' : 'Save Changes';
+            const html = (worst === 'saving' || worst === 'queued')
+                ? '<span class="spinner-border spinner-border-sm mr-1"></span>' + label
+                : (worst === 'dirty' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>' + label : label);
+            if (saveBtn.innerHTML !== html) saveBtn.innerHTML = html;
+        }
     }
 
     loadFrame(frameNumber, imageUrl) {

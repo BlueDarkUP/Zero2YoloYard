@@ -296,7 +296,7 @@
         .sys-floating-scrollbar:hover .sys-scrollbar-thumb,
         .sys-floating-scrollbar.is-hovered .sys-scrollbar-thumb,
         .sys-floating-scrollbar.is-dragging .sys-scrollbar-thumb {
-            width: 8px;
+            width: 6px;
             right: 2px;
         }
 
@@ -324,7 +324,7 @@
 </head>
 <body class="d-flex flex-column min-vh-100">
 
-    <nav class="navbar navbar-expand-lg py-2 px-3 border-bottom fixed-top">
+    <nav class="navbar navbar-expand-lg py-2 border-bottom fixed-top" style="padding-left:16px;padding-right:16px;">
         <a class="navbar-brand d-flex align-items-center" href="/">
             <i class="bi bi-bounding-box mr-3 navbar-brand-icon"></i>
             <div class="d-flex flex-column justify-content-center">
@@ -361,7 +361,7 @@
                             <span class="text-muted font-monospace" style="font-size: 0.6rem; text-transform: uppercase;">{{ current_user.role }}</span>
                         </div>
                     </button>
-                    <div class="dropdown-menu dropdown-menu-right shadow-lg" aria-labelledby="userNavDropdown" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); min-width: 212px;">
+                    <div class="dropdown-menu dropdown-menu-right shadow-lg" aria-labelledby="userNavDropdown" style="padding:6px;background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); min-width: 212px;">
                         <div class="px-3 py-2 border-bottom" style="border-color: var(--border-color) !important;">
                             <div class="font-weight-bold text-main" style="font-size: 0.84rem;">{{ current_user.display_name or current_user.username }}</div>
                             <div class="small text-muted font-monospace mt-1" style="font-size: 0.68rem;">
@@ -375,22 +375,22 @@
                                 {% endif %}
                             </div>
                         </div>
-                        <a class="dropdown-item d-flex align-items-center text-main" href="/#qa-review" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/#qa-review" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-clipboard-check mr-2 text-info"></i> QA Review Hub
                         </a>
                         {% if current_user.role == 'admin' %}
-                        <a class="dropdown-item d-flex align-items-center text-main" href="/#team" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/#team" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-people mr-2 text-primary"></i> Team Management
                         </a>
                         {% endif %}
                         <div class="dropdown-divider my-1" style="border-color: var(--border-color) !important;"></div>
-                        <a class="dropdown-item d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
                         </a>
-                        <a class="dropdown-item d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User
                         </a>
-                        <a class="dropdown-item d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
                         </a>
                     </div>
@@ -689,9 +689,8 @@
             const _origFetch = window.fetch.bind(window);
             window.fetch = function() {
                 return _origFetch.apply(null, arguments).then(function(resp) {
-                    if (resp && resp.status === 401 && !String(arguments[0]).includes('/api/auth/')) {
-                        const m = document.getElementById('sysSessionExpiredModal');
-                        if (m && window.jQuery) window.jQuery(m).modal('show');
+                    if (resp && resp.status === 401 && !String(arguments[0]).includes('/api/auth/') && window.__z2yShowSessionExpired) {
+                        window.__z2yShowSessionExpired();
                     }
                     return resp;
                 });
@@ -702,7 +701,7 @@
     <div class="modal fade" id="sysConfirmModal" tabindex="-1" role="dialog">
         <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
             <div class="modal-content">
-                <div class="modal-body text-center" style="padding: 1.75rem 1.75rem 0.5rem;">
+                <div class="modal-body text-center" style="padding:20px 20px 8px;">
                     <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:var(--color-danger-bg);border:1px solid var(--color-danger-border);">
                         <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.45rem;line-height:1;"></i>
                     </span>
@@ -934,6 +933,7 @@
             $('#sysPromptModal').one('shown.bs.modal', function() { $('#sysPromptInput').focus().select(); });
             let promptSettled = false;
             const submit = function() {
+                if (promptSettled) return false;
                 const val = $('#sysPromptInput').val();
                 if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').addClass('is-invalid').focus(); window.sysAlert('Please enter a value.', 'warning'); return false; }
                 $('#sysPromptInput').removeClass('is-invalid'); promptSettled = true;

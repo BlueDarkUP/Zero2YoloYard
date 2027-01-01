@@ -594,6 +594,15 @@ def validate_settings_delta(delta):
         elif key == 'export_image_format':
             if value not in ('jpg', 'png', 'webp'):
                 return "Invalid value for 'export_image_format': must be jpg, png, or webp."
+        elif key == 'video_ingest_mode':
+            if value not in ('indexed', 'frames'):
+                return "Invalid value for 'video_ingest_mode': must be indexed or frames."
+        elif key in ('hf_mirror_domain', 'github_mirror_prefix', 'http_proxy', 'https_proxy'):
+            if not isinstance(value, str) or (value.strip() and not re.match(r'^https?://[^\s/]+(?::\d+)?(?:/[^\s]*)?$', value.strip())):
+                return f"Invalid value for '{key}': must be empty or an http(s) URL."
+        elif key == 'export_default_format':
+            if not isinstance(value, str) or not re.match(r'^[A-Za-z0-9_\-]{1,64}$', value):
+                return "Invalid value for 'export_default_format': must be a format key."
         elif isinstance(default, str):
             if not isinstance(value, str):
                 return f"Invalid value for '{key}': must be a string."

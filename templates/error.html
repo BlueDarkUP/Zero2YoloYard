@@ -3,13 +3,14 @@
 <div class="d-flex align-items-center justify-content-center" style="min-height:calc(100vh - 72px);padding:24px 16px;">
   <div class="card" style="width:100%;max-width:440px;background:var(--bg-surface);border:1px solid var(--border-highlight);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);">
     <div class="card-body text-center" style="padding:28px 24px;">
-      <div class="font-monospace font-weight-bold" style="font-size:32px;color:var(--color-primary);">{{ code }}</div>
-      <h1 class="font-weight-bold text-main" style="font-size:18px;margin:8px 0;">{{ title }}</h1>
-      <p class="text-secondary" style="font-size:13px;line-height:1.55;">{{ message }}</p>
+      {% if code == 403 %}<i class="bi bi-shield-lock" style="font-size:28px;color:var(--color-warning-text);"></i>{% endif %}
+      <div class="font-monospace font-weight-bold" style="font-size:32px;color:{% if code >= 500 %}var(--color-danger-text){% elif code == 404 %}var(--text-muted){% else %}var(--color-warning-text){% endif %};">{{ code }}</div>
+      <h1 class="font-weight-bold text-main" style="font-size:16px;margin:8px 0;">{{ title }}</h1>
+      <p class="text-secondary" style="font-size:12px;line-height:1.55;">{{ message }}{% if code == 403 %} This area requires a higher role (admin/reviewer).{% endif %}</p>
       <div class="d-flex justify-content-center" style="gap:8px;margin-top:18px;">
         <button type="button" class="btn btn-outline-secondary" onclick="history.back()">Go Back</button>
         <a class="btn btn-primary" href="/">Projects Overview</a>
-        {% if code >= 500 %}<button type="button" class="btn btn-outline-primary" onclick="location.reload()">Retry</button>{% endif %}
+        {% if code >= 500 %}<button type="button" class="btn btn-outline-danger" onclick="location.reload()">Retry</button>{% endif %}
       </div>
     </div>
   </div>

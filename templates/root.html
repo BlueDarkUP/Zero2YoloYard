@@ -2669,7 +2669,7 @@
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
                                 </button>
-                                ${CURRENT_ROLE === 'annotator' ? '' : `<button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteQaTask('${t.task_uuid}')" title="Delete Task"><i class="bi bi-trash"></i></button>`}
+                                ${CURRENT_ROLE !== 'admin' ? '' : `<button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteQaTask('${t.task_uuid}')" title="Delete Task"><i class="bi bi-trash"></i></button>`}
                             </div>
                         </td>
                     </tr>
@@ -4098,7 +4098,7 @@
             $('#task-end-frame').attr('max', frameCount - 1);
 
             refreshTasksInModal(videoUuid);
-            $.get('/api/users', function(res) {
+            if (CURRENT_ROLE !== 'annotator') $.get('/api/users', function(res) {
                 const $sel = $('#task-assigned-to').empty().append('<option value="">Select annotator...</option>');
                 if (res.success) (res.users || []).filter(u => u.is_active).forEach(u => {
                     $sel.append($('<option>').val(u.username).text((u.display_name || u.username) + ' (@' + u.username + ')'));
@@ -4108,6 +4108,7 @@
             $('#manageTasksModal').modal('show');
         });
 
+        window.refreshTasksInModal = refreshTasksInModal;
         function refreshTasksInModal(videoUuid) {
             const taskListBody = $('#task-list-in-modal');
             taskListBody.html('<tr><td colspan="4" class="text-center text-muted"><span class="spinner-border spinner-border-sm"></span> RETRIEVING_DATA...</td></tr>');
@@ -4129,7 +4130,7 @@
                         taskListBody.append(row);
                     });
                 } else if (data.success) {
-                    taskListBody.html('<tr><td colspan="4" class="text-center text-muted p-3 font-monospace">NO_ACTIVE_TASKS</td></tr>');
+                    taskListBody.html('<tr><td colspan="4" class="text-center text-muted p-3 font-monospace">NO_ACTIVE_TASKS' + (CURRENT_ROLE === 'annotator' ? '' : ' — assign one with the form below') + '</td></tr>');
                 } else {
                     taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">Failed to load tasks <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshTasksInModal(\'' + videoUuid + '\')">Retry</button></td></tr>');
                 }
@@ -4695,6 +4696,7 @@
             }
         });
 
+        window.refreshBackupList = refreshBackupList;
         function refreshBackupList() {
             $.get('/api/backups', function (res) {
                 const $list = $('#backup-list').empty();

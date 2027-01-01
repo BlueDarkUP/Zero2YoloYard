@@ -101,7 +101,8 @@ def build_semantic_aug_pipeline(options):
 
 
 def process_semantic_frame_worker(args):
-    frame_info, target_img_dir, target_mask_dir, class_map, augmentation_options = args
+    frame_info, target_img_dir, target_mask_dir, class_map, augmentation_options = args[:5]
+    _image_format = args[5] if len(args) > 5 else None
     try:
         is_augmented = frame_info.get("type") == "augmented"
         base_filename = (
@@ -110,7 +111,7 @@ def process_semantic_frame_worker(args):
             else f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
         )
 
-        dst_img_path = os.path.join(target_img_dir, base_filename + export_image_extension())
+        dst_img_path = os.path.join(target_img_dir, base_filename + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         dst_mask_path = os.path.join(target_mask_dir, base_filename + '.png')
 
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
@@ -220,7 +221,7 @@ class SemanticMaskExporter(BaseExporter):
         for split_name, split_data in [('train', train_data), ('val', val_data), ('test', test_data)]:
             img_dir, mask_dir = dir_map[split_name]
             for frame_info in split_data:
-                all_tasks.append((frame_info, img_dir, mask_dir, class_map, augmentation_options))
+                all_tasks.append((frame_info, img_dir, mask_dir, class_map, augmentation_options, export_image_extension(options)[1:]))
 
         settings = settings_manager.load_settings()
         max_workers = int(settings.get('export_cpu_workers', os.cpu_count() or 4))

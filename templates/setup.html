@@ -734,7 +734,7 @@ $(document).ready(function() {
     }
     $('.preset-card').on('click', function() { selectPresetCard($(this), true); });
     $('.preset-card').on('keydown', function(e) {
-        if (!e.isComposing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectPresetCard($(this), true); }
+        if (!e.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectPresetCard($(this), true); }
     });
 
     function applyPreset(presetKey) {
@@ -881,7 +881,7 @@ $(document).ready(function() {
     $('#wizard-form').on('change input', 'select, input', saveDraft);
     // Enter = next step, never implicit submit before review.
     $('#wizard-form').on('keydown', function(e) {
-        if (e.key === 'Enter' && !e.isComposing && currentStep < 5 && e.target.tagName !== 'BUTTON') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && currentStep < 5 && e.target.tagName !== 'BUTTON') {
             e.preventDefault(); goToStep(currentStep + 1);
         }
     });

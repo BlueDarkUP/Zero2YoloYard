@@ -23,7 +23,8 @@ except ImportError:
 
 def process_obb_frame_worker(args):
     """Worker function for processing a single OBB frame (original or augmented)."""
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args
+    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+    _image_format = args[5] if len(args) > 5 else None
 
     is_augmented = frame_info.get("type") == "augmented"
     augment_pipeline = None
@@ -40,7 +41,7 @@ def process_obb_frame_worker(args):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
             return None
 
-        dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension())
+        dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         txt_filename = f"{base_filename}.txt"
         dst_lbl_path = os.path.join(target_lbl_dir, txt_filename)
 
@@ -205,7 +206,7 @@ class YoloObbExporter(BaseExporter):
         # 2. Augment train frames if enabled
         train_tasks = []
         for f in raw_train:
-            train_tasks.append((f, dirs["train"][0], dirs["train"][1], class_map, None))
+            train_tasks.append((f, dirs["train"][0], dirs["train"][1], class_map, None, export_image_extension(options)[1:]))
 
         if augmentation_options and augmentation_options.get("enabled", False):
             mult = int(augmentation_options.get("multiply_factor", 3))
@@ -216,10 +217,10 @@ class YoloObbExporter(BaseExporter):
                     aug_frame_info = dict(f)
                     aug_frame_info["type"] = "augmented"
                     aug_frame_info["augmented_id"] = f"{f['video_uuid']}_{f['frame_number']:05d}_aug_{aug_i}"
-                    train_tasks.append((aug_frame_info, dirs["train"][0], dirs["train"][1], class_map, augmentation_options))
+                    train_tasks.append((aug_frame_info, dirs["train"][0], dirs["train"][1], class_map, augmentation_options, export_image_extension(options)[1:]))
 
-        val_tasks = [(f, dirs["val"][0], dirs["val"][1], class_map, None) for f in raw_val]
-        test_tasks = [(f, dirs["test"][0], dirs["test"][1], class_map, None) for f in raw_test]
+        val_tasks = [(f, dirs["val"][0], dirs["val"][1], class_map, None, export_image_extension(options)[1:]) for f in raw_val]
+        test_tasks = [(f, dirs["test"][0], dirs["test"][1], class_map, None, export_image_extension(options)[1:]) for f in raw_test]
 
         all_tasks = train_tasks + val_tasks + test_tasks
         total_tasks = len(all_tasks)

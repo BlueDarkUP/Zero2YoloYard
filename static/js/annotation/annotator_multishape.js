@@ -21,13 +21,13 @@ class MultiShapeAnnotator {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
             if (window.__z2yCKeyPressed && String(e.key || '').toLowerCase() === 'c') return;
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
                 this.finishCurrent(true);
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
                 this.cancelCurrent();
-            } else if (e.key === 'Delete' || e.key === 'Backspace') {
+            } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.core.selectedObjectId) {
                     e.preventDefault();
                     this.deleteSelected();

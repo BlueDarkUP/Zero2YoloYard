@@ -506,12 +506,12 @@ class PoseAnnotator {
                 if (self.isFreeformAdding) { self.finishFreeformAdding(); return; }
             }
 
-            if (e.key === 'Delete' || e.key === 'Backspace') {
+            if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 self.deleteSelection();
                 return;
             }
 
-            if (['0', '1', '2'].includes(e.key) && self.selectedKeypointIndex !== null) {
+            if (['0', '1', '2'].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && self.selectedKeypointIndex !== null) { e.stopPropagation();
                 e.preventDefault();
                 self.setSelectedKeypointVisibility(parseInt(e.key));
             }

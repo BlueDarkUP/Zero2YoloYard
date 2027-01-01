@@ -773,7 +773,7 @@ $(document).ready(function() {
 
         if (health && health.health_score !== undefined) {
             const scoreColor = health.health_score >= 90 ? 'var(--color-success)' : (health.health_score >= 75 ? 'var(--color-primary)' : (health.health_score >= 60 ? 'var(--color-warning)' : 'var(--color-danger)'));
-            const badgeBg = health.health_score >= 90 ? 'rgba(74, 222, 128, 0.15)' : (health.health_score >= 75 ? 'rgba(56, 189, 248, 0.15)' : (health.health_score >= 60 ? 'rgba(251, 191, 36, 0.15)' : 'rgba(239, 68, 68, 0.15)'));
+            const badgeBg = health.health_score >= 90 ? 'var(--color-success-bg)' : (health.health_score >= 75 ? 'var(--color-info-bg)' : (health.health_score >= 60 ? 'var(--color-warning-bg)' : 'var(--color-danger-bg)'));
             
             let checklistHtml = '';
             if (health.checklist && health.checklist.length > 0) {
@@ -813,7 +813,7 @@ $(document).ready(function() {
                     <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center pb-2 border-bottom" style="border-color: var(--border-color) !important; gap: 15px;">
                         <div class="d-flex align-items-center" style="gap: 15px;">
                             <div class="text-center p-2 rounded" style="background: ${badgeBg}; border: 1px solid ${scoreColor}; min-width: 90px;">
-                                <div style="font-family: 'JetBrains Mono', monospace; font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; color: ${scoreColor}; line-height: 1;">${health.health_score}</div>
+                                <div style="font-family: 'JetBrains Mono', monospace; font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; color: ${scoreColor}; line-height: 1;">${health.health_score}</div>
                                 <div class="small font-monospace font-weight-bold" style="color: ${scoreColor}; font-size: 0.7rem;">GRADE ${esc(health.grade)}</div>
                             </div>
                             <div>
@@ -1047,7 +1047,7 @@ $(document).ready(function() {
 
     $('#gallery-load-more').on('click', renderNextBatch);
     $(document).on('keydown', '.aug-preview-source-img', function(e) {
-        if (!e.isComposing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $(this).trigger('click'); }
+        if (!e.isComposing && e.keyCode !== 229 && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $(this).trigger('click'); }
     });
     // Infinite Scroll trigger
     $('#gallery').on('scroll', function() {

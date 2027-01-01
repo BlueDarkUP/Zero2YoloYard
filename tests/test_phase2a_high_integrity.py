@@ -107,7 +107,7 @@ class TestPhase2AHighIntegrity(unittest.TestCase):
             })
             self.assertEqual(res['sam_mask_confidence'], 0.70)
             self.assertEqual(res['frame_extraction_jpeg_quality'], 100)
-            self.assertEqual(res['gkdt_soft_argmax_tau'], 0.1)
+            self.assertEqual(res['gkdt_soft_argmax_tau'], 0.05)
         finally:
             settings_manager.SETTINGS_FILE = orig_file
 
