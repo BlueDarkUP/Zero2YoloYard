@@ -526,6 +526,7 @@ console.log(JSON.stringify({
             self.assertEqual(res.status_code, 400, f"Nested string NaN accepted: {p}")
 
         # Seed NaN directly in DB and verify dataset export sanitizes it instead of writing 'nan'
+        database.add_class_label('car', video_uuid=vu)
         with database.engine.begin() as conn:
             conn.execute(database.text(
                 "UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :vu AND frame_number = 0"
@@ -1127,19 +1128,27 @@ await new Promise(r => setTimeout(r, 20));
 const keptInThen = core.annotations.objects.some(o => o.id === 'inflight_edit');
 const loadedAfterThen = core._getFrameState(0).loaded;
 
-// Second fetchAnnotations must NOT overwrite the preserved edit
+// Preserved edit must be immediately saveable (BEFORE any second fetch) and keep _preDismissVersion (1) for CAS
+let savePosts = 0;
+let sentExpectedVer = null;
+let sentHasInflight = false;
+sandbox.fetch = async (_url, opts) => {
+  savePosts++;
+  const body = JSON.parse((opts && opts.body) || '{}');
+  sentExpectedVer = body.expected_version;
+  sentHasInflight = String(body.annotations_json || '').includes('inflight_edit');
+  return { ok: true, status: 200, json: async () => ({ success: true, version: 3 }) };
+};
+const saveRes = await core.saveAnnotations(false);
+const saveableAfterThen = Boolean(saveRes && !saveRes.blocked && savePosts === 1 && sentHasInflight && sentExpectedVer === 1);
+
+// Second fetchAnnotations (when clean after save) or while dirty must NOT overwrite
 sandbox.fetch = async () => ({
   ok: true, status: 200,
   json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } })
 });
 await core.fetchAnnotations();
 const keptAfterSecondFetch = core.annotations.objects.some(o => o.id === 'inflight_edit');
-
-// Preserved edit must be immediately saveable (not blocked)
-let savePosts = 0;
-sandbox.fetch = async () => { savePosts++; return { ok: true, status: 200, json: async () => ({ success: true, version: 3 }) }; };
-const saveRes = await core.saveAnnotations(false);
-const saveableAfterThen = Boolean(saveRes && !saveRes.blocked && savePosts === 1);
 
 // Also test fetchAnnotations 500 error while in-memory edit was made in flight
 let rejectOr500;
@@ -1250,31 +1259,66 @@ console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, 
         vu = self._mk_video(frames=2, annotation_type='obb')
         database.add_class_label('car', video_uuid=vu)
 
-        # 1. annotator plants unregistered class, then migrate_db() + force_resync() run (simulating process restart)
-        self._post('/saveFrameAnnotations', {
+        # 1. annotator plants valid bbox with unregistered class (assert 200), then migrate_db() + force_resync() run
+        r_plant = self._post('/saveFrameAnnotations', {
             'video_uuid': vu, 'frame_number': 0, 'expected_version': 1,
             'annotations_json': {
                 'objects': [
-                    {'id': 'o1', 'type': 'obb', 'label': 'car', 'obb': {'cx': 50, 'cy': 50, 'w': 30, 'h': 20, 'angle_deg': 10}},
-                    {'id': 'o2', 'type': 'obb', 'label': 'restart_sneak', 'obb': {'cx': 20, 'cy': 20, 'w': 10, 'h': 10, 'angle_deg': 0}},
+                    {'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 30, 30]},
+                    {'id': 'o2', 'type': 'bbox', 'label': 'restart_sneak', 'bbox': [40, 40, 70, 70]},
                 ],
                 'classifications': []
             },
         }, role='annotator')
+        self.assertEqual(r_plant.status_code, 200, r_plant.get_data(as_text=True))
         database.migrate_db()
         database.force_resync_all_dataset_labels()
         self.assertNotIn('restart_sneak', database.get_all_class_labels(video_uuid=vu))
         self.assertNotIn('restart_sneak', database.get_all_class_labels())
         with database.engine.begin() as conn:
-            conn.execute(database.text("UPDATE users SET must_change_password = 0 WHERE username = 'admin'"))
+            conn.execute(database.text("UPDATE users SET must_change_password = 0 WHERE username IN ('admin', 'annotator')"))
 
-        # 2. per-video apply_class_to_videos rejects class registered only on another video
+        # 1b. zero-reg admin-touch laundering blocked: video with 0 registered classes, annotator plants + admin zOrders -> export STILL drops it
+        vu_zero = self._mk_video(frames=1, annotation_type='detection')
+        r_zsave = self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_zero, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {'objects': [{'id': 'z1', 'type': 'bbox', 'label': 'zero_launder', 'bbox': [10, 10, 30, 30]}], 'classifications': []},
+        }, role='annotator')
+        self.assertEqual(r_zsave.status_code, 200)
+        r_zord = self._post('/api/annotations/zOrder', {
+            'video_uuid': vu_zero, 'frame_number': 0, 'object_id': 'z1', 'action': 'front', 'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(r_zord.status_code, 200)
+        ds_z = database.create_dataset_entry(unique_desc('zero_launder_ds'), [vu_zero], 0, export_format='yolo_v8_detect')
+        self.created_datasets.append(ds_z)
+        background_tasks.create_dataset_task(ds_z, [vu_zero], 0.0, 0.0, export_format='yolo_v8_detect')
+        ds_z_ent = database.get_dataset_entity(ds_z)
+        self.assertEqual(ds_z_ent['status'], 'READY')
+        self.assertEqual(json.loads(ds_z_ent['sorted_label_list'] or '[]'), [])
+
+        # 2. per-video apply_class_to_videos & batchTagClusterImages & agent batch_tag_cluster reject class registered only on another video
         vu2 = self._mk_video(frames=1, annotation_type='detection')
         database.add_class_label('only_vu2', video_uuid=vu2)
         r_apply = self._post('/api/apply_class_to_videos', {
             'video_uuids': [vu], 'class_name': 'only_vu2',
         }, role='admin')
         self.assertEqual(r_apply.status_code, 400)
+        r_apply_list = self._post('/api/apply_class_to_videos', {
+            'video_uuids': [vu], 'class_name': ['car'],
+        }, role='admin')
+        self.assertEqual(r_apply_list.status_code, 400)
+        self.assertEqual(self._post('/api/batchTagClusterImages', {
+            'tag_name': 'only_vu2',
+            'target_images': [{'video_uuid': vu, 'frame_number': 1, 'expected_version': 1}],
+        }, role='annotator').status_code, 400)
+        self.assertEqual(self._exec_agent('annotator', 'z2yy_batch_tag_cluster', {
+            'video_uuid': vu, 'class_name': 'only_vu2', 'frame_numbers': [1], 'expected_version': 1,
+        }).status_code, 400)
+        self.assertEqual(self._post('/api/interpolateBboxes', {
+            'video_uuid': vu, 'object_id': 'o1',
+            'start_frame': {'frame_number': 0, 'bbox': {'x1': 'x', 'y1': 0, 'x2': 10, 'y2': 10, 'label': 'car'}},
+            'end_frame': {'frame_number': 1, 'bbox': {'x1': 0, 'y1': 0, 'x2': 10, 'y2': 10, 'label': 'car'}},
+        }, role='admin').status_code, 400)
 
         # 3. remaining 400 type guards & empty video_uuid on keypoint/attribute schemas
         self.assertEqual(self._post('/api/annotations/zOrder', {
@@ -1297,10 +1341,15 @@ console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, 
             'label_name': 'car', 'schema': [], 'video_uuid': '',
         }, role='admin').status_code, 400)
 
-        # 4. dota export: incomplete OBB object does NOT crash export when good OBB exists; corners meta works
+        # 4. dota & yolo_obb: malformed corners do NOT crash whole export; corners meta works
         from annotation_model import AnnotationData, AnnotationObject
+        from exporters.obb.yolo_obb import YoloObbExporter
         from formats.datumaro_bridge import annotation_object_to_datumaro, DatumaroExporter
         self.assertIsNone(annotation_object_to_datumaro(AnnotationObject(id='bad', type='obb', label='car'), 0, 'obb'))
+        self.assertIsNone(annotation_object_to_datumaro(
+            AnnotationObject(id='bad_c', type='obb', label='car', obb={'corners': [[10], [20, 20], [30, 30], [40, 40]]}),
+            0, 'obb'
+        ))
         self.assertIsNotNone(annotation_object_to_datumaro(
             AnnotationObject(id='corners', type='obb', label='car', obb={'corners': [[10,10],[30,10],[30,20],[10,20]]}),
             0, 'obb'
@@ -1308,15 +1357,28 @@ console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, 
         from PIL import Image
         Image.new('RGB', (100, 100), color=(20, 30, 40)).save(file_storage.get_frame_path(vu, 0))
         dota_dir = tempfile.mkdtemp()
+        yobb_dir = tempfile.mkdtemp()
         try:
             exp = DatumaroExporter('dota', 'DOTA', 'dota')
             exp.export(dota_dir, [{
                 'video_uuid': vu, 'frame_number': 0, 'width': 100, 'height': 100,
                 'annotations': AnnotationData(objects=[
                     AnnotationObject(id='bad_partial', type='obb', label='car', obb={'cx': 10, 'cy': 10}),
+                    AnnotationObject(id='bad_corners', type='obb', label='car', obb={'corners': [['x', 10], [20, 20], [30, 30], [40, 40]]}),
                     AnnotationObject(id='good_obb', type='obb', label='car', obb={'cx': 50, 'cy': 50, 'w': 30, 'h': 20, 'angle_deg': 15}),
                 ]),
             }], ['car'], eval_percent=0, test_percent=0)
             self.assertTrue(any('incomplete' in w.lower() for w in exp.last_warnings), exp.last_warnings)
+
+            yexp = YoloObbExporter()
+            yexp.export(yobb_dir, [{
+                'video_uuid': vu, 'frame_number': 0, 'width': 100, 'height': 100,
+                'annotations': AnnotationData(objects=[
+                    AnnotationObject(id='bad_corners', type='obb', label='car', obb={'corners': [[10], [20, 20], [30, 30], [40, 40]]}),
+                    AnnotationObject(id='good_obb', type='obb', label='car', obb={'cx': 50, 'cy': 50, 'w': 30, 'h': 20, 'angle_deg': 15}),
+                ]),
+            }], ['car'], eval_percent=0, test_percent=0)
+            self.assertTrue(any('incomplete' in w.lower() for w in yexp.last_warnings), yexp.last_warnings)
         finally:
             shutil.rmtree(dota_dir, ignore_errors=True)
+            shutil.rmtree(yobb_dir, ignore_errors=True)

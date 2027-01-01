@@ -627,10 +627,30 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
             task_map: Dict[str, str] = {}
             dataset_count = 0
 
+            preserved_extra_rows: Dict[str, List[Dict[str, Any]]] = {}
             with database.engine.begin() as conn:
                 # Delete overwritten DB rows inside the SAME transaction
                 for old, new in video_map.items():
                     if policy == "overwrite" and old in existing_video_ids:
+                        import re
+                        arc_fn_nums = set()
+                        for arcname in namelist:
+                            if arcname.startswith(f"data/frames/{old}/"):
+                                m_fn = re.search(r"(\d+)\.[^.]+$", os.path.basename(arcname))
+                                if m_fn:
+                                    arc_fn_nums.add(int(m_fn.group(1)))
+                        if arc_fn_nums:
+                            extra_rows = conn.execute(
+                                database.text(
+                                    "SELECT frame_number, bboxes_text, suggested_bboxes_text, tags, annotations_json, "
+                                    "include_frame_in_dataset, version, updated_at_ms, last_modified_by "
+                                    "FROM video_frames WHERE video_uuid = :u"
+                                ),
+                                {"u": old}
+                            ).fetchall()
+                            kept = [dict(r._mapping) for r in extra_rows if int(r._mapping["frame_number"]) not in arc_fn_nums]
+                            if kept:
+                                preserved_extra_rows[old] = kept
                         conn.execute(database.text("DELETE FROM review_logs WHERE video_uuid = :u"), {"u": old})
                         conn.execute(database.text("DELETE FROM annotation_tasks WHERE video_uuid = :u"), {"u": old})
                         conn.execute(database.text(
@@ -678,6 +698,58 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                                      annotations_json, include_frame_in_dataset)
                                     VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc)"""),
                                 batch
+                            )
+                    if old in preserved_extra_rows:
+                        for er in preserved_extra_rows[old]:
+                            fn_val = int(er["frame_number"])
+                            exists_fn = conn.execute(
+                                database.text("SELECT frame_id FROM video_frames WHERE video_uuid = :u AND frame_number = :fn"),
+                                {"u": new, "fn": fn_val}
+                            ).fetchone()
+                            if exists_fn:
+                                conn.execute(
+                                    database.text(
+                                        "UPDATE video_frames SET bboxes_text = :bt, suggested_bboxes_text = :sb, "
+                                        "tags = :t, annotations_json = :aj, include_frame_in_dataset = :inc, "
+                                        "version = :v, updated_at_ms = :um, last_modified_by = :lmb "
+                                        "WHERE frame_id = :fid"
+                                    ),
+                                    {
+                                        "bt": er.get("bboxes_text") or "",
+                                        "sb": er.get("suggested_bboxes_text") or "",
+                                        "t": er.get("tags") or "",
+                                        "aj": er.get("annotations_json") or "",
+                                        "inc": er.get("include_frame_in_dataset", 1),
+                                        "v": er.get("version") or 1,
+                                        "um": er.get("updated_at_ms") or 0,
+                                        "lmb": er.get("last_modified_by") or "system",
+                                        "fid": exists_fn[0],
+                                    }
+                                )
+                            else:
+                                conn.execute(
+                                    database.text(
+                                        "INSERT INTO video_frames (video_uuid, frame_number, bboxes_text, suggested_bboxes_text, "
+                                        "tags, annotations_json, include_frame_in_dataset, version, updated_at_ms, last_modified_by) "
+                                        "VALUES (:u, :fn, :bt, :sb, :t, :aj, :inc, :v, :um, :lmb)"
+                                    ),
+                                    {
+                                        "u": new, "fn": fn_val,
+                                        "bt": er.get("bboxes_text") or "",
+                                        "sb": er.get("suggested_bboxes_text") or "",
+                                        "t": er.get("tags") or "",
+                                        "aj": er.get("annotations_json") or "",
+                                        "inc": er.get("include_frame_in_dataset", 1),
+                                        "v": er.get("version") or 1,
+                                        "um": er.get("updated_at_ms") or 0,
+                                        "lmb": er.get("last_modified_by") or "system",
+                                    }
+                                )
+                        max_fn = max(int(er["frame_number"]) for er in preserved_extra_rows[old])
+                        if max_fn + 1 > frame_count:
+                            conn.execute(
+                                database.text("UPDATE videos SET frame_count = :fc WHERE video_uuid = :u"),
+                                {"fc": max_fn + 1, "u": new}
                             )
                     # class registry
                     for label_row in class_labels.get(old, []) or []:

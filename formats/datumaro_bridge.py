@@ -381,27 +381,47 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         return Ellipse(cx - rx, cy - ry, cx + rx, cy + ry, **common)
     if obj.type == "obb":
         import math
-        obb_points = obj.points if (obj.points and len(obj.points) >= 4) else None
+        def _valid_pts_4(raw_pts):
+            if not isinstance(raw_pts, (list, tuple)) or len(raw_pts) < 4:
+                return None
+            out = []
+            for p in raw_pts[:4]:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    return None
+                try:
+                    x, y = float(p[0]), float(p[1])
+                except (TypeError, ValueError):
+                    return None
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    return None
+                out.append([x, y])
+            return out
+
+        obb_points = _valid_pts_4(obj.points) if obj.points else None
         if (
             not obb_points
             and isinstance(getattr(obj, "obb", None), dict)
-            and isinstance(obj.obb.get("corners"), list)
-            and len(obj.obb["corners"]) >= 4
+            and "corners" in obj.obb
         ):
-            obb_points = [[float(p[0]), float(p[1])] for p in obj.obb["corners"][:4]]
-        elif (
+            obb_points = _valid_pts_4(obj.obb.get("corners"))
+        if (
             not obb_points
             and isinstance(getattr(obj, "obb", None), dict)
             and all(k in obj.obb for k in ("cx", "cy", "w", "h"))
         ):
             import cv2
-            rect = (
-                (float(obj.obb["cx"]), float(obj.obb["cy"])),
-                (float(obj.obb["w"]), float(obj.obb["h"])),
-                float(obj.obb.get("angle_deg", obj.angle_deg or 0.0)),
-            )
-            box_pts = cv2.boxPoints(rect)
-            obb_points = [[float(p[0]), float(p[1])] for p in box_pts]
+            try:
+                rect = (
+                    (float(obj.obb["cx"]), float(obj.obb["cy"])),
+                    (float(obj.obb["w"]), float(obj.obb["h"])),
+                    float(obj.obb.get("angle_deg", obj.angle_deg or 0.0)),
+                )
+                if not all(math.isfinite(v) for v in (rect[0][0], rect[0][1], rect[1][0], rect[1][1], rect[2])):
+                    return None
+                box_pts = cv2.boxPoints(rect)
+                obb_points = [[float(p[0]), float(p[1])] for p in box_pts]
+            except (TypeError, ValueError):
+                return None
         if not obb_points or len(obb_points) < 4:
             return None
         pts = obb_points[:4]

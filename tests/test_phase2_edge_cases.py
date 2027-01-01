@@ -442,8 +442,8 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
     def test_create_dataset_folder_classification_keeps_all_classes_and_frames(self):
         vu = create_frame_project(unique_desc('cls_col'), frames=2, annotation_type='classification', with_media=True)
         self.created_videos.append(vu)
-        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin')
-        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin')
+        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin', auto_register_classes=True)
+        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin', auto_register_classes=True)
 
         for fmt in ('folder_classification', 'cifar'):
             prefix = unique_desc(f'ds_{fmt}')

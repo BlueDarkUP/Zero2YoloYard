@@ -369,8 +369,8 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
     def test_yolo_cls_zip_preserves_empty_class_dirs_after_unzip(self):
         vu = create_frame_project(unique_desc('ycls_zip'), frames=2, annotation_type='classification')
         self.created_videos.append(vu)
-        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin')
-        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin')
+        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin', auto_register_classes=True)
+        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin', auto_register_classes=True)
 
         desc = unique_desc('ds_ycls_zip')
         self.created_datasets.append(desc)

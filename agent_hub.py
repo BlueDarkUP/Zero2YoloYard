@@ -1731,9 +1731,10 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
-    if class_name not in database.get_all_class_labels():
-        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
-            raise ValueError(f"Class '{class_name}' not found.")
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
+        if class_name not in _v_reg:
+            raise ValueError(f"Class '{class_name}' is not registered for video '{vu}'.")
     process_all = bool(args.get("process_all_frames", True))
 
     if not video_uuids:
@@ -1743,9 +1744,10 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
-    if class_name not in database.get_all_class_labels():
-        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
-            raise ValueError(f"Class '{class_name}' not found.")
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
+        if class_name not in _v_reg:
+            raise ValueError(f"Class '{class_name}' is not registered for video '{vu}'.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -1796,9 +1798,10 @@ def handle_batch_apply_pose_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
-    if class_name not in database.get_all_class_labels():
-        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
-            raise ValueError(f"Class '{class_name}' not found.")
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
+        if class_name not in _v_reg:
+            raise ValueError(f"Class '{class_name}' is not registered for video '{vu}'.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -2792,8 +2795,11 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
     user = resolve_agent_user(args)
     is_admin = bool(user and user.get("role") == "admin")
     username = user["username"] if user else "agent"
-    if not is_admin and cls not in set(database.get_all_class_labels(video_uuid=v_uuid)) and cls not in set(database.get_all_class_labels()):
-        raise ValueError(f"Class '{cls}' is not registered.")
+    if not is_admin:
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": v_uuid})}
+        if cls not in _v_reg:
+            raise ValueError(f"Class '{cls}' is not registered for video '{v_uuid}'.")
     updates = []
     for fn in frames:
         fn_int = int(fn)

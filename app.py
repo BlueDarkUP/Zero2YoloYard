@@ -1936,6 +1936,11 @@ def interpolate_bboxes():
         start_bbox = start_frame_data['bbox']
         end_bbox = end_frame_data['bbox']
         label = start_bbox['label']
+        float(start_bbox['x1']); float(start_bbox['y1']); float(start_bbox['x2']); float(start_bbox['y2'])
+        float(end_bbox['x1']); float(end_bbox['y1']); float(end_bbox['x2']); float(end_bbox['y2'])
+    except (TypeError, ValueError, KeyError):
+        return jsonify({'success': False, 'message': 'Invalid bbox coordinates in start_frame or end_frame.'}), 400
+    try:
 
         if start_frame_num >= end_frame_num:
             start_frame_num, end_frame_num = end_frame_num, start_frame_num
@@ -2161,6 +2166,8 @@ def interpolate_track_gaps():
 
         if start_frame is not None or end_frame is not None:
             try:
+                if isinstance(start_frame, bool) or isinstance(end_frame, bool):
+                    raise ValueError('bool')
                 min_f = int(start_frame) if start_frame is not None else 0
                 max_f = int(end_frame) if end_frame is not None else 999999999
             except (TypeError, ValueError):
@@ -3020,8 +3027,9 @@ def apply_class_to_videos_route():
 
     if not video_uuids or not isinstance(video_uuids, list):
         return jsonify({'success': False, 'message': 'video_uuids (non-empty list) is required.'}), 400
-    if not class_name:
-        return jsonify({'success': False, 'message': 'class_name is required.'}), 400
+    if not isinstance(class_name, str) or not class_name.strip():
+        return jsonify({'success': False, 'message': 'class_name is required and must be a string.'}), 400
+    class_name = class_name.strip()
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
@@ -3062,8 +3070,9 @@ def apply_pose_class_to_videos_route():
 
     if not video_uuids or not isinstance(video_uuids, list):
         return jsonify({'success': False, 'message': 'video_uuids (non-empty list) is required.'}), 400
-    if not class_name:
-        return jsonify({'success': False, 'message': 'class_name is required.'}), 400
+    if not isinstance(class_name, str) or not class_name.strip():
+        return jsonify({'success': False, 'message': 'class_name is required and must be a string.'}), 400
+    class_name = class_name.strip()
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
@@ -3532,9 +3541,13 @@ def batch_tag_cluster_images_route():
     is_admin = bool(user and user.get('role') == 'admin')
     username = user.get('username') if user else 'anonymous'
     if not is_admin:
-        all_reg = set(database.get_all_class_labels())
-        if tag_name not in all_reg:
-            return jsonify({'success': False, 'message': f"Class '{tag_name}' is not registered."}), 400
+        for item in target_images:
+            _vu = item.get('video_uuid') if isinstance(item, dict) else None
+            if _vu:
+                with database.engine.connect() as _c:
+                    _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": _vu})}
+                if tag_name not in _v_reg:
+                    return jsonify({'success': False, 'message': f"Class '{tag_name}' is not registered for video '{_vu}'."}), 400
     updates = []
     for item in target_images:
         if not isinstance(item, dict):

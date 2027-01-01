@@ -1171,17 +1171,13 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                                 {"vu": video_uuid}
                             )
                         }
-                    strict_reg = bool(_reg_labels) or (frame.get('last_modified_by') not in (None, '', 'system', 'admin'))
                     if is_cls_export:
-                        if strict_reg:
-                            kept_cls = [c for c in (ann_data.classifications or []) if c and c in _reg_labels]
-                            dropped_cls = len([c for c in (ann_data.classifications or []) if c]) - len(kept_cls)
-                            if dropped_cls > 0:
-                                export_warnings.append(
-                                    f"Dropped {dropped_cls} unregistered classification label(s) in {video_uuid[:8]} frame {frame.get('frame_number')}."
-                                )
-                        else:
-                            kept_cls = [c for c in (ann_data.classifications or []) if c]
+                        kept_cls = [c for c in (ann_data.classifications or []) if c and c in _reg_labels]
+                        dropped_cls = len([c for c in (ann_data.classifications or []) if c]) - len(kept_cls)
+                        if dropped_cls > 0:
+                            export_warnings.append(
+                                f"Dropped {dropped_cls} unregistered classification label(s) in {video_uuid[:8]} frame {frame.get('frame_number')}."
+                            )
                         if not kept_cls:
                             continue
                         ann_data = AnnotationData(
@@ -1203,7 +1199,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             if is_obb_export and obj.type not in ('obb', 'bbox', 'polygon'):
                                 continue
                             lbl = str(getattr(obj, 'label', '') or '').strip()
-                            if not lbl or (strict_reg and lbl not in _reg_labels):
+                            if not lbl or lbl not in _reg_labels:
                                 continue
                             compat_objs.append(obj)
                             all_labels.add(lbl)
@@ -1214,7 +1210,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             )
                         if not compat_objs and not include_background:
                             continue
-                        kept_cls = [c for c in (ann_data.classifications or []) if c and (not strict_reg or c in _reg_labels)]
+                        kept_cls = [c for c in (ann_data.classifications or []) if c and c in _reg_labels]
                         ann_data = AnnotationData(
                             version=ann_data.version,
                             objects=compat_objs,
@@ -1266,36 +1262,40 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
             exporter = None
 
         if exporter is not None:
-            exporter.export(
-                export_dir=dataset_dir,
-                frames_data=frames_to_include,
-                class_list=sorted_labels,
-                dataset_uuid=dataset_uuid,
-                eval_percent=eval_percent,
-                test_percent=test_percent,
-                augmentation_options=augmentation_options,
-                export_options=export_options,
-                multilabel_strategy=export_options.get('multilabel_strategy', 'first')
-            )
-            export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
+            try:
+                exporter.export(
+                    export_dir=dataset_dir,
+                    frames_data=frames_to_include,
+                    class_list=sorted_labels,
+                    dataset_uuid=dataset_uuid,
+                    eval_percent=eval_percent,
+                    test_percent=test_percent,
+                    augmentation_options=augmentation_options,
+                    export_options=export_options,
+                    multilabel_strategy=export_options.get('multilabel_strategy', 'first')
+                )
+            finally:
+                export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
         else:
             # Format is provided by the industrial importer/exporter registry.
             import formats
             fmt_exp = formats.get_exporter(export_format)
-            formats.export_dataset(
-                export_format,
-                dataset_dir,
-                frames_to_include,
-                sorted_labels,
-                dataset_uuid=dataset_uuid,
-                eval_percent=eval_percent,
-                test_percent=test_percent,
-                augmentation_options=augmentation_options,
-                export_options=export_options,
-                attribute_schemas=attribute_schemas,
-                annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
-            )
-            export_warnings.extend(getattr(fmt_exp, 'last_warnings', []) or [])
+            try:
+                formats.export_dataset(
+                    export_format,
+                    dataset_dir,
+                    frames_to_include,
+                    sorted_labels,
+                    dataset_uuid=dataset_uuid,
+                    eval_percent=eval_percent,
+                    test_percent=test_percent,
+                    augmentation_options=augmentation_options,
+                    export_options=export_options,
+                    attribute_schemas=attribute_schemas,
+                    annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
+                )
+            finally:
+                export_warnings.extend(getattr(fmt_exp, 'last_warnings', []) or [])
 
         database.update_dataset_status(dataset_uuid, status="PROCESSING", message="Creating ZIP archive...")
         zip_path_base = os.path.join(config.STORAGE_DIR, 'datasets', dataset_uuid)

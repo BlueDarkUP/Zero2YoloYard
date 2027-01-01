@@ -510,11 +510,14 @@ class AnnotationCore {
         }
         // If the most recent save for this frame failed, keep local unsaved annotations instead of clobbering them
         if (st.status === 'failed' && st.dirtySnapshot) {
-            try {
-                this.annotations = JSON.parse(st.dirtySnapshot.annotationsJson);
-                if (!this.annotations.objects) this.annotations.objects = [];
-                if (!this.annotations.classifications) this.annotations.classifications = [];
-            } catch (_e) {}
+            if (this._canvasFrame !== reqFrame) {
+                try {
+                    this.annotations = JSON.parse(st.dirtySnapshot.annotationsJson);
+                    if (!this.annotations.objects) this.annotations.objects = [];
+                    if (!this.annotations.classifications) this.annotations.classifications = [];
+                } catch (_e) {}
+                this._canvasFrame = reqFrame;
+            }
             this.updateSidebarList();
             this.render();
             if (typeof window.showToast === 'function') {
@@ -547,15 +550,18 @@ class AnnotationCore {
                         if (reqFrame === this.currentFrame) {
                             this._canvasFrame = reqFrame;
                         }
-                        st.version = (data && data.version) ? data.version : (st.version || st._preDismissVersion || this.currentVersion || 1);
-                        this.currentVersion = st.version;
-                        this._frameVersions.set(reqFrame, st.version);
+                        const safeVer = (st._preDismissVersion != null)
+                            ? st._preDismissVersion
+                            : (st.version || this.currentVersion || 1);
+                        st.version = safeVer;
+                        this.currentVersion = safeVer;
+                        this._frameVersions.set(reqFrame, safeVer);
                         if (!st.dirtySnapshot) {
                             st.dirtySnapshot = {
                                 frameNumber: reqFrame,
                                 annotationsJson: JSON.stringify(this.annotations),
                                 editGen: st.editGen,
-                                expectedVersion: st.version,
+                                expectedVersion: safeVer,
                                 fromConflictResolution: false
                             };
                             st.status = 'failed';

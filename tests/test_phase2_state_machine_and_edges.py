@@ -380,8 +380,8 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
     def test_real_http_create_dataset_cifar_and_mnist_twice(self):
         vu = create_frame_project(unique_desc('cls_http'), frames=2, annotation_type='classification')
         self.created_videos.append(vu)
-        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin')
-        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin')
+        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), user='admin', auto_register_classes=True)
+        database.save_frame_annotations(vu, 1, json.dumps({'objects': [], 'classifications': ['dog']}), user='admin', auto_register_classes=True)
 
         srv = make_server('127.0.0.1', 0, web_app.app, threaded=True)
         port = srv.server_address[1]

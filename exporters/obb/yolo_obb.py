@@ -54,19 +54,44 @@ def process_obb_frame_worker(args):
 
         annotations: AnnotationData = frame_info["annotations"]
         obb_objects = []
+        skipped_invalid = 0
+
+        def _valid_obb_pts(raw_pts):
+            if not isinstance(raw_pts, (list, tuple)) or len(raw_pts) < 4:
+                return None
+            out = []
+            for p in raw_pts[:4]:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    return None
+                try:
+                    x, y = float(p[0]), float(p[1])
+                except (TypeError, ValueError):
+                    return None
+                if not (np.isfinite(x) and np.isfinite(y)):
+                    return None
+                out.append([x, y])
+            return out
+
         for obj in annotations.objects:
             if obj.label not in class_map:
                 continue
-            if obj.type == "obb" and obj.points and len(obj.points) >= 4:
-                obb_objects.append(obj)
-            elif obj.type == "obb" and isinstance(getattr(obj, "obb", None), dict):
-                om = obj.obb
-                if om.get("corners") and len(om["corners"]) >= 4:
-                    obb_objects.append(AnnotationObject(id=obj.id, type="obb", label=obj.label, points=om["corners"][:4]))
-                elif all(k in om for k in ("cx", "cy", "w", "h")):
-                    rect = ((float(om["cx"]), float(om["cy"])), (float(om["w"]), float(om["h"])), float(om.get("angle_deg", obj.angle_deg or 0.0)))
-                    box_pts = cv2.boxPoints(rect).tolist()
-                    obb_objects.append(AnnotationObject(id=obj.id, type="obb", label=obj.label, points=box_pts))
+            if obj.type == "obb":
+                pts_ok = _valid_obb_pts(obj.points) if obj.points else None
+                if not pts_ok and isinstance(getattr(obj, "obb", None), dict):
+                    om = obj.obb
+                    if "corners" in om:
+                        pts_ok = _valid_obb_pts(om.get("corners"))
+                    elif all(k in om for k in ("cx", "cy", "w", "h")):
+                        try:
+                            rect = ((float(om["cx"]), float(om["cy"])), (float(om["w"]), float(om["h"])), float(om.get("angle_deg", obj.angle_deg or 0.0)))
+                            if all(np.isfinite(v) for v in (rect[0][0], rect[0][1], rect[1][0], rect[1][1], rect[2])):
+                                pts_ok = cv2.boxPoints(rect).tolist()
+                        except (TypeError, ValueError):
+                            pts_ok = None
+                if pts_ok:
+                    obb_objects.append(AnnotationObject(id=obj.id, type="obb", label=obj.label, points=pts_ok))
+                else:
+                    skipped_invalid += 1
             elif obj.type == "bbox" and obj.bbox and len(obj.bbox) == 4:
                 # Convert axis-aligned bbox to 4 corners
                 x1, y1, x2, y2 = obj.bbox
@@ -111,7 +136,7 @@ def process_obb_frame_worker(args):
             with open(dst_lbl_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(lines))
 
-            return len(lines)
+            return (len(lines), skipped_invalid)
 
         else:
             # Copy original image
@@ -127,7 +152,7 @@ def process_obb_frame_worker(args):
             with open(dst_lbl_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(lines))
 
-            return len(lines)
+            return (len(lines), skipped_invalid)
 
     except Exception as e:
         logging.error(f"Error processing OBB frame: {e}", exc_info=True)
@@ -211,16 +236,17 @@ class YoloObbExporter(BaseExporter):
             results = [process_obb_frame_worker(t) for t in all_tasks]
 
         processed_count = sum(1 for r in results if r is not None)
-        total_obb_written = sum(r for r in results if isinstance(r, int) and r > 0)
-        empty_obb_frames = sum(1 for r in results if r == 0)
+        total_obb_written = sum(r[0] for r in results if isinstance(r, tuple) and r[0] > 0)
+        skipped_invalid_total = sum(r[1] for r in results if isinstance(r, tuple) and r[1] > 0)
         self.last_warnings = []
-        if empty_obb_frames > 0:
+        if skipped_invalid_total > 0:
             self.last_warnings.append(
-                f"Skipped or wrote empty OBB labels for {empty_obb_frames} frame(s) with incomplete OBB geometry."
+                f"Skipped {skipped_invalid_total} incomplete/malformed OBB object(s) during YOLO-OBB export."
             )
         logging.info(f"Successfully processed {processed_count}/{total_tasks} OBB frame items ({total_obb_written} OBB labels).")
         if total_tasks > 0 and (processed_count == 0 or total_obb_written == 0):
-            raise ValueError("YOLO-OBB export produced no valid OBB labels.")
+            warn_suffix = f" ({'; '.join(self.last_warnings)})" if self.last_warnings else ""
+            raise ValueError(f"YOLO-OBB export produced no valid OBB labels.{warn_suffix}")
 
         # 3. Generate data.yaml
         yaml_content = {
