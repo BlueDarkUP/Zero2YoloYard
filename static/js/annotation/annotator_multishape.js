@@ -18,7 +18,8 @@ class MultiShapeAnnotator {
         this.hoverPoint = null;
 
         window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea, select')) return;
+            if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (e.key === 'Enter') {
                 e.preventDefault();
                 this.finishCurrent(true);

@@ -3784,7 +3784,7 @@
         // Submit Settings Form
         $('#settings-form').on('change input', 'select, input', function() { if (settingsLoaded) setSettingsDirty(true); });
         $('#settings-form').on('keydown', 'input[type=number], input[type=text], input[type=url]', function(e) {
-            if (e.key === 'Enter') { e.preventDefault(); }
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); }
         });
         // Preset fills fields (same table as setup wizard).
         $('#setting-system-preset').on('change', function() {

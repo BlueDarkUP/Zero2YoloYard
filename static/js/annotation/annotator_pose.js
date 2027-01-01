@@ -471,7 +471,8 @@ class PoseAnnotator {
     bindShortcuts() {
         const self = this;
         window.addEventListener('keydown', (e) => {
-            if (e.isComposing || $(e.target).is('input, textarea, select')) return;
+            if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
             if (e.key === 'Escape') {
@@ -533,7 +534,7 @@ class PoseAnnotator {
         const self = this;
         input.addEventListener('keydown', (e) => {
             e.stopPropagation();
-            if (e.key === 'Enter') { e.preventDefault(); self.confirmNameInput(); }
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); self.confirmNameInput(); }
             else if (e.key === 'Escape') { e.preventDefault(); self.cancelNameInput(); }
         });
         input.addEventListener('blur', () => { self.confirmNameInput(); });
@@ -1286,7 +1287,7 @@ class PoseAnnotator {
             syncJsonBox();
         });
         $('#pose-schema-new-point').on('keydown', function (e) {
-            if (e.key === 'Enter') { e.preventDefault(); $('#pose-schema-add-point').click(); }
+            if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('#pose-schema-add-point').click(); }
         });
 
         $('#pose-schema-add-edge').on('click', function () {

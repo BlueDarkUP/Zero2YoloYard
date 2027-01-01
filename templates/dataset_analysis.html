@@ -1047,7 +1047,7 @@ $(document).ready(function() {
 
     $('#gallery-load-more').on('click', renderNextBatch);
     $(document).on('keydown', '.aug-preview-source-img', function(e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('click'); }
+        if (!e.isComposing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $(this).trigger('click'); }
     });
     // Infinite Scroll trigger
     $('#gallery').on('scroll', function() {

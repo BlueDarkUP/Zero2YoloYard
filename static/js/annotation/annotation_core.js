@@ -181,7 +181,7 @@ class AnnotationCore {
         const container = this.canvas.parentElement;
 
         window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea, select')) return;
+            if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
             if (e.code === 'Space' && !this.isSpacePressed) {
                 e.preventDefault();
                 this.isSpacePressed = true;

@@ -734,7 +734,7 @@ $(document).ready(function() {
     }
     $('.preset-card').on('click', function() { selectPresetCard($(this), true); });
     $('.preset-card').on('keydown', function(e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectPresetCard($(this), true); }
+        if (!e.isComposing && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectPresetCard($(this), true); }
     });
 
     function applyPreset(presetKey) {
