@@ -59,13 +59,13 @@ class SegmentationAnnotator {
             if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.activeTool === 'add_hole' && this.currentHolePoints.length >= 3) {
                     this.closeHole();
                 } else {
                     this.closePolygon();
                 }
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.isPainting) {
                     this.isPainting = false;
                     this.brushStrokePoints = [];

@@ -351,14 +351,27 @@ def _build_url_candidates(base_url, use_mirror=True):
     - 关镜像：先连官方源，因国内断网/墙失败时自动降级尝试镜像节点，绝不抛弃用户。
     """
     candidates = []
+    github_mirrors = list(GITHUB_MIRRORS)
+    hf_mirror = HF_MIRROR
+    try:
+        import settings_manager
+        _cfg = settings_manager.load_settings()
+        _gh = str(_cfg.get("github_mirror_prefix") or "").strip()
+        if _gh:
+            github_mirrors = [_gh if _gh.endswith("/") else _gh + "/"] + [m for m in github_mirrors if m != _gh]
+        _hf = str(_cfg.get("hf_mirror_domain") or "").strip().rstrip("/")
+        if _hf:
+            hf_mirror = _hf
+    except Exception:
+        pass
     if base_url.startswith("https://github.com"):
-        mirror_urls = [m + base_url for m in GITHUB_MIRRORS]
+        mirror_urls = [m + base_url for m in github_mirrors]
         if use_mirror:
             candidates = mirror_urls + [base_url]
         else:
             candidates = [base_url] + mirror_urls
     elif base_url.startswith("https://huggingface.co"):
-        mirror_url = base_url.replace("https://huggingface.co", HF_MIRROR)
+        mirror_url = base_url.replace("https://huggingface.co", hf_mirror)
         if use_mirror:
             candidates = [mirror_url, base_url]
         else:
@@ -396,8 +409,9 @@ def _download_stream_with_resume(candidate_urls, dest_path, model_id, min_size_m
         import settings_manager
         s_cfg = settings_manager.load_settings()
         proxy = str(s_cfg.get("http_proxy") or "").strip()
-        if proxy:
-            session.proxies = {"http": proxy, "https": proxy}
+        https_proxy = str(s_cfg.get("https_proxy") or "").strip() or proxy
+        if proxy or https_proxy:
+            session.proxies = {"http": proxy or https_proxy, "https": https_proxy}
         read_timeout = max(15, int(s_cfg.get("download_timeout_seconds", 35)))
     except Exception:
         pass

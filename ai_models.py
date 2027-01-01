@@ -275,7 +275,12 @@ def predict_from_dataset(video_uuid, frame_number, positive_prompt_box, negative
     return predict_from_one_shot(video_uuid, frame_number, positive_prompt_box, negative_prompt_boxes=negative_prompt_boxes, use_color=use_color)
 
 
-def predict_by_class_text(video_uuid, frame_number, class_name, confidence_threshold=0.5):
+def predict_by_class_text(video_uuid, frame_number, class_name, confidence_threshold=None):
+    if confidence_threshold is None:
+        try:
+            confidence_threshold = float(settings_manager.load_settings().get("default_confidence", 0.5))
+        except Exception:
+            confidence_threshold = 0.5
     if sam_tasks is None:
         raise RuntimeError("SAM feature is not installed.")
 

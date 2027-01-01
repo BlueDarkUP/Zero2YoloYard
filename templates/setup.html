@@ -691,7 +691,7 @@ $(document).ready(function() {
         $panel.attr('tabindex', '-1');
 
         if (step === 5) updateReviewTable();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth') });
     }
 
     $('.btn-next').on('click', function() { goToStep($(this).data('next')); });

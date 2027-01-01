@@ -399,9 +399,8 @@ class AnnotationCore {
             saveBtn.classList.toggle('btn-danger', worst === 'failed' || worst === 'conflict');
             saveBtn.classList.toggle('btn-primary', !(worst === 'failed' || worst === 'conflict'));
             const label = (worst === 'failed' || worst === 'conflict') ? 'Retry Save' : 'Save Changes';
-            const html = (worst === 'saving' || worst === 'queued')
-                ? '<span class="spinner-border spinner-border-sm mr-1"></span>' + label
-                : (worst === 'dirty' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>' + label : label);
+            const html = ((worst === 'saving' || worst === 'queued') ? '<span class="spinner-border spinner-border-sm mr-1"></span>' : (worst === 'dirty' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>' : '<i class="bi bi-save"></i> ')) + '<span class="qa-toolbar-label">' + label + '</span>';
+            saveBtn.setAttribute('aria-label', label);
             if (saveBtn.innerHTML !== html) saveBtn.innerHTML = html;
         }
     }

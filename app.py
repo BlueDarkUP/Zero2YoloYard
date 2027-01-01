@@ -324,7 +324,10 @@ def roles_required(*roles):
                     return jsonify({'success': False, 'message': 'Authentication required. Please log in.'}), 401
                 return redirect(url_for('login_view', next=request.url))
             if user.get('role') not in roles and user.get('role') != 'admin':
-                return jsonify({'success': False, 'message': f'Access forbidden. Required role: {", ".join(roles)}.'}), 403
+                msg = f'Access forbidden. Required role: {", ".join(roles)}.'
+                if request.is_json or request.path.startswith('/api/'):
+                    return jsonify({'success': False, 'message': msg}), 403
+                return render_template('error.html', code=403, title='Forbidden', message=msg), 403
             g.user = user
             return f(*args, **kwargs)
         return decorated_function
@@ -2727,7 +2730,8 @@ def save_settings():
         device_changed = 'gpu_device' in new_settings and old_settings.get('gpu_device') != new_settings.get('gpu_device')
         max_workers_changed = 'max_workers' in new_settings and str(old_settings.get('max_workers')) != str(new_settings.get('max_workers'))
         mobilenet_changed = 'mobilenet_model_name' in new_settings and old_settings.get('mobilenet_model_name') != new_settings.get('mobilenet_model_name')
-        restart_required = sam_model_changed or device_changed or max_workers_changed
+        cache_changed = any(k in new_settings and old_settings.get(k) != new_settings.get(k) for k in ('video_chunk_cache_mb', 'video_disk_cache_mb', 'torch_num_threads'))
+        restart_required = sam_model_changed or device_changed or max_workers_changed or cache_changed
 
         if sam_model_changed or device_changed:
             logging.info("SAM model or device setting changed. Clearing SAM2/SAM3 cache.")

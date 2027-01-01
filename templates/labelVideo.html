@@ -1804,7 +1804,7 @@
             $('#save-state-badge').text(text).removeClass('badge-secondary badge-success badge-danger badge-warning badge-info').addClass(cls);
             const failed = cls === 'badge-danger';
             $('#save-bboxes').toggleClass('btn-danger', failed).toggleClass('btn-primary', !failed)
-                .html(text === 'Saving...' ? '<span class="spinner-border spinner-border-sm mr-1"></span>Save Changes' : (failed ? 'Retry Save' : (text === 'Unsaved' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>Save Changes' : 'Save Changes')));
+                .html((text === 'Saving...' ? '<span class="spinner-border spinner-border-sm mr-1"></span>' : (text === 'Unsaved' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>' : '<i class="bi bi-save"></i> ')) + '<span class="qa-toolbar-label">' + (failed ? 'Retry Save' : 'Save Changes') + '</span>').attr('aria-label', failed ? 'Retry Save' : 'Save Changes');
         }
         function performSave(frameNum, bboxesString, isSilent = false) {
             if (isReviewMode) {
@@ -2862,11 +2862,11 @@
                 }
                 window.tempLamPolygon = null;
                 window.tempLamHoles = null;
-                popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus();
+                $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus();
             });
 
             setTimeout(() => {
-                const closeLam = function() { window.tempLamPolygon = null; window.tempLamHoles = null; popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus(); $(document).off('mousedown.lamPopup keydown.lamPopup'); };
+                const closeLam = function() { window.tempLamPolygon = null; window.tempLamHoles = null; $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus(); $(document).off('mousedown.lamPopup keydown.lamPopup'); };
                 $(document).off('mousedown.lamPopup keydown.lamPopup')
                     .on('mousedown.lamPopup', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) closeLam(); })
                     .on('keydown.lamPopup', function(e) { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) closeLam(); });
@@ -4089,10 +4089,10 @@
             if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); $('#save-bboxes').click(); return; }
             if (e.isComposing || e.keyCode === 229) return;
             if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
-            if ($('.modal.show').length || $('#apply-scope-modal').is(':visible') || $('#keybind-modal').is(':visible')) return;
+            if ($('.modal.show').length || $('#apply-scope-modal').is(':visible') || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length || $('#lam-suggestion-popup').length) return;
             const key = e.key.toLowerCase();
 
-            if (key === 'c' && !e.ctrlKey && !e.altKey && !e.metaKey && !(window.annotationCore && window.annotationCore.annotator && typeof window.annotationCore.annotator.setTool === 'function')) { e.preventDefault(); isCKeyPressed = true; window.__z2yCKeyPressed = true; }
+            if (key === 'c' && !e.ctrlKey && !e.altKey && !e.metaKey && !(window.annotationCore && window.annotationCore.annotator && typeof window.annotationCore.annotator.setTool === 'function' && (!window.annotationCore.annotator.allowedTools || window.annotationCore.annotator.allowedTools.includes('points')))) { e.preventDefault(); isCKeyPressed = true; window.__z2yCKeyPressed = true; }
 
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "z") {
                 e.preventDefault(); redo();
@@ -4108,7 +4108,7 @@
                 if (interpolationState.isActive) { resetInterpolationState(true); showToast("Interpolation aborted.", 2000); }
                 if (repeatMode.isActive) { repeatMode.isActive = false; showToast("Repeat mode off.", 2000); canvasContainer.css('cursor', 'crosshair'); }
             } else {
-                if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {
+                if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && !(['0','1','2'].includes(e.key) && window.annotationCore && window.annotationCore.annotator && window.annotationCore.annotator.selectedKeypointIndex != null)) {
                     const pressedKey = e.key.toLowerCase();
                     const matchedClass = getClassForKey(pressedKey);
                     if (matchedClass) {

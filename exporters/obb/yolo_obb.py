@@ -227,7 +227,7 @@ class YoloObbExporter(BaseExporter):
         logging.info(f"Total OBB tasks to execute: {total_tasks} (Train: {len(train_tasks)}, Val: {len(val_tasks)}, Test: {len(test_tasks)})")
 
         settings = settings_manager.load_settings()
-        workers = min(int(settings.get("max_dataset_export_workers", max(1, cpu_count() - 1))), 8)
+        workers = min(int(settings.get("export_safe_workers", max(1, cpu_count() - 1))), 8)
 
         # Process frames
         if workers > 1 and total_tasks > 4:

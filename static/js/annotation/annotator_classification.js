@@ -110,6 +110,7 @@ class ClassificationAnnotator {
             return;
         }
 
+        const escChip = (v) => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
         classes.forEach((cls, idx) => {
             const isAssigned = currentClasses.includes(cls);
             let keyStr = (window.customKeybindings && window.customKeybindings[cls])
@@ -117,12 +118,12 @@ class ClassificationAnnotator {
                 : ((idx < 9) ? String(idx + 1) : '');
             const shortcutNum = keyStr ? `[${keyStr}] ` : '';
             const chip = $(`
-                <div class="class-chip px-3 py-2 border rounded text-truncate font-weight-bold ${isAssigned ? 'class-chip active border-warning' : 'bg-surface-secondary text-main'}"
-                     data-class-name="${cls}"
-                     style="cursor: pointer; transition: none; font-size: 0.85rem; user-select: none; border-color: var(--border-color) !important;">
-                    <span class="opacity-75 mr-1 font-monospace keybind-chip-btn" data-class-name="${cls}" style="font-size: 0.75rem; cursor: pointer;" title="Click to bind shortcut">${shortcutNum}</span>
-                    <span>${cls}</span>
-                    ${isAssigned ? '<i class="bi bi-check-circle-fill ml-2 text-dark"></i>' : ''}
+                <div tabindex="0" role="button" aria-pressed="${isAssigned}" class="class-chip px-3 py-2 border rounded text-truncate font-weight-bold ${isAssigned ? 'class-chip active border-warning' : 'bg-surface-secondary text-main'}"
+                     data-class-name="${escChip(cls)}"
+                     style="cursor: pointer; transition: none; font-size: 0.85rem; user-select: none; ">
+                    <span class="opacity-75 mr-1 font-monospace keybind-chip-btn" data-class-name="${escChip(cls)}" style="font-size: 0.75rem; cursor: pointer;" title="Click to bind shortcut">${shortcutNum}</span>
+                    <span>${escChip(cls)}</span>
+                    ${isAssigned ? '<i class="bi bi-check-circle-fill ml-2 "></i>' : ''}
                 </div>
             `);
             container.append(chip);

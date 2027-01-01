@@ -88,7 +88,7 @@ class ObbAnnotator {
                 if (this.core.selectedObjectId) {
                     this.adjustSelectedAngle(e.shiftKey ? -15.0 : 15.0);
                 }
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.isDrawingNew) {
                     this.isDrawingNew = false;
                     this.drawStartPoint = null;

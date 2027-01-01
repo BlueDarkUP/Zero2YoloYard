@@ -224,7 +224,7 @@ class SemanticMaskExporter(BaseExporter):
                 all_tasks.append((frame_info, img_dir, mask_dir, class_map, augmentation_options, export_image_extension(options)[1:]))
 
         settings = settings_manager.load_settings()
-        max_workers = int(settings.get('export_cpu_workers', os.cpu_count() or 4))
+        max_workers = int(settings.get('export_safe_workers', os.cpu_count() or 4))
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             list(executor.map(process_semantic_frame_worker, all_tasks))

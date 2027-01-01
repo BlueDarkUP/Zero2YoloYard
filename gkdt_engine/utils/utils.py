@@ -657,7 +657,13 @@ def list_transpose(l: list):
     return result
 
 class SoftArgmax():
-    def __init__(self, h, w, scale_factor=1.0):
+    def __init__(self, h, w, scale_factor=None):
+        if scale_factor is None:
+            try:
+                import settings_manager
+                scale_factor = float(settings_manager.load_settings().get('gkdt_soft_argmax_tau', 1.0))
+            except Exception:
+                scale_factor = 1.0
         super(SoftArgmax, self).__init__()
         y_range = torch.Tensor([i for i in range(int(h))])
         x_range = torch.Tensor([i for i in range(int(w))])

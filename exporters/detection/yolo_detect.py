@@ -350,7 +350,7 @@ class YoloDetectionExporter(BaseExporter):
                 all_tasks.append((frame_info, img_dir, lbl_dir, class_map, augmentation_options, export_image_extension(options)[1:]))
 
         settings = settings_manager.load_settings()
-        max_workers_setting = settings.get('max_workers', 8)
+        max_workers_setting = min(int(settings.get('max_workers', 8) if str(settings.get('max_workers', 8)).isdigit() else 8), int(settings.get('export_safe_workers', 4) or 4))
         if max_workers_setting == 'auto':
             safe_workers = min(4, max(1, cpu_count() // 2))
         else:

@@ -1067,7 +1067,7 @@ $(document).ready(function() {
         $('#gallery-filter-chip').text('Filter: class ' + className).show();
         const filteredImages = fullGalleryData.filter((img, idx) => classImageIndices.includes(idx));
         renderGallery(filteredImages);
-        document.getElementById('gallery').scrollIntoView({behavior: 'smooth', block: 'start'});
+        document.getElementById('gallery').scrollIntoView({behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'), block: 'start'});
     }
 
     function resetGalleryFilter() {
@@ -1321,7 +1321,7 @@ $(document).ready(function() {
                         $('#outlier-filter option[value="consistency_outliers"]').removeAttr('hidden').prop('disabled', false).show();
                         $('#outlier-filter').val('consistency_outliers').trigger('change');
                         resultMessage.append(' FILTER APPLIED.');
-                        document.getElementById('gallery').scrollIntoView({behavior: 'smooth'});
+                        document.getElementById('gallery').scrollIntoView({behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth')});
                     }
                     $btn.prop('disabled', false).html('<i class="bi bi-search mr-1"></i> Re-scan');
                 } else {

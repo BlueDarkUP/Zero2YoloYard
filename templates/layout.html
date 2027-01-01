@@ -605,7 +605,7 @@
                     const maxThumbMove = trackHeight - thumbHeight;
                     if (maxThumbMove > 0 && maxScroll > 0) {
                         const targetScroll = ((clickY - thumbHeight / 2) / maxThumbMove) * maxScroll;
-                        window.scrollTo({ top: targetScroll, behavior: 'smooth' });
+                        window.scrollTo({ top: targetScroll, behavior: (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth') });
                     }
                 });
 
@@ -684,6 +684,9 @@
             });
         }
         heartbeat();
+        if (window.jQuery) $(document).ajaxError(function(event, xhr, settings) {
+            if (xhr && xhr.status === 401 && !(settings && String(settings.url).includes('/api/auth/')) && window.__z2yShowSessionExpired) window.__z2yShowSessionExpired();
+        });
         if (!window.__z2yFetch401) {
             window.__z2yFetch401 = true;
             const _origFetch = window.fetch.bind(window);

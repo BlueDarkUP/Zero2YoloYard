@@ -533,6 +533,19 @@ def sanitize_settings(settings):
     return settings
 
 
+def _is_valid_http_url(value):
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(value)
+        if u.scheme not in ('http', 'https') or not u.hostname:
+            return False
+        if u.port is not None and not (1 <= u.port <= 65535):
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def validate_settings_delta(delta):
     """Return an error message if a settings update payload is malformed, else None.
 
@@ -598,7 +611,7 @@ def validate_settings_delta(delta):
             if value not in ('indexed', 'frames'):
                 return "Invalid value for 'video_ingest_mode': must be indexed or frames."
         elif key in ('hf_mirror_domain', 'github_mirror_prefix', 'http_proxy', 'https_proxy'):
-            if not isinstance(value, str) or (value.strip() and not re.match(r'^https?://[^\s/]+(?::\d+)?(?:/[^\s]*)?$', value.strip())):
+            if not isinstance(value, str) or value != value.strip() or '\\' in value or (value and not _is_valid_http_url(value)):
                 return f"Invalid value for '{key}': must be empty or an http(s) URL."
         elif key == 'export_default_format':
             if not isinstance(value, str) or not re.match(r'^[A-Za-z0-9_\-]{1,64}$', value):
@@ -797,6 +810,15 @@ def save_settings(settings_data, overwrite=False):
             return False
 
 
+def _apply_torch_threads(settings):
+    try:
+        n = int(settings.get('torch_num_threads') or 0)
+        if n > 0:
+            torch.set_num_threads(n)
+    except Exception:
+        pass
+
+
 def update_settings(delta):
     """Atomically read-merge-sanitize-write a partial settings dict under _settings_lock."""
     err = validate_settings_delta(delta)
@@ -821,6 +843,7 @@ def update_settings(delta):
             with open(tmp_file, 'w', encoding='utf-8') as f:
                 json.dump(new_settings, f, indent=4, ensure_ascii=False, allow_nan=False)
             os.replace(tmp_file, SETTINGS_FILE)
+            _apply_torch_threads(new_settings)
             return True, old_settings, new_settings
         except (IOError, ValueError) as e:
             logging.error(f"Failed to update settings file: {e}")

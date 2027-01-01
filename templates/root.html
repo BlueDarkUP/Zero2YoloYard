@@ -479,9 +479,9 @@
 
         <div class="tab-pane" id="models" role="tabpanel">
             <div class="d-flex justify-content-end mb-3">
-                <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#importModelModal">
+                {% if current_user and current_user.role == 'admin' %}<button type="button" class="btn btn-primary" data-toggle="modal" data-target="#importModelModal">
                     <i class="bi bi-hdd-network mr-2"></i>LOAD_MODEL
-                </button>
+                </button>{% endif %}
             </div>
 
             <div class="card">
@@ -2664,7 +2664,7 @@
                                     <i class="bi bi-box-arrow-up-right"></i> Open
                                 </a>
                                 ${CURRENT_ROLE === 'annotator' ? '' : ((t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
-                                  ? `<button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
+                                  ? `<button type="button" class="btn btn-xs btn-outline-info btn-qa-review" data-task-uuid="${escapeHtml(t.task_uuid)}" data-video-desc="${escapeHtml(t.video_description || '')}" data-frame-range="${t.start_frame}-${t.end_frame}" data-annotator="${escapeHtml(t.assigned_to || '')}" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
                                   : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('${t.review_status === 'APPROVED' ? 'This task is already approved and finalized.' : (t.review_status === 'REJECTED' ? 'This task was rejected; the annotator must fix it and resubmit before another review.' : 'Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.')}','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`)}
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
@@ -2678,6 +2678,8 @@
             $tbody.html(html);
         }
 
+        $(document).on('click', '.btn-qa-review', function() { window.openReviewDecisionModal(this.dataset.taskUuid, this.dataset.videoDesc, this.dataset.frameRange, this.dataset.annotator); });
+        $(document).on('click', '.btn-download-dataset', function() { downloadDatasetFile('/downloadDataset/' + this.dataset.uuid, (this.dataset.name || 'dataset') + '.zip'); });
         window.openReviewDecisionModal = function(taskUuid, videoDesc, frameRange, annotator) {
             $('#review-task-uuid').val(taskUuid);
             $('#review-modal-task-id').text(taskUuid.substring(0, 8));
@@ -3327,14 +3329,14 @@
                     data.datasets.forEach(dataset => {
                         let actions = '';
                         if (dataset.status === 'READY') {
-                            actions += `<button type="button" onclick="downloadDatasetFile('/downloadDataset/${dataset.dataset_uuid}', '${(dataset.description || 'dataset').replace(/'/g, "\\'")}' + '.zip')" class="btn btn-sm btn-outline-success mr-1" title="DOWNLOAD" aria-label="Download dataset"><i class="bi bi-download"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-success mr-1 btn-download-dataset" data-uuid="${escapeHtml(dataset.dataset_uuid)}" data-name="${escapeHtml(dataset.description || 'dataset')}" title="DOWNLOAD" aria-label="Download dataset"><i class="bi bi-download"></i></button>`;
                             actions += `<a href="/datasetAnalysis/${dataset.dataset_uuid}" class="btn btn-sm btn-outline-info mr-1" title="ANALYZE" aria-label="Analyze dataset"><i class="bi bi-bar-chart-line"></i></a>`;
                             actions += `<button type="button" class="btn btn-sm btn-outline-secondary btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RECOMPILE"><i class="bi bi-arrow-repeat"></i></button>`;
                         } else if (dataset.status === 'FAILED') {
                             actions += `<button type="button" class="btn btn-sm btn-outline-warning btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RETRY"><i class="bi bi-arrow-repeat"></i></button>`;
                         }
                         const deleteDisabled = !['READY', 'FAILED'].includes(dataset.status);
-                        actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="${deleteDisabled ? 'Dataset is still processing' : 'DELETE'}" aria-label="Delete dataset" ${deleteDisabled ? 'disabled' : ''}><i class="bi bi-trash"></i></button>`;
+                        if (CURRENT_ROLE === 'admin') actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="${deleteDisabled ? 'Dataset is still processing' : 'DELETE'}" aria-label="Delete dataset" ${deleteDisabled ? 'disabled' : ''}><i class="bi bi-trash"></i></button>`;
 
                         let videosCount = 0, classes = '';
                         try { videosCount = JSON.parse(dataset.video_uuids || '[]').length; } catch (e) {}
@@ -3355,7 +3357,7 @@
                     $('#dataset-list').html(newHtml);
                 }
             }).fail(function() {
-                $('#dataset-list').html('<tr><td colspan="5" class="text-center text-danger py-3">Failed to load datasets<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshDatasets(true)">Retry</button></td></tr>');
+                $('#dataset-empty-state').hide(); $('#dataset-table-wrapper').show(); $('#dataset-list').html('<tr><td colspan="5" class="text-center text-danger py-3">Failed to load datasets<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshDatasets(true)">Retry</button></td></tr>');
                 triggerTelemetryPulse(true);
             });
         }
@@ -3385,14 +3387,14 @@
                                 <td class="align-middle text-muted small font-monospace cell-truncate" title="${escapeHtml(model.label_filename || 'N/A')}">${escapeHtml(model.label_filename || 'N/A')}</td>
                                 <td class="align-middle text-muted small font-monospace">${createdDate}</td>
                                 <td class="align-middle text-right">
-                                    <button type="button" class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="Delete model" aria-label="Delete model"><i class="bi bi-trash"></i></button>
+                                    ${CURRENT_ROLE === 'admin' ? `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="Delete model" aria-label="Delete model"><i class="bi bi-trash"></i></button>` : ''}
                                 </td>
                             </tr>`;
                     });
                     $('#model-list').html(newHtml);
                 }
             }).fail(function() {
-                $('#model-list').html('<tr><td colspan="5" class="text-center text-danger py-3">Failed to load models<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshModels(true)">Retry</button></td></tr>');
+                $('#model-empty-state').hide(); $('#model-table-wrapper').show(); $('#model-list').html('<tr><td colspan="5" class="text-center text-danger py-3">Failed to load models<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshModels(true)">Retry</button></td></tr>');
             });
         }
         window.refreshVideos = refreshVideos; window.refreshDatasets = refreshDatasets; window.refreshModels = refreshModels;
@@ -3641,7 +3643,7 @@
         $('#eval-percent, #test-percent, #dataset-videos').on('input change', updateCompileSummary);
         $('#createDatasetModal').on('show.bs.modal', function() {
             updateCompileSummary();
-            const $fmt = $('#dataset-export-format'); const prevFmt = $fmt.val();
+            const $fmt = $('#dataset-export-format'); const prevFmt = $fmt.val() || (currentSettings && currentSettings.export_default_format) || 'yolo_v8_detect';
             $fmt.prop('disabled', true);
             if (currentSettings && !$('#dataset-description').val()) {
                 $('#eval-percent').val(currentSettings.default_eval_percent || 20);
@@ -3733,6 +3735,13 @@
             });
         });
 
+        function applyIngestDefaults() {
+            if (!currentSettings) return;
+            $('#storage-mode').val(currentSettings.video_ingest_mode === 'frames' ? 'frames' : 'video');
+            if (currentSettings.video_chunk_size) $('#chunk-size').val(currentSettings.video_chunk_size);
+        }
+        window.applyIngestDefaults = applyIngestDefaults;
+        $('#uploadVideoModal').on('show.bs.modal', applyIngestDefaults);
         $('#storage-mode').on('change', function() {
             $('#chunk-size').prop('disabled', $(this).val() === 'frames')
                 .attr('title', $(this).val() === 'frames' ? 'Not used in frames mode' : '');

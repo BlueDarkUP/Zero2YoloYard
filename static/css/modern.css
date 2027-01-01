@@ -1494,3 +1494,5 @@ input[type=range]:disabled { opacity: 0.4; cursor: not-allowed; }
 .info-trigger.btn{height:30px}
 .progress-bar-animated::after{display:none!important}
 .status-indicator,.status-dot{box-shadow:none!important}
+
+.info-trigger.btn{color:inherit;font-size:inherit}.info-trigger.btn:hover{color:inherit}

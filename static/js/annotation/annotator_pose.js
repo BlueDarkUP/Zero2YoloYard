@@ -475,7 +475,7 @@ class PoseAnnotator {
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (self.nameInputEl) { self.cancelNameInput(); return; }
                 if (self.isPlacingNewInstance) {
                     self.isPlacingNewInstance = false;
@@ -501,7 +501,7 @@ class PoseAnnotator {
                 return;
             }
 
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (self.nameInputEl) { self.confirmNameInput(); return; }
                 if (self.isFreeformAdding) { self.finishFreeformAdding(); return; }
             }
@@ -535,7 +535,7 @@ class PoseAnnotator {
         input.addEventListener('keydown', (e) => {
             e.stopPropagation();
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); self.confirmNameInput(); }
-            else if (e.key === 'Escape') { e.preventDefault(); self.cancelNameInput(); }
+            else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); self.cancelNameInput(); }
         });
         input.addEventListener('blur', () => { self.confirmNameInput(); });
 
