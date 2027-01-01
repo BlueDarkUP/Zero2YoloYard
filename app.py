@@ -2378,7 +2378,9 @@ def api_simplify_polygon():
         target_obj.polygon = simplified
         target_obj.holes = simplified_holes
 
-        res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=exp_ver)
+        user = get_current_user()
+        username = user.get('username') if user else 'anonymous'
+        res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=exp_ver, user=username)
         if isinstance(res, dict) and not res.get('success', False):
             return jsonify(res), 409 if res.get('conflict') else (404 if res.get('not_found') else 400)
 
@@ -2490,7 +2492,9 @@ def api_convert_annotation_shape():
         else:
             return jsonify({'success': False, 'message': "target_shape must be 'bbox' or 'polygon'."}), 400
 
-        conv_res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=conv_exp_ver)
+        user = get_current_user()
+        username = user.get('username') if user else 'anonymous'
+        conv_res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=conv_exp_ver, user=username)
         if isinstance(conv_res, dict) and not conv_res.get('success', False):
             return jsonify(conv_res), 409 if conv_res.get('conflict') else (404 if conv_res.get('not_found') else 400)
 

@@ -954,7 +954,7 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
-            text('SELECT frame_id, version, last_modified_by, updated_at_ms FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            text('SELECT frame_id, version, last_modified_by, updated_at_ms, annotations_json, bboxes_text, tags FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
             {"u": video_uuid, "fn": frame_number}
         ).fetchone()
 
@@ -1022,24 +1022,35 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                 {"aj": annotations_json_str, "bt": synced_bboxes_text, "tg": synced_tags, "v": new_version, "t": now_ms, "u": user or 'system', "fid": frame_id}
             )
 
+        pre_labels = set()
+        prev_aj = (frame._mapping.get('annotations_json') or '').strip()
+        if prev_aj:
+            try:
+                pre_labels.update(AnnotationData.from_json(prev_aj).get_unique_labels())
+            except Exception:
+                pass
+        prev_bt = (frame._mapping.get('bboxes_text') or '').strip()
+        if prev_bt:
+            pre_labels.update(extract_labels(prev_bt))
+
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
         unique_labels = ann_data.get_unique_labels()
         if unique_labels:
+            reg_rows = conn.execute(
+                text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                {"vu": video_uuid}
+            ).fetchall()
+            reg_set = {r[0] for r in reg_rows}
             if auto_register_classes:
-                for label in unique_labels:
+                newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                for label in newly_introduced:
                     conn.execute(
                         text(
                             'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'),
                         {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
                     )
-                allowed_labels = list(unique_labels)
-            else:
-                reg_rows = conn.execute(
-                    text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
-                    {"vu": video_uuid}
-                ).fetchall()
-                reg_set = {r[0] for r in reg_rows}
-                allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+                    reg_set.add(label)
+            allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
             if allowed_labels:
                 labels_to_insert = [{"fid": frame_id, "ln": label} for label in allowed_labels]
                 conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
@@ -1155,6 +1166,7 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                         except Exception:
                             pass
 
+                pre_labels = set(ann_data.get_unique_labels())
                 new_ann = ann_data
                 any_changed = False
                 for mutator_fn in mutators:
@@ -1234,8 +1246,14 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                 conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": fid})
                 unique_labels = new_ann.get_unique_labels()
                 if unique_labels:
+                    reg_rows = conn.execute(
+                        text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                        {"vu": vu}
+                    ).fetchall()
+                    reg_set = {r[0] for r in reg_rows}
                     if auto_register_classes:
-                        for label in unique_labels:
+                        newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                        for label in newly_introduced:
                             conn.execute(
                                 text(
                                     'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) '
@@ -1243,14 +1261,8 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                                 ),
                                 {"vu": vu, "ln": label, "c": now_ms}
                             )
-                        allowed_labels = list(unique_labels)
-                    else:
-                        reg_rows = conn.execute(
-                            text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
-                            {"vu": vu}
-                        ).fetchall()
-                        reg_set = {r[0] for r in reg_rows}
-                        allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+                            reg_set.add(label)
+                    allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
                     if allowed_labels:
                         conn.execute(
                             text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'),
@@ -1341,7 +1353,7 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
-            text('SELECT frame_id, annotations_json, version, last_modified_by FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            text('SELECT frame_id, annotations_json, bboxes_text, version, last_modified_by FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
             {"u": video_uuid, "fn": frame_number}
         ).fetchone()
 
@@ -1373,6 +1385,10 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
         else:
             ann_data = AnnotationData()
 
+        pre_labels = set(ann_data.get_unique_labels())
+        prev_bt = (frame._mapping.get('bboxes_text') or '').strip()
+        if prev_bt:
+            pre_labels.update(extract_labels(prev_bt))
         # Replace bbox objects in annotations_json to match bboxes_text (prevents resurrection)
         ann_data.objects = [o for o in ann_data.objects if getattr(o, 'type', None) != 'bbox']
         if bboxes_text and str(bboxes_text).strip():
@@ -1422,21 +1438,21 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
         unique_labels.update(ann_data.get_unique_labels())
 
         if unique_labels:
+            reg_rows = conn.execute(
+                text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                {"vu": video_uuid}
+            ).fetchall()
+            reg_set = {r[0] for r in reg_rows}
             if auto_register_classes:
-                for label in unique_labels:
+                newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                for label in newly_introduced:
                     conn.execute(
                         text(
                             'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'),
                         {"vu": video_uuid, "ln": label, "c": now_ms}
                     )
-                allowed_labels = list(unique_labels)
-            else:
-                reg_rows = conn.execute(
-                    text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
-                    {"vu": video_uuid}
-                ).fetchall()
-                reg_set = {r[0] for r in reg_rows}
-                allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+                    reg_set.add(label)
+            allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
             if allowed_labels:
                 labels_to_insert = [{"fid": frame_id, "ln": label} for label in allowed_labels]
                 conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)

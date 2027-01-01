@@ -1330,6 +1330,50 @@ console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterReload, keptA
         }, role='admin')
         self.assertEqual(r_adm_interp.status_code, 200)
         self.assertIn('adm_interp_cls', database.get_all_class_labels(video_uuid=vu_interp))
+
+        # 2b. collateral laundering blocked: annotator plants unregistered class, admin adds 'car' on same frame -> planted class is NOT auto-registered
+        vu_col = self._mk_video(frames=1, annotation_type='detection')
+        self.assertEqual(self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_col, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {'objects': [{'id': 'p1', 'type': 'bbox', 'label': 'planted_col', 'bbox': [5, 5, 25, 25]}], 'classifications': []},
+        }, role='annotator').status_code, 200)
+        self.assertEqual(self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_col, 'frame_number': 0, 'expected_version': 2,
+            'annotations_json': {'objects': [
+                {'id': 'p1', 'type': 'bbox', 'label': 'planted_col', 'bbox': [5, 5, 25, 25]},
+                {'id': 'a1', 'type': 'bbox', 'label': 'car', 'bbox': [30, 30, 60, 60]},
+            ], 'classifications': []},
+        }, role='admin').status_code, 200)
+        col_labels = database.get_all_class_labels(video_uuid=vu_col)
+        self.assertIn('car', col_labels)
+        self.assertNotIn('planted_col', col_labels)
+
+        # 2c. previousMines recovery via restoreConflictEdits(0, 0) in annotation_core.js
+        out_pm = self._run_node_core_script("""
+let postIdx = 0;
+sandbox.fetch = async (url) => {
+  if (url.includes('getFrameAnnotations')) {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: postIdx + 1, annotations: { objects: [], classifications: [] } }) };
+  }
+  postIdx++;
+  return { ok: false, status: 409, json: async () => ({ conflict: true, current_version: postIdx + 1, last_modified_by: 'other' }) };
+};
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+const st = core._getFrameState(0);
+st.loaded = true; st.version = 1; core._canvasFrame = 0;
+core.annotations = { objects: [{ id: 'mine1', type: 'bbox', label: 'car', bbox: [1,1,5,5] }], classifications: [] };
+await core.saveAnnotations(false);
+st.loaded = true; st.version = 2; core._canvasFrame = 0;
+core.annotations = { objects: [{ id: 'mine2', type: 'bbox', label: 'car', bbox: [2,2,6,6] }], classifications: [] };
+await core.saveAnnotations(false);
+const hist = core.getConflictHistory(0);
+sandbox.fetch = async () => ({ ok: true, status: 200, json: async () => ({ success: true, version: 4 }) });
+await core.restoreConflictEdits(0, 0);
+console.log(JSON.stringify({ histLen: hist.length, restoredIds: core.annotations.objects.map(o => o.id) }));
+""")
+        self.assertEqual(out_pm['histLen'], 1, out_pm)
+        self.assertEqual(out_pm['restoredIds'], ['mine1'], out_pm)
         self.assertEqual(self._post('/api/interpolateBboxes', {
             'video_uuid': vu, 'object_id': 'o1',
             'start_frame': {'frame_number': 0, 'bbox': {'x1': 'x', 'y1': 0, 'x2': 10, 'y2': 10, 'label': 'car'}},

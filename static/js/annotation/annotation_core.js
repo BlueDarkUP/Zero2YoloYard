@@ -447,22 +447,35 @@ class AnnotationCore {
         }
     }
 
-    async restoreConflictEdits(frameNum = this.currentFrame) {
+    getConflictHistory(frameNum = this.currentFrame) {
+        const cs = this.getConflictSnapshot(frameNum);
+        return (cs && Array.isArray(cs.previousMines)) ? cs.previousMines.slice() : [];
+    }
+
+    async restoreConflictEdits(frameNum = this.currentFrame, historyIndex = null) {
         const st = this._getFrameState(frameNum);
         const cs = st.conflictSnapshot;
         if (!cs) {
             return { success: false, reason: 'no_conflict' };
         }
         const isFailedRestore = (st.status === 'failed' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution);
-        if (st.status === 'saving' || st.status === 'queued' || (st.status === 'failed' && !isFailedRestore)) {
+        const hasNewerCanvasAfterFailedRestore = Boolean(
+            isFailedRestore && frameNum === this.currentFrame && this._canvasFrame === frameNum &&
+            JSON.stringify(this.annotations) !== st.dirtySnapshot.annotationsJson
+        );
+        if (st.status === 'saving' || st.status === 'queued' || (st.status === 'failed' && (!isFailedRestore || hasNewerCanvasAfterFailedRestore))) {
             if (typeof window.showToast === 'function') {
                 window.showToast(`⚠️ Newer edit is pending or failed on Frame #${frameNum}; resolve it before restoring conflict snapshot.`, 4000);
             }
             return { success: false, blocked: true, reason: 'newer_edit_pending' };
         }
+        let targetSnap = cs;
+        if (historyIndex !== null && historyIndex !== undefined && Array.isArray(cs.previousMines) && cs.previousMines[historyIndex]) {
+            targetSnap = cs.previousMines[historyIndex];
+        }
         let parsed = null;
         try {
-            parsed = JSON.parse(cs.annotationsJson);
+            parsed = JSON.parse(targetSnap.annotationsJson);
         } catch (_e) {
             return { success: false, reason: 'invalid_snapshot' };
         }
@@ -778,7 +791,7 @@ class AnnotationCore {
                             const prevMines = (st.conflictSnapshot && Array.isArray(st.conflictSnapshot.previousMines))
                                 ? st.conflictSnapshot.previousMines.slice()
                                 : [];
-                            if (st.conflictSnapshot && st.conflictSnapshot.annotationsJson) {
+                            if (st.conflictSnapshot && st.conflictSnapshot.annotationsJson && st.conflictSnapshot.annotationsJson !== st.dirtySnapshot.annotationsJson) {
                                 prevMines.push({
                                     annotationsJson: st.conflictSnapshot.annotationsJson,
                                     editGen: st.conflictSnapshot.editGen,
