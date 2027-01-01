@@ -145,6 +145,7 @@
                 spec.values || [], function () {
                     const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
                     if (!target) return;
+                    target.attributes = target.attributes || {};
                     delete target.attributes[name];
                     const list = window._pendingSchemaFields[target.label] || [];
                     window._pendingSchemaFields[target.label] = list.filter(p => p.name !== name);
@@ -157,6 +158,7 @@
             addFieldRow(fields, name, name, inferType(current[name]), current[name], [], function () {
                 const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
                 if (!target) return;
+                target.attributes = target.attributes || {};
                 delete target.attributes[name];
                 core.saveAnnotations(); core.updateSidebarList(); core.render();
             });

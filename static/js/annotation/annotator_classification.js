@@ -137,7 +137,8 @@ class ClassificationAnnotator {
     }
 
     render(ctx, annotations) {
-        if (this.core.labelDisplayMode === 'never') return;
+        // Classification capsule is frame-level state, not an object label:
+        // DS-G10 does not subject it to canvas_label_display_mode 'never'.
 
         const classifications = annotations.classifications || [];
         const isLabeled = classifications.length > 0;

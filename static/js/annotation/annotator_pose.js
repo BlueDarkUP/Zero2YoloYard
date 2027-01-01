@@ -4,6 +4,7 @@ class PoseAnnotator {
         this.core = core;
 
         this.selectedKeypointIndex = null;
+        this.hoveredKeypoint = null; // { objId, index }
         this.draggedKeypointIndex = null;
         this.isDraggingPoint = false;
 
@@ -213,6 +214,7 @@ class PoseAnnotator {
             }
 
             const currentFrame = (typeof self.core.currentFrame !== 'undefined') ? self.core.currentFrame : parseInt($('#frame-slider').val() || '0', 10);
+            const requestFrame = currentFrame;
             const videoUuid = self.core.videoUuid || (window.annotationCore ? window.annotationCore.videoUuid : '');
 
             $.ajax({
@@ -228,6 +230,12 @@ class PoseAnnotator {
                 }),
                 success: function(res) {
                     $btn.prop('disabled', false).html('<i class="bi bi-magic mr-1"></i>Detect Poses on Current Frame');
+                    if (self.core.currentFrame !== requestFrame) {
+                        if (typeof window.showToast === 'function') {
+                            window.showToast('Pose result discarded: the frame changed while it was running.', 3000);
+                        }
+                        return;
+                    }
                     if (res.success && res.pose_objects && res.pose_objects.length > 0) {
                         if (typeof window.showToast === 'function') {
                             window.showToast(`🎉 Successfully detected & attached ${res.pose_objects.length} pose skeletons for '${promptToUse}'!`, 3500);
@@ -440,6 +448,7 @@ class PoseAnnotator {
             self.isPlacingNewInstance = true;
             self.armedClass = cls;
             self.isFreeformAdding = false;
+            if (self.core.canvas) self.core.canvas.style.cursor = 'crosshair';
             if (typeof window.showToast === 'function') {
                 window.showToast(`🎯 Click anywhere on canvas to place [${cls}] skeleton`, 2500);
             }
@@ -511,7 +520,8 @@ class PoseAnnotator {
                 return;
             }
 
-            if (['0', '1', '2'].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && self.selectedKeypointIndex !== null) { e.stopPropagation();
+            if (['0', '1', '2'].includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey &&
+                self.selectedKeypointIndex !== null && self.getSelectedObject()) { e.stopPropagation();
                 e.preventDefault();
                 self.setSelectedKeypointVisibility(parseInt(e.key));
             }
@@ -562,7 +572,9 @@ class PoseAnnotator {
         if (!this.nameInputEl) return;
         const obj = this.activeNewInstance;
         if (obj && obj.keypoints.length > 0) {
+            const deletedIndex = obj.keypoints.length - 1;
             obj.keypoints.pop();
+            this.adjustIndicesAfterKeypointDelete(obj.id, deletedIndex);
         }
         this.nameInputEl.remove();
         this.nameInputEl = null;
@@ -624,11 +636,47 @@ class PoseAnnotator {
         return (this.core.annotations.objects || []).find(o => o.id === this.core.selectedObjectId) || null;
     }
 
+    // After deleting keypoint `deletedIndex` of object `objId`, keep the
+    // selected/hovered/dragged indices pointing at the same keypoint.
+    adjustIndicesAfterKeypointDelete(objId, deletedIndex) {
+        const adjust = (index) => {
+            if (index === null || index === undefined) return index;
+            if (index === deletedIndex) return null;
+            return index > deletedIndex ? index - 1 : index;
+        };
+        if (this.core.selectedObjectId === objId) {
+            this.selectedKeypointIndex = adjust(this.selectedKeypointIndex);
+            this.draggedKeypointIndex = adjust(this.draggedKeypointIndex);
+        }
+        if (this.hoveredKeypoint && this.hoveredKeypoint.objId === objId) {
+            const next = adjust(this.hoveredKeypoint.index);
+            this.hoveredKeypoint = (next === null) ? null : { objId, index: next };
+        }
+    }
+
+    cancelCurrent() {
+        this.selectedKeypointIndex = null;
+        this.hoveredKeypoint = null;
+        this.draggedKeypointIndex = null;
+        this.isDraggingPoint = false;
+        this.isPlacingNewInstance = false;
+        this.armedClass = null;
+        this.isFreeformAdding = false;
+        this.activeNewInstance = null;
+        if (this.nameInputEl) {
+            this.nameInputEl.remove();
+            this.nameInputEl = null;
+        }
+        $('#btn-finish-pose-freeform').hide();
+        this.updateVisibilityButtonsUI();
+    }
+
     deleteSelection() {
         const obj = this.getSelectedObject();
         if (obj && this.selectedKeypointIndex !== null) {
-            obj.keypoints.splice(this.selectedKeypointIndex, 1);
-            this.selectedKeypointIndex = null;
+            const deletedIndex = this.selectedKeypointIndex;
+            obj.keypoints.splice(deletedIndex, 1);
+            this.adjustIndicesAfterKeypointDelete(obj.id, deletedIndex);
             this.recomputeBbox(obj);
             this.core.saveAnnotations();
             this.updateVisibilityButtonsUI();
@@ -729,7 +777,9 @@ class PoseAnnotator {
                 return;
             }
 
-            const currentFrame = this.core.currentFrame || parseInt($('#frame-slider').val() || '0', 10);
+            const currentFrame = (typeof this.core.currentFrame !== 'undefined')
+                ? this.core.currentFrame : parseInt($('#frame-slider').val() || '0', 10);
+            const requestFrame = currentFrame;
             const self = this;
 
             if (typeof window.showToast === 'function') {
@@ -747,6 +797,12 @@ class PoseAnnotator {
                     point: { x: Math.round(pt.x), y: Math.round(pt.y) }
                 }),
                 success: function(res) {
+                    if (self.core.currentFrame !== requestFrame) {
+                        if (typeof window.showToast === 'function') {
+                            window.showToast('Pose result discarded: the frame changed while it was running.', 3000);
+                        }
+                        return;
+                    }
                     if (res.success && res.pose_object) {
                         self.core.annotations.objects.push(res.pose_object);
                         self.core.selectedObjectId = res.pose_object.id;
@@ -773,7 +829,7 @@ class PoseAnnotator {
         if (this.isFreeformAdding && this.activeNewInstance) {
             this.activeNewInstance.keypoints.push({ name: '', x: pt.x, y: pt.y, v: 2 });
             this.core.render();
-            this.showNameInput(e.Math.max(8, Math.min(e.clientX + 8, window.innerWidth - 184)), e.clientY + 10, `point_${this.activeNewInstance.keypoints.length}`);
+            this.showNameInput(Math.max(8, Math.min(e.clientX + 8, window.innerWidth - 184)), e.clientY + 10, `point_${this.activeNewInstance.keypoints.length}`);
             return;
         }
 
@@ -811,14 +867,26 @@ class PoseAnnotator {
             if (obj && obj.keypoints[this.draggedKeypointIndex]) {
                 obj.keypoints[this.draggedKeypointIndex].x = pt.x;
                 obj.keypoints[this.draggedKeypointIndex].y = pt.y;
+                this.recomputeBbox(obj);
+                if (this.core.canvas) this.core.canvas.style.cursor = 'grabbing';
                 this.core.render();
             }
             return;
         }
 
-        if (this.isPlacingNewInstance || this.isFreeformAdding) {
+        if (this.isPlacingNewInstance || this.isFreeformAdding || this.isGkdtModeActive) {
+            this.hoveredKeypoint = null;
+            if (this.core.canvas) this.core.canvas.style.cursor = 'crosshair';
             this.core.render();
+            return;
         }
+
+        const hit = this.hitTestKeypoint(pt, 10);
+        const nextHover = hit ? { objId: hit.obj.id, index: hit.index } : null;
+        const changed = JSON.stringify(nextHover) !== JSON.stringify(this.hoveredKeypoint);
+        this.hoveredKeypoint = nextHover;
+        if (this.core.canvas) this.core.canvas.style.cursor = hit ? 'grab' : 'default';
+        if (changed) this.core.render();
     }
 
     onMouseUp(pt, e) {
@@ -831,6 +899,7 @@ class PoseAnnotator {
                 this.updateSidebarList();
             }
             this.draggedKeypointIndex = null;
+            if (this.core.canvas) this.core.canvas.style.cursor = 'grab';
         }
     }
 
@@ -839,9 +908,7 @@ class PoseAnnotator {
         const hit = this.hitTestKeypoint(pt, 10);
         if (hit) {
             hit.obj.keypoints.splice(hit.index, 1);
-            if (this.core.selectedObjectId === hit.obj.id && this.selectedKeypointIndex === hit.index) {
-                this.selectedKeypointIndex = null;
-            }
+            this.adjustIndicesAfterKeypointDelete(hit.obj.id, hit.index);
             this.recomputeBbox(hit.obj);
             this.core.saveAnnotations();
             this.updateVisibilityButtonsUI();
@@ -862,6 +929,8 @@ class PoseAnnotator {
 
         objects.forEach(obj => {
             const isSelectedInstance = obj.id === selectedId;
+            const isHoveredInstance = Boolean(this.hoveredKeypoint &&
+                this.hoveredKeypoint.objId === obj.id);
             const classColor = this.getColorForClass(obj.label);
 
             if (obj.bbox && obj.bbox.length === 4) {
@@ -874,7 +943,7 @@ class PoseAnnotator {
                     ctx.save();
                     ctx.strokeStyle = classColor;
                     ctx.lineWidth = this.px(isSelectedInstance ? 2.0 : 1.0);
-                    ctx.setLineDash([this.px(4), this.px(4)]);
+                    ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : [this.px(4), this.px(4)]);
                     ctx.globalAlpha = isSelectedInstance ? 0.9 : 0.4;
                     ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
                     ctx.restore();
@@ -922,6 +991,7 @@ class PoseAnnotator {
                 ctx.save();
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
+                if (obj.occluded) ctx.setLineDash([this.px(6), this.px(4)]);
                 ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.7;
                 edgesToDraw.forEach(([a, b]) => {
                     const pa = resolvePoint(a);
@@ -943,6 +1013,7 @@ class PoseAnnotator {
                 ctx.save();
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
+                if (obj.occluded) ctx.setLineDash([this.px(6), this.px(4)]);
                 ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.7;
                 defaultEdges.forEach(([a, b]) => {
                     const pa = byName[a] || resolvePoint(a);
@@ -958,7 +1029,7 @@ class PoseAnnotator {
                 ctx.restore();
             }
 
-            if (this.core.labelVisible(false, isSelectedInstance) && obj.bbox && obj.bbox.length === 4) {
+            if (this.core.labelVisible(isHoveredInstance, isSelectedInstance) && obj.bbox && obj.bbox.length === 4) {
                 const labelText = this.core.labelTextFor(obj);
                 const fontSize = Math.max(10, Math.round(this.px(11)));
                 ctx.save();
@@ -977,8 +1048,13 @@ class PoseAnnotator {
                 const v = kp.v;
                 const isSelectedPoint = isSelectedInstance && idx === this.selectedKeypointIndex;
                 const isDraggingPoint = isSelectedPoint && this.isDraggingPoint;
+                const isHoveredPoint = isHoveredInstance && this.hoveredKeypoint.index === idx &&
+                    !isSelectedPoint && !isDraggingPoint;
                 const basePr = (this.core && this.core.pointRadius) ? this.core.pointRadius : 4;
-                const radius = this.px(isDraggingPoint ? 7.5 : (isSelectedPoint ? 7.0 : (isSelectedInstance ? 5.0 : basePr)));
+                const radius = this.px(isDraggingPoint ? 7.5
+                    : (isSelectedPoint ? 7.0
+                    : (isHoveredPoint ? basePr + 2
+                    : (isSelectedInstance ? 5.0 : basePr))));
 
                 ctx.save();
                 ctx.beginPath();
@@ -986,23 +1062,66 @@ class PoseAnnotator {
                 ctx.fillStyle = this.colorForVisibility(v);
                 ctx.globalAlpha = v === 0 ? 0.45 : (isSelectedInstance ? 1.0 : 0.85);
                 ctx.fill();
-                ctx.lineWidth = this.px(isSelectedPoint ? 2.5 : 1.2);
-                ctx.strokeStyle = isDraggingPoint ? '#38BDF8' : (isSelectedPoint ? '#ffffff' : '#09090B');
-                ctx.globalAlpha = 1.0;
+                ctx.lineWidth = this.px(isDraggingPoint ? 2.5 : (isSelectedPoint ? 2.5 : (isHoveredPoint ? 2 : 1.2)));
+                ctx.strokeStyle = isDraggingPoint ? '#38BDF8'
+                    : (isSelectedPoint || isHoveredPoint ? '#ffffff' : '#09090B');
+                ctx.globalAlpha = v === 0 ? 0.45 : 1.0;
                 ctx.stroke();
-
+                if (isSelectedPoint) {
+                    ctx.beginPath();
+                    ctx.arc(kp.x, kp.y, radius + this.px(1.25), 0, Math.PI * 2);
+                    ctx.strokeStyle = '#09090B';
+                    ctx.lineWidth = this.px(1);
+                    ctx.globalAlpha = v === 0 ? 0.45 : 1.0;
+                    ctx.stroke();
+                }
+                if (this.isFreeformAdding && this.activeNewInstance &&
+                    this.activeNewInstance.id === obj.id && idx === kps.length - 1) {
+                    ctx.beginPath();
+                    ctx.arc(kp.x, kp.y, radius + this.px(2), 0, Math.PI * 2);
+                    ctx.strokeStyle = '#38BDF8';
+                    ctx.lineWidth = this.px(2);
+                    ctx.globalAlpha = 1.0;
+                    ctx.stroke();
+                }
+                ctx.globalAlpha = 1.0;
                 if (isDraggingPoint) {
                     const fontSize = Math.max(9, Math.round(this.px(10)));
                     ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
+                    const text = `(${Math.round(kp.x)}, ${Math.round(kp.y)})`;
+                    const padX = this.px(5), padY = this.px(2);
+                    const w = ctx.measureText(text).width + padX * 2;
+                    const h = fontSize + padY * 2;
+                    const bx = kp.x + radius + this.px(4), by = kp.y + radius + this.px(4);
+                    ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+                    ctx.fillRect(bx, by, w, h);
                     ctx.fillStyle = '#F1F5F9';
-                    ctx.fillText(`(${Math.round(kp.x)}, ${Math.round(kp.y)})`, kp.x + radius + this.px(3), kp.y + radius + this.px(10));
+                    ctx.fillText(text, bx + padX, by + h - padY - this.px(2));
+                }
+                if (isHoveredPoint) {
+                    const fontSize = Math.max(9, Math.round(this.px(10)));
+                    ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
+                    const text = kp.name || `#${idx}`;
+                    const padX = this.px(5), padY = this.px(2);
+                    const w = ctx.measureText(text).width + padX * 2;
+                    const h = fontSize + padY * 2;
+                    const bx = kp.x + radius + this.px(4), by = kp.y - radius - h - this.px(4);
+                    ctx.fillStyle = 'rgba(9, 9, 11, 0.90)';
+                    ctx.fillRect(bx, by, w, h);
+                    ctx.fillStyle = '#F1F5F9';
+                    ctx.fillText(text, bx + padX, by + h - padY - this.px(2));
                 }
                 if (isSelectedInstance) {
                     const fontSize = Math.max(9, Math.round(this.px(10)));
                     ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
-                    ctx.fillStyle = '#ffffff';
+                    const nameText = kp.name || `#${idx}`;
+                    const nx = kp.x + radius + this.px(3), ny = kp.y - radius - this.px(3);
+                    ctx.strokeStyle = '#09090B';
+                    ctx.lineWidth = this.px(1);
                     ctx.globalAlpha = 0.9;
-                    ctx.fillText(kp.name || `#${idx}`, kp.x + radius + this.px(3), kp.y - radius - this.px(3));
+                    ctx.strokeText(nameText, nx, ny);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(nameText, nx, ny);
                 }
                 ctx.restore();
             });
@@ -1109,7 +1228,7 @@ class PoseAnnotator {
                     delPtBtn.onclick = (e) => {
                         e.stopPropagation();
                         obj.keypoints.splice(kpIdx, 1);
-                        if (self.selectedKeypointIndex === kpIdx) self.selectedKeypointIndex = null;
+                        self.adjustIndicesAfterKeypointDelete(obj.id, kpIdx);
                         self.recomputeBbox(obj);
                         self.core.saveAnnotations();
                         self.updateVisibilityButtonsUI();

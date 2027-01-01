@@ -9,6 +9,7 @@ class ObbAnnotator {
     constructor(core) {
         this.core = core;
         this.selectedHandle = null; // 'rot', 'c0', 'c1', 'c2', 'c3', 'body'
+        this.hoveredObbId = null;
         this.isInteracting = false;
         this.dragStartPoint = null;
         this.initialObbState = null;
@@ -73,7 +74,7 @@ class ObbAnnotator {
             if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
-            if (e.key === 'Delete' || e.key === 'Backspace') {
+            if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.core.selectedObjectId) {
                     const idx = this.core.annotations.objects.findIndex(o => o.id === this.core.selectedObjectId);
                     if (idx !== -1) {
@@ -84,7 +85,7 @@ class ObbAnnotator {
                         this.core.render();
                     }
                 }
-            } else if (e.key === 'r' || e.key === 'R') {
+            } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.core.selectedObjectId) {
                     this.adjustSelectedAngle(e.shiftKey ? -15.0 : 15.0);
                 }
@@ -210,7 +211,7 @@ class ObbAnnotator {
         const rad = (angleDeg * Math.PI) / 180.0;
 
         // Top center along longitudinal orientation axis
-        const rotDist = Math.max(30.0, 0.5 * geom.h + this.px(26.0));
+        const rotDist = 0.5 * geom.h + this.px(24.0);
         const rx = geom.cx - rotDist * Math.sin(rad);
         const ry = geom.cy + rotDist * Math.cos(rad);
 
@@ -340,6 +341,8 @@ class ObbAnnotator {
 
     onMouseMove(pt, e) {
         if (this.isInteracting && this.initialObbState) {
+            this.hoveredObbId = null;
+            this.core.canvas.style.cursor = 'grabbing';
             const obj = this.getSelectedObject();
             if (!obj) return;
 
@@ -407,9 +410,23 @@ class ObbAnnotator {
         }
 
         if (this.isDrawingNew) {
+            this.hoveredObbId = null;
             this.drawEndPoint = pt;
+            this.core.canvas.style.cursor = 'crosshair';
             this.core.render();
             return;
+        }
+
+        // Hover: topmost OBB under the pointer (reverse z_order).
+        const prevHovered = this.hoveredObbId;
+        this.hoveredObbId = null;
+        const sorted = this.core.getSortedObjects().slice().reverse();
+        for (let o of sorted) {
+            if (o.type === 'obb' && o.points && o.points.length >= 4 &&
+                this.isPointInsidePolygon(pt, o.points)) {
+                this.hoveredObbId = o.id;
+                break;
+            }
         }
 
         // Hover cursor hints
@@ -420,28 +437,33 @@ class ObbAnnotator {
                 const handleRadius = this.px(10.0);
                 if (Math.hypot(pt.x - handles.rot.x, pt.y - handles.rot.y) <= handleRadius) {
                     this.core.canvas.style.cursor = 'grab';
+                    if (prevHovered !== this.hoveredObbId) this.core.render();
                     return;
                 }
                 for (let k of ['c0', 'c1', 'c2', 'c3']) {
                     if (Math.hypot(pt.x - handles[k].x, pt.y - handles[k].y) <= handleRadius) {
                         this.core.canvas.style.cursor = 'crosshair';
+                        if (prevHovered !== this.hoveredObbId) this.core.render();
                         return;
                     }
                 }
                 if (this.isPointInsidePolygon(pt, selectedObj.points)) {
                     this.core.canvas.style.cursor = 'move';
+                    if (prevHovered !== this.hoveredObbId) this.core.render();
                     return;
                 }
             }
         }
 
-        this.core.canvas.style.cursor = 'default';
+        this.core.canvas.style.cursor = this.hoveredObbId ? 'move' : 'default';
+        if (prevHovered !== this.hoveredObbId) this.core.render();
     }
 
     onMouseUp(pt, e) {
         if (this.isInteracting) {
             this.isInteracting = false;
             this.selectedHandle = null;
+            this.core.canvas.style.cursor = 'default';
             this.initialObbState = null;
             this.core.saveAnnotations();
             this.core.render();
@@ -459,7 +481,7 @@ class ObbAnnotator {
 
             const dx = Math.abs(p1.x - p0.x);
             const dy = Math.abs(p1.y - p0.y);
-            if (dx < 8 && dy < 8) {
+            if (dx < 8 || dy < 8) {
                 this.core.render();
                 return;
             }
@@ -580,14 +602,30 @@ class ObbAnnotator {
         }
     }
 
+    drawCapsule(ctx, text, x, y) {
+        ctx.save();
+        const fontSize = Math.max(10, Math.round(this.px(11)));
+        ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+        const padX = this.px(5), padY = this.px(2);
+        const w = ctx.measureText(text).width + padX * 2;
+        const h = fontSize + padY * 2;
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#F1F5F9';
+        ctx.fillText(text, x + padX, y + h - padY - this.px(2));
+        ctx.restore();
+    }
+
     render(ctx, annotations, selectedObjectId) {
-        const objects = annotations.objects || [];
+        const objects = (annotations.objects || []).slice()
+            .sort((a, b) => ((a.z_order || 0) - (b.z_order || 0)));
 
         // 1. Render all OBB objects
         objects.forEach((obj, idx) => {
             if (obj.type !== 'obb' || !obj.points || obj.points.length < 4) return;
 
             const isSelected = obj.id === selectedObjectId;
+            const isHovered = obj.id === this.hoveredObbId;
             const isDragging = isSelected && this.isInteracting;
             const corners = obj.points;
             const angleDeg = obj.angle_deg !== undefined ? obj.angle_deg : 0.0;
@@ -602,18 +640,27 @@ class ObbAnnotator {
 
             const classColor = this.core.classColorFor(obj.label);
             const baseLw = (this.core && this.core.lineWidth) ? this.core.lineWidth : 2;
-            if (isSelected) {
+            if (isDragging) {
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+                ctx.strokeStyle = '#38BDF8';
+                ctx.lineWidth = this.px(baseLw + 1);
+            } else if (isSelected) {
                 ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
                 ctx.strokeStyle = '#38BDF8';
                 ctx.lineWidth = this.px(baseLw + 1);
+            } else if (isHovered) {
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, this.core.fillAlphaForState('hover', 0.60));
+                ctx.strokeStyle = classColor;
+                ctx.lineWidth = this.px(baseLw + 0.5);
             } else {
-                ctx.fillStyle = this.core.colorWithAlpha(classColor, this.core.fillAlphaForState('default'));
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, this.core.fillAlphaForState('default', 0.45));
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(baseLw);
             }
             ctx.setLineDash(isDragging && this.selectedHandle !== 'rot' ? [this.px(4), this.px(3)] : (obj.occluded ? [this.px(6), this.px(4)] : []));
             ctx.fill();
             ctx.stroke();
+            ctx.setLineDash([]);
 
             // Orientation centerline & directional heading indicator
             const geom = this.computeGeometryFromCorners(corners);
@@ -637,7 +684,7 @@ class ObbAnnotator {
 
                 // Directional head indicator dot (yellow circle at front)
                 ctx.beginPath();
-                ctx.arc(x2, y2, this.px(4), 0, 2 * Math.PI);
+                ctx.arc(x2, y2, this.px(isHovered && !isSelected ? 4.5 : 4), 0, 2 * Math.PI);
                 ctx.fillStyle = '#FACC15';
                 ctx.strokeStyle = '#09090B';
                 ctx.lineWidth = this.px(1.0);
@@ -650,18 +697,25 @@ class ObbAnnotator {
                 const methodTag = obj.obb && obj.obb.method_used ? ` (${obj.obb.method_used})` : '';
                 const tagText = `${this.core.labelTextFor(obj, 'obb')} • θ=${angleDeg.toFixed(1)}°${methodTag}`;
 
-                ctx.save();
-                if (!this.core.labelVisible(false, isSelected)) ctx.globalAlpha = 0;
-                const fontSize = Math.max(10, Math.round(this.px(11)));
-                ctx.font = `bold ${fontSize}px "JetBrains Mono", sans-serif`;
-                const textWidth = ctx.measureText(tagText).width;
-                const tagH = Math.round(fontSize * 1.45);
-                const tagPad = Math.round(this.px(4));
-                ctx.fillStyle = isSelected ? 'rgba(2, 132, 199, 0.95)' : 'rgba(19, 23, 32, 0.90)';
-                ctx.fillRect(tagX - tagPad, tagY - tagH, textWidth + tagPad * 2, tagH + tagPad * 0.4);
-                ctx.fillStyle = '#FFFFFF';
-                ctx.fillText(tagText, tagX, tagY - Math.round(fontSize * 0.25));
-                ctx.restore();
+                if (this.core.labelVisible(isHovered, isSelected)) {
+                    ctx.save();
+                    const fontSize = Math.max(10, Math.round(this.px(11)));
+                    ctx.font = `bold ${fontSize}px "JetBrains Mono", sans-serif`;
+                    const textWidth = ctx.measureText(tagText).width;
+                    const padX = this.px(5), padY = this.px(2);
+                    const tagH = fontSize + padY * 2;
+                    const tagW = textWidth + padX * 2;
+                    ctx.fillStyle = isSelected ? 'rgba(2, 132, 199, 0.95)' : 'rgba(19, 23, 32, 0.90)';
+                    ctx.fillRect(tagX, tagY - tagH, tagW, tagH);
+                    if (isHovered && !isSelected) {
+                        ctx.strokeStyle = '#FFFFFF';
+                        ctx.lineWidth = this.px(1);
+                        ctx.strokeRect(tagX, tagY - tagH, tagW, tagH);
+                    }
+                    ctx.fillStyle = '#F1F5F9';
+                    ctx.fillText(tagText, tagX + padX, tagY - padY - this.px(2));
+                    ctx.restore();
+                }
             }
 
             // If selected, render handles
@@ -679,11 +733,12 @@ class ObbAnnotator {
                     ctx.lineTo(handles.rot.x, handles.rot.y);
                     ctx.stroke();
 
+                    const rotGrabbed = isDragging && this.selectedHandle === 'rot';
                     ctx.beginPath();
-                    ctx.arc(handles.rot.x, handles.rot.y, this.px(6.5), 0, 2 * Math.PI);
+                    ctx.arc(handles.rot.x, handles.rot.y, this.px(rotGrabbed ? 8 : 6.5), 0, 2 * Math.PI);
                     ctx.fillStyle = '#FACC15';
-                    ctx.strokeStyle = '#09090B';
-                    ctx.lineWidth = this.px(1.5);
+                    ctx.strokeStyle = rotGrabbed ? '#FFFFFF' : '#09090B';
+                    ctx.lineWidth = this.px(rotGrabbed ? 2 : 1.5);
                     ctx.fill();
                     ctx.stroke();
                     ctx.restore();
@@ -692,31 +747,40 @@ class ObbAnnotator {
                     const cKeys = ['c0', 'c1', 'c2', 'c3'];
                     cKeys.forEach((k, cIdx) => {
                         const pt = handles[k];
+                        const grabbed = isDragging && this.selectedHandle === k;
                         ctx.beginPath();
-                        ctx.arc(pt.x, pt.y, hRadius, 0, 2 * Math.PI);
+                        ctx.arc(pt.x, pt.y, grabbed ? hRadius + this.px(1.5) : hRadius, 0, 2 * Math.PI);
                         ctx.fillStyle = '#38BDF8';
-                        ctx.strokeStyle = '#09090B';
-                        ctx.lineWidth = this.px(1.5);
+                        ctx.strokeStyle = grabbed ? '#FFFFFF' : '#09090B';
+                        ctx.lineWidth = this.px(grabbed ? 2 : 1.5);
                         ctx.fill();
                         ctx.stroke();
 
-                        // Corner index badge
+                        // Corner index, centered in the handle
                         ctx.save();
-                        const cornerFontSize = Math.max(8, Math.round(this.px(9.5)));
-                        ctx.font = `${cornerFontSize}px monospace`;
+                        const cornerFontSize = Math.max(8, Math.round(this.px(9)));
+                        ctx.font = `600 ${cornerFontSize}px "JetBrains Mono", monospace`;
                         ctx.fillStyle = '#FFFFFF';
-                        ctx.fillText(`${cIdx + 1}`, pt.x + this.px(6), pt.y + this.px(4));
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(`${cIdx + 1}`, pt.x, pt.y);
                         ctx.restore();
                     });
 
                     // Center move handle
+                    const bodyGrabbed = isDragging && this.selectedHandle === 'body';
                     ctx.beginPath();
-                    ctx.arc(handles.center.x, handles.center.y, this.px(4.5), 0, 2 * Math.PI);
+                    ctx.arc(handles.center.x, handles.center.y, this.px(bodyGrabbed ? 6 : 4.5), 0, 2 * Math.PI);
                     ctx.fillStyle = '#FFFFFF';
-                    ctx.strokeStyle = '#38BDF8';
+                    ctx.strokeStyle = bodyGrabbed ? '#FFFFFF' : '#38BDF8';
                     ctx.lineWidth = this.px(2.0);
                     ctx.fill();
                     ctx.stroke();
+
+                    if (isDragging && this.selectedHandle === 'rot') {
+                        this.drawCapsule(ctx, `\u03b8=${angleDeg.toFixed(1)}\u00b0`,
+                            handles.center.x + this.px(12), handles.center.y + this.px(12));
+                    }
                 }
             }
         });
@@ -737,7 +801,14 @@ class ObbAnnotator {
             ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
             ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
             ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(p0.x, p0.y, this.px(3), 0, 2 * Math.PI);
+            ctx.fillStyle = '#38BDF8';
+            ctx.fill();
             ctx.restore();
+            this.drawCapsule(ctx, `${Math.round(x2 - x1)}\u00d7${Math.round(y2 - y1)} px`,
+                p1.x + this.px(12), p1.y + this.px(12));
         }
     }
 }
