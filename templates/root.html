@@ -216,7 +216,6 @@
         border-radius: var(--radius-sm);
         color: var(--text-secondary);
         border: 1px solid transparent;
-        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
         margin-bottom: 4px;
     }
 
@@ -224,15 +223,13 @@
         color: var(--text-main);
         background: var(--bg-surface-secondary);
         border-color: var(--border-color);
-        transform: translateX(2px);
     }
 
     .settings-sidebar-pills .nav-link.active {
-        color: #fff !important;
-        background: var(--color-primary) !important;
-        box-shadow: 0 4px 14px var(--color-primary-glow);
-        border-color: var(--color-primary-accent);
-        transform: translateX(4px);
+        color: var(--color-primary) !important;
+        background: var(--color-primary-bg) !important;
+        box-shadow: inset 3px 0 0 var(--color-primary);
+        border-color: var(--color-primary-border);
     }
 
     /* Right Content Column: Independent Scroll Container */
@@ -534,9 +531,11 @@
                     <button class="btn btn-sm btn-outline-secondary d-flex align-items-center" onclick="loadQaDashboardData(true)" title="Refresh QA Telemetry">
                         <i class="bi bi-arrow-clockwise mr-1" id="qa-refresh-icon"></i> REFRESH
                     </button>
+                    {% if current_user and current_user.role in ['admin', 'reviewer'] %}
                     <button class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createQaTaskModal">
                         <i class="bi bi-plus-circle mr-2"></i> NEW QA ASSIGNMENT
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
@@ -678,6 +677,7 @@
             </div>
         </div>
 
+        {% if current_user and current_user.role == 'admin' %}
         <!-- ==================== TEAM & USER MANAGEMENT HUB ==================== -->
         <div class="tab-pane" id="team" role="tabpanel">
             <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4">
@@ -1478,6 +1478,7 @@
             </div>
         </form>
     </div>
+        {% endif %}
 
         </div>
     </div>
@@ -1601,6 +1602,7 @@
 </form>
 {% endcall %}
 
+{% if current_user and current_user.role == 'admin' %}
 {% call render_modal('importAnnotationsModal', 'IMPORT_INDUSTRIAL_ANNOTATIONS', 'modal-lg') %}
 <form id="import-annotations-form">
     <div class="form-row">
@@ -1730,6 +1732,7 @@
     </div>
 </div>
 {% endcall %}
+{% endif %}
 
 {% call render_modal('importModelModal', 'IMPORT_MODEL') %}
 <form id="import-model-form">
@@ -1940,6 +1943,7 @@
     </div>
 </div>
 
+{% if current_user and current_user.role == 'admin' %}
 <!-- Modal: Create New User -->
 <div class="modal fade" id="createUserModal" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered" role="document">
@@ -2069,6 +2073,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -2186,10 +2191,14 @@
             }
 
             panel.css({ top: topPos + 'px', left: leftPos + 'px', visibility: 'visible', display: 'none' });
-            panel.stop(true, true).fadeIn(150);
+            panel.stop(true, true).show();
 
-        }).on('mouseleave', '.info-trigger', function() {
-            $('#sys-manual-panel').stop(true, true).fadeOut(150);
+        }).on('mouseleave blur', '.info-trigger', function() {
+            $('#sys-manual-panel').stop(true, true).hide();
+        });
+        $(document).on('keydown', '.info-trigger', function(e) {
+            if (e.key === 'Escape') { $('#sys-manual-panel').hide(); $(this).blur(); }
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('mouseenter'); }
         });
 
         let activeTabIndex = 0;
@@ -2285,13 +2294,23 @@
         function syncTabWithHash(animated = true) {
             const hash = window.location.hash;
             if (hash) {
-                const $hashTab = $(`#mainTabs .nav-link[href="${hash}"]`);
+                const parts = hash.replace(/^#/, '').split('/');
+                const $hashTab = $(`#mainTabs .nav-link[href="#${parts[0]}"]`);
                 if ($hashTab.length) {
                     $('#mainTabs .nav-link').removeClass('active').attr('aria-selected', 'false');
                     $hashTab.addClass('active').attr('aria-selected', 'true');
                     updateTabIndicator($hashTab, animated);
                     const tabIndex = parseInt($hashTab.closest('.nav-item').data('index') ?? 0, 10);
                     slideToTab(tabIndex, animated);
+                    if (parts[1]) {
+                        if (parts[0] === 'settings') {
+                            const $pill = $(`#settings-v-tabs .nav-link[href="#${parts[1]}"]`);
+                            if ($pill.length) $pill.tab('show');
+                        } else if (parts[0] === 'qa-review') {
+                            const $filter = $(`[data-qa-filter="${parts[1]}"]`);
+                            if ($filter.length) $filter.click();
+                        }
+                    }
                     return true;
                 }
             }
@@ -2503,15 +2522,13 @@
                                 <a href="/labelVideo?task_uuid=${t.task_uuid}" class="btn btn-xs btn-outline-primary" title="Open labeling page">
                                     <i class="bi bi-box-arrow-up-right"></i> Open
                                 </a>
-                                ${(t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
+                                ${CURRENT_ROLE === 'annotator' ? '' : ((t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
                                   ? `<button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
-                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`}
+                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`)}
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
                                 </button>
-                                <button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteQaTask('${t.task_uuid}')" title="Delete Task">
-                                    <i class="bi bi-trash"></i>
-                                </button>
+                                ${CURRENT_ROLE === 'annotator' ? '' : `<button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteQaTask('${t.task_uuid}')" title="Delete Task"><i class="bi bi-trash"></i></button>`}
                             </div>
                         </td>
                     </tr>
@@ -2807,7 +2824,6 @@
             e.preventDefault();
             if ($('#new-user-role').val() === 'admin' && !(await window.z2yConfirm('This creates an Administrator with full permissions. Continue?'))) return;
             const $b = $(this).find('[type=submit]'); $b.prop('disabled', true);
-            setTimeout(() => $b.prop('disabled', false), 3000);
             const payload = {
                 username: $('#new-user-username').val().trim(),
                 password: $('#new-user-password').val(),
@@ -2833,6 +2849,8 @@
                 }
             } catch (err) {
                 window.sysAlert('Network error when creating user.', 'error');
+            } finally {
+                $b.prop('disabled', false);
             }
         });
 
@@ -2988,12 +3006,8 @@
                 pulse.addClass('error');
                 statusText.text('// CONNECTION_LOST : RETRYING...');
             } else {
-                pulse.removeClass('error').addClass('syncing');
-                statusText.text('// SYNCING_DATA...');
-                setTimeout(() => {
-                    pulse.removeClass('syncing');
-                    statusText.text('// UPLINK_ESTABLISHED : AWAITING_CMD');
-                }, 600);
+                pulse.removeClass('error syncing');
+                statusText.text('// UPLINK_ESTABLISHED : AWAITING_CMD');
             }
         }
 
@@ -3035,10 +3049,10 @@
 
                 if (data.all_videos.length === 0) {
                     $('#video-table-wrapper').hide();
-                    $('#video-empty-state').fadeIn();
+                    $\('#video-empty-state').show();
                 } else {
                     $('#video-empty-state').hide();
-                    $('#video-table-wrapper').fadeIn();
+                    $\('#video-table-wrapper').show();
 
                     let newHtml = '';
                     let selectHtml = '';
@@ -3101,7 +3115,14 @@
                     $('#dataset-videos').html(selectHtml || '<option value="" disabled>No ready videos</option>');
                     $('#dataset-videos').val(prevSelected.filter(v => selectHtml.includes('value="' + v + '"')));
                 }
-            }).fail(() => triggerTelemetryPulse(true));
+            }).fail(() => {
+                triggerTelemetryPulse(true);
+                if (forceRedraw || !$('#video-list tr').length) {
+                    $('#video-empty-state').hide();
+                    $('#video-table-wrapper').show();
+                    $('#video-list').html('<tr><td colspan="6" class="text-center text-danger py-3">Failed to load videos <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshVideos(true)">Retry</button></td></tr>');
+                }
+            });
         }
 
         function refreshDatasets(forceRedraw = false) {
@@ -3112,10 +3133,10 @@
 
                 if (data.datasets.length === 0) {
                     $('#dataset-table-wrapper').hide();
-                    $('#dataset-empty-state').fadeIn();
+                    $\('#dataset-empty-state').show();
                 } else {
                     $('#dataset-empty-state').hide();
-                    $('#dataset-table-wrapper').fadeIn();
+                    $\('#dataset-table-wrapper').show();
 
                     let newHtml = '';
                     data.datasets.forEach(dataset => {
@@ -3159,10 +3180,10 @@
 
                 if (data.models.length === 0) {
                     $('#model-table-wrapper').hide();
-                    $('#model-empty-state').fadeIn();
+                    $\('#model-empty-state').show();
                 } else {
                     $('#model-empty-state').hide();
-                    $('#model-table-wrapper').fadeIn();
+                    $\('#model-table-wrapper').show();
 
                     let newHtml = '';
                     data.models.forEach(model => {
@@ -3219,7 +3240,7 @@
                     $('#setting-enable-pose').prop('checked', s.enable_pose_model !== false);
 
                     // 3. SAM Tuning
-                    setSelectValue($('#setting-sam-model'), s.sam_model_checkpoint || 'sam2.1_s.pt');
+                    setSelectValue($('#setting-sam-model'), s.sam_model_checkpoint || 'sam2.1_t.pt');
                     $('#setting-sam-mask-confidence').val(s.sam_mask_confidence ?? 0.70).trigger('input');
                     $('#setting-max-cache-size').val(s.max_cache_size || 30).trigger('input');
                     $('#setting-batch-tracking-conf').val(s.batch_tracking_conf ?? 0.30).trigger('input');
@@ -3290,6 +3311,7 @@
                     // 10. Network Mirrors
                     $('#use-mirror-switch').prop('checked', s.use_mirror_acceleration !== false);
 
+                    syncModelSwitches();
                     loadClassColorManager();
                     setSettingsDirty(false); // fill triggers input events; not user edits
                 } else {
@@ -3379,7 +3401,7 @@
             const fmtKey = $('#dataset-export-format').val() || '';
             const typesStr = selectedOpt.attr('data-types') || '';
             const isClassification = typesStr.includes('classification') || fmtKey.includes('cls') || fmtKey.includes('class');
-            $('#multilabel-strategy-group').slideToggle(isClassification);
+            $('#multilabel-strategy-group').toggle(isClassification);
         }
 
         $('#dataset-export-format').on('change', updateMultilabelVisibility);
@@ -3434,7 +3456,7 @@
         });
 
         $('#aug-enabled').on('change', function() {
-            $('#augmentation-options-panel').slideToggle($(this).is(':checked'));
+            $('#augmentation-options-panel').toggle($(this).is(':checked'));
         });
         setupAugmentationListeners('#createDatasetModal');
 
@@ -4056,6 +4078,7 @@
 
         window.loadLocalModelsStatus = loadLocalModelsStatus;
         function loadLocalModelsStatus() {
+            if (CURRENT_ROLE !== 'admin') return;
             const btn = $('#btn-refresh-models');
             const icon = btn.find('i');
             icon.addClass('spin-animation');
@@ -4118,7 +4141,7 @@
             }).always(function() {
                 icon.removeClass('spin-animation');
                 $('#local-model-loading').hide();
-                $('#local-model-table').fadeIn();
+                $\('#local-model-table').show();
             });
         }
 
