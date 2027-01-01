@@ -334,7 +334,7 @@ class PoseAnnotator {
                     $btn.prop('disabled', false).html('<i class="bi bi-collection-play mr-1"></i>Propagate Poses to Dataset (All Videos)');
                     const msg = (err.responseJSON && err.responseJSON.message) ? err.responseJSON.message : 'Task launch failed';
                     if (typeof window.showToast === 'function') window.showToast('⚠️ ' + msg, 3500);
-                    else alert('⚠️ ' + msg);
+                    else window.sysAlert(msg, 'warning');
                 }
             });
         });
