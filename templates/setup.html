@@ -51,7 +51,6 @@
         font-family: 'JetBrains Mono', monospace;
         font-weight: 700;
         font-size: 0.95rem;
-        transition: all 0.25s ease;
         box-shadow: var(--shadow-sm);
     }
     .step-indicator.active .step-circle {
@@ -123,7 +122,6 @@
         border-radius: var(--radius-base);
         padding: 18px 16px;
         cursor: pointer;
-        transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
         height: 100%;
         position: relative;
     }
@@ -151,11 +149,6 @@
     }
     .wizard-step-panel.active {
         display: block;
-        animation: fadeIn 0.3s ease-in-out;
-    }
-    @keyframes fadeIn {
-        from { opacity: 0; transform: translateY(6px); }
-        to { opacity: 1; transform: translateY(0); }
     }
 
     .config-card {
@@ -755,7 +748,7 @@ $(document).ready(function() {
     $.get('/api/detect_hardware', function(hw) {
         hw = hw || {};
         $('#hardware-loading').hide();
-        $('#hardware-info').fadeIn();
+        $('#hardware-info').show();
 
         $('#hw-gpu').text(hw.has_cuda ? (hw.gpu_name || 'CUDA GPU') : 'CPU ONLY / NO CUDA');
         $('#hw-vram').text(hw.has_cuda && hw.vram_gb > 0 ? hw.vram_gb + ' GB' : 'N/A');
@@ -946,6 +939,8 @@ $(document).ready(function() {
             },
             error: function() {
                 window.sysAlert('Server connection failed.', 'error');
+                submitting = false;
+                $('.btn-prev, .btn-next, .step-indicator').prop('disabled', false);
                 $btn.prop('disabled', false).html('Save Configuration & Launch <i class="bi bi-rocket-takeoff ml-2"></i>');
             }
         });

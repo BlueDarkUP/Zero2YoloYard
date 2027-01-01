@@ -2,10 +2,6 @@
 
 {% block head %}
 <style>
-    #telemetry-splash {
-        display: none !important;
-    }
-
     .auth-container {
         min-height: calc(100vh - 100px);
         display: flex;
@@ -14,25 +10,6 @@
         padding: 40px 20px;
         position: relative;
         overflow: hidden;
-    }
-
-    .auth-glow-orb {
-        position: absolute;
-        width: 480px;
-        height: 480px;
-        border-radius: 50%;
-        background: radial-gradient(circle, rgba(96, 165, 250, 0.12) 0%, transparent 70%);
-        top: 20%;
-        left: 50%;
-        transform: translate(-50%, -30%);
-        pointer-events: none;
-        z-index: 0;
-        animation: pulseOrb 6s ease-in-out infinite alternate;
-    }
-
-    @keyframes pulseOrb {
-        0% { transform: translate(-50%, -30%) scale(0.9); opacity: 0.7; }
-        100% { transform: translate(-50%, -25%) scale(1.15); opacity: 1; }
     }
 
     .auth-card {
@@ -47,12 +24,6 @@
         position: relative;
         z-index: 1;
         overflow: hidden;
-        animation: cardFadeIn 0.4s var(--ease-spring);
-    }
-
-    @keyframes cardFadeIn {
-        from { opacity: 0; transform: translateY(16px) scale(0.98); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
     }
 
     .auth-header {
@@ -196,6 +167,11 @@
         transform: translateY(0);
     }
 
+    .auth-alert.alert-success {
+        border-left-color: var(--color-success);
+        background: var(--color-success-bg);
+        color: var(--color-success-text);
+    }
     .auth-alert {
         display: none;
         padding: 10px 14px;
@@ -205,13 +181,6 @@
         border-left: 3.5px solid var(--color-danger);
         background: var(--color-danger-bg);
         color: var(--color-danger-text);
-        animation: shakeAlert 0.3s ease;
-    }
-
-    @keyframes shakeAlert {
-        0%, 100% { transform: translateX(0); }
-        25% { transform: translateX(-4px); }
-        75% { transform: translateX(4px); }
     }
 
     .auth-footer-badge {
@@ -262,11 +231,11 @@
                     <div class="input-wrapper-custom">
                         <i class="bi bi-lock input-icon-prefix"></i>
                         <input type="password" id="login-password" class="form-control-custom" required placeholder="Enter password" autocomplete="current-password">
-                        <div id="caps-hint" class="small text-warning" style="display:none">CapsLock is ON</div>
                         <button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('login-password', this)" aria-label="Show/hide password" aria-pressed="false">
                             <i id="pw-toggle-icon" class="bi bi-eye"></i>
                         </button>
                     </div>
+                    <div id="caps-hint" class="small text-warning" style="display:none;margin-top:4px;">CapsLock is ON</div>
                 </div>
 
                 <button type="submit" id="btn-submit" class="btn-auth-submit">
@@ -364,7 +333,7 @@
         const alertBox = document.getElementById('auth-alert');
         const btn = document.getElementById('btn-change-submit');
         const btnText = document.getElementById('btn-change-text');
-        alertBox.style.display = 'none';
+        alertBox.style.display = 'none'; alertBox.classList.remove('alert-success');
         const _np = document.getElementById('change-new-password').value;
         const _cp = document.getElementById('change-confirm-password').value;
         const _op = document.getElementById('change-current-password').value;
@@ -378,7 +347,7 @@
                 confirm_password: document.getElementById('change-confirm-password').value})});
             const data = await parseJsonOrThrow(resp);
             if (data.success) {
-                alertBox.innerText = 'Password changed, redirecting... Use the new password next login.'; alertBox.style.display='block';
+                alertBox.innerText = 'Password changed, redirecting... Use the new password next login.'; alertBox.classList.add('alert-success'); alertBox.style.display='block';
                 await new Promise(r => setTimeout(r, 700));
                 const _n = new URLSearchParams(window.location.search).get('next') || '/'; const nextUrl = (/^\/(?![\\/])/.test(_n) && !/[\\\u0000-\u0020]/.test(_n)) ? _n : '/';
                 window.location.href = nextUrl;
