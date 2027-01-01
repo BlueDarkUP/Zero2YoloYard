@@ -407,6 +407,7 @@
         color: var(--text-main);
     }
     #dynamic-canvas.cursor-move { cursor: move; }
+    #dynamic-canvas.cursor-grabbing { cursor: grabbing; }
     #dynamic-canvas.cursor-nwse-resize { cursor: nwse-resize; }
     #dynamic-canvas.cursor-nesw-resize { cursor: nesw-resize; }
     #dynamic-canvas.cursor-ns-resize { cursor: ns-resize; }
@@ -1103,18 +1104,43 @@
 
         const settings = {{ settings | tojson }};
         window.currentSettings = settings;
+        if (window.isCrosshairEnabled === undefined) {
+            window.isCrosshairEnabled = settings.canvas_show_crosshair === true;
+        }
 
+        let speedrunSeq = 0;
         window.triggerSpeedrunAutoNext = function() {
-            if (window.currentSettings && window.currentSettings.speedrun_auto_next !== false) {
-                setTimeout(() => {
-                    const slider = $('#frame-slider');
-                    let nextFrame = parseInt(slider.val()) + 1;
-                    const maxFrame = parseInt(slider.attr('max'));
-                    if (nextFrame <= maxFrame) {
-                        slider.val(nextFrame).trigger("input");
+            if (!(window.currentSettings && window.currentSettings.speedrun_auto_next !== false)) return;
+            const triggerFrame = parseInt($('#frame-slider').val());
+            const seq = ++speedrunSeq;
+            setTimeout(async () => {
+                if (seq !== speedrunSeq) return;
+                const slider = $('#frame-slider');
+                // Frame already changed by the user: do not advance again.
+                if (parseInt(slider.val()) !== triggerFrame) return;
+                // Blocked / failed / conflicted saves must not auto-advance.
+                if (window.annotationCore && typeof window.annotationCore.flushSaves === 'function') {
+                    const flushed = await window.annotationCore.flushSaves();
+                    if (!flushed.success) {
+                        showToast('Speedrun paused: save failed or conflicted on frame(s) '
+                            + flushed.failedFrames.concat(flushed.conflictFrames).map(f => '#' + f).join(', ') + '.', 3500);
+                        return;
                     }
-                }, 120);
-            }
+                } else if (typeof flushDetectionSaves === 'function') {
+                    const flushed = await flushDetectionSaves();
+                    if (!flushed.success) {
+                        showToast('Speedrun paused: save failed on frame(s) '
+                            + flushed.failedFrames.map(f => '#' + f).join(', ') + '.', 3500);
+                        return;
+                    }
+                }
+                if (seq !== speedrunSeq || parseInt(slider.val()) !== triggerFrame) return;
+                let nextFrame = triggerFrame + 1;
+                const maxFrame = parseInt(slider.attr('max'));
+                if (nextFrame <= maxFrame) {
+                    slider.val(nextFrame).trigger("input");
+                }
+            }, 120);
         };
 
         function updateSpeedrunBtnUI() {
@@ -1571,6 +1597,121 @@
 
         function getColor(key) { return themeColors[key]; }
 
+        function crosshairOn() {
+            return window.isCrosshairEnabled !== undefined
+                ? Boolean(window.isCrosshairEnabled)
+                : settings.canvas_show_crosshair === true;
+        }
+
+        // Non-detection edit entries are gated while the frame loads: an edit
+        // against the empty baseline must never replace the whole frame.
+        function coreReadyOrToast(actionLabel) {
+            if (!window.annotationCore) return true;
+            if (typeof window.annotationCore.guardFrameReady === 'function') {
+                return window.annotationCore.guardFrameReady(actionLabel || 'edit');
+            }
+            return true;
+        }
+
+        function pointInPolygonJs(px, py, poly) {
+            let inside = false;
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+                const xi = poly[i][0], yi = poly[i][1];
+                const xj = poly[j][0], yj = poly[j][1];
+                if (((yi > py) !== (yj > py))
+                    && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        // Reverse-order suggestion hit test in original image coordinates.
+        function suggestionHitIndex(imgX, imgY) {
+            const threshold = parseFloat($('#suggestion-threshold').val());
+            for (let i = suggestionBboxes.length - 1; i >= 0; i--) {
+                const sug = suggestionBboxes[i];
+                if (!(sug.score >= threshold)) continue;
+                if (sug.polygon && sug.polygon.length >= 3) {
+                    if (!pointInPolygonJs(imgX, imgY, sug.polygon)) continue;
+                    const inHole = (sug.holes || []).some(hole =>
+                        hole && hole.length >= 3 && pointInPolygonJs(imgX, imgY, hole));
+                    if (!inHole) return i;
+                } else if (sug.box) {
+                    const b = sug.box;
+                    if (imgX > b[0] && imgX < b[2] && imgY > b[1] && imgY < b[3]) return i;
+                }
+            }
+            return -1;
+        }
+
+        // Screen-px info capsule (DS-G01): 600 11px Mono, pad 2/5, dark pill.
+        function drawInfoCapsuleScreen(ctx, x, y, text) {
+            ctx.save();
+            ctx.font = "600 11px 'JetBrains Mono', monospace";
+            const w = ctx.measureText(text).width + 10;
+            const h = 15;
+            const cx = Math.max(0, Math.min(x, frameImage.clientWidth - w));
+            const cy = Math.max(0, Math.min(y, frameImage.clientHeight - h));
+            ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+            ctx.fillRect(cx, cy, w, h);
+            ctx.fillStyle = '#F1F5F9';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, cx + 5, cy + h / 2);
+            ctx.restore();
+        }
+
+        // Label pill clamped inside the image; flips inside the top edge.
+        function drawBoxLabel(ctx, x, y, labelText, bgColor, whiteBorder) {
+            ctx.save();
+            ctx.font = "600 11px 'JetBrains Mono', monospace";
+            const textWidth = ctx.measureText(labelText).width;
+            const labelW = textWidth + 10;
+            const labelH = 16;
+            const lx = Math.max(0, Math.min(x, frameImage.clientWidth - labelW));
+            let ly = y - labelH;
+            if (ly < 0) ly = y;
+            ly = Math.max(0, Math.min(ly, frameImage.clientHeight - labelH));
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(lx, ly, labelW, labelH);
+            if (whiteBorder) {
+                ctx.strokeStyle = '#FFFFFF';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(lx + 0.5, ly + 0.5, labelW - 1, labelH - 1);
+            }
+            ctx.fillStyle = '#09090B';
+            ctx.fillText(labelText, lx + 5, ly + 12);
+            ctx.restore();
+        }
+
+        // Handle positions for a screen-px box; under 20px only the 4 corners.
+        function bboxHandleEntries(x, y, w, h) {
+            const all = {
+                'top-left': { x: x, y: y }, 'top-middle': { x: x + w / 2, y: y }, 'top-right': { x: x + w, y: y },
+                'middle-left': { x: x, y: y + h / 2 }, 'middle-right': { x: x + w, y: y + h / 2 },
+                'bottom-left': { x: x, y: y + h }, 'bottom-middle': { x: x + w / 2, y: y + h }, 'bottom-right': { x: x + w, y: y + h }
+            };
+            if (w < 20 || h < 20) {
+                return ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+                    .map(key => ({ key: key, pos: all[key] }));
+            }
+            return Object.keys(all).map(key => ({ key: key, pos: all[key] }));
+        }
+
+        function setCanvasCursorClass(cls) {
+            $(dynamicCanvas).removeClass((index, className) => (className.match(/\bcursor-\S+/g) || []).join(' '));
+            if (cls) $(dynamicCanvas).addClass(cls);
+        }
+
+        function resizeCursorClass(handleKey) {
+            if (!handleKey) return null;
+            if (handleKey.includes('top-left') || handleKey.includes('bottom-right')) return 'cursor-nwse-resize';
+            if (handleKey.includes('top-right') || handleKey.includes('bottom-left')) return 'cursor-nesw-resize';
+            if (handleKey.includes('top') || handleKey.includes('bottom')) return 'cursor-ns-resize';
+            if (handleKey.includes('left') || handleKey.includes('right')) return 'cursor-ew-resize';
+            return null;
+        }
+
         let availableClasses = [];
         let activeClass = null;
         let hoveredClass = null;
@@ -1644,6 +1785,10 @@
         let pendingApplyClassName = null;
         let hoveredPreviewIndex = -1;
         window.hoveredPreviewIndex = -1;
+        let hoveredBoxIndex = -1;
+        let hoveredHandle = null;
+        let hoveredSuggestionIndex = -1;
+        window.hoveredSuggestionIndex = -1;
         let overlappingCycleIndex = 0;
         let lastClickPosForCycle = null;
         let isCKeyPressed = false;
@@ -1806,60 +1951,117 @@
             $('#save-bboxes').toggleClass('btn-danger', failed).toggleClass('btn-primary', !failed)
                 .html((text === 'Saving...' ? '<span class="spinner-border spinner-border-sm mr-1"></span>' : (text === 'Unsaved' ? '<span aria-hidden="true" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;"></span>' : '<i class="bi bi-save"></i> ')) + '<span class="qa-toolbar-label">' + (failed ? 'Retry Save' : 'Save Changes') + '</span>').attr('aria-label', failed ? 'Retry Save' : 'Save Changes');
         }
-        function performSave(frameNum, bboxesString, isSilent = false) {
+        // Detection-mode save state: failed payloads are kept per frame so
+        // Retry resends exactly what failed; saves to the same frame are
+        // serialized so versions advance in order.
+        const failedSaves = {};
+        const detectionSaveChains = {};
+        const latestDetectionPayload = {};
+
+        function performSave(frameNum, bboxesString, isSilent = false, opts = {}) {
+            frameNum = parseInt(frameNum);
             if (isReviewMode) {
                 trackedBboxCache[frameNum] = bboxesString;
                 if (!isSilent) showToast(`Frame ${frameNum} buffered (click Commit Results to save)`, 2000);
-            } else {
+                return Promise.resolve({ success: true, cached: true });
+            }
+            latestDetectionPayload[frameNum] = bboxesString;
+            const run = () => new Promise(resolve => {
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
-                const expVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : 1;
+                const expVer = (opts.expectedVersion != null)
+                    ? opts.expectedVersion
+                    : ((curFrameObj && curFrameObj.version) ? curFrameObj.version : 1);
                 setSaveBadge('badge-info', 'Saving...');
                 $('#save-bboxes').prop('disabled', true);
                 $.ajax({
                     url: "/storeVideoFrameBboxesText",
                     type: "POST",
                     contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frameNum), bboxes_text: bboxesString, expected_version: expVer }),
+                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNum, bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
                         $('#save-bboxes').prop('disabled', false);
                         if (!response.success) {
+                            failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
                             setSaveBadge('badge-danger', response.conflict ? 'Conflict v' + (response.current_version || expVer) : 'Save Failed');
+                            window.__z2yDirty = true;
                             window.sysAlert('Save failed: ' + (response.message || 'Rejected by server'), 'error');
+                            resolve({ success: false, conflict: Boolean(response.conflict), version: response.current_version });
                             return;
                         }
-                        if (response.success) {
-                            const _sameFrame = parseInt(frameSlider.val()) === frameNum;
-                            window.__z2yDirty = _sameFrame ? (JSON.stringify(bboxes) !== bboxesString) : window.__z2yDirty;
-                            if (_sameFrame) setSaveBadge(window.__z2yDirty ? 'badge-warning' : 'badge-success', window.__z2yDirty ? 'Unsaved' : 'Saved v' + (response.version || ''));
-                            if (window.cachedFrames) {
-                                const fd = window.cachedFrames.find(f => f.frame_number == frameNum);
-                                if (fd && response.version) fd.version = response.version;
-                            }
-                            if (!isSilent) showToast(`FRAME ${frameNum} SAVED.`);
-                            if (window.cachedFrames) {
-                                const frameData = window.cachedFrames.find(f => f.frame_number == frameNum);
-                                if (frameData) {
-                                    frameData.bboxes_text = bboxesString;
-                                    frameData.suggested_bboxes_text = ""
-                                } else {
-                                    window.cachedFrames.push({
-                                        video_uuid: videoUuid,
-                                        frame_number: parseInt(frameNum),
-                                        bboxes_text: bboxesString,
-                                        suggested_bboxes_text: ""
-                                    });
-                                }
-                            }
-                            if (parseInt(frameSlider.val()) === frameNum && !isSilent) redrawStaticCanvas();
+                        if (failedSaves[frameNum] && failedSaves[frameNum].bboxesString === bboxesString) {
+                            delete failedSaves[frameNum];
                         }
+                        const isLatest = latestDetectionPayload[frameNum] === bboxesString;
+                        if (window.cachedFrames) {
+                            let fd = window.cachedFrames.find(f => f.frame_number == frameNum);
+                            if (!fd) {
+                                fd = { video_uuid: videoUuid, frame_number: frameNum, bboxes_text: "", suggested_bboxes_text: "" };
+                                window.cachedFrames.push(fd);
+                            }
+                            if (response.version) fd.version = response.version;
+                            // A newer edit is already queued for this frame: do
+                            // not roll the cache back to this older payload.
+                            if (isLatest) {
+                                fd.bboxes_text = bboxesString;
+                                fd.suggested_bboxes_text = "";
+                            }
+                        }
+                        const _sameFrame = parseInt(frameSlider.val()) === frameNum;
+                        if (Object.keys(failedSaves).length > 0) {
+                            window.__z2yDirty = true;
+                            setSaveBadge('badge-danger', 'Save Failed');
+                        } else if (_sameFrame) {
+                            window.__z2yDirty = formatBboxesToString() !== bboxesString;
+                            setSaveBadge(window.__z2yDirty ? 'badge-warning' : 'badge-success',
+                                window.__z2yDirty ? 'Unsaved' : 'Saved v' + (response.version || ''));
+                        } else {
+                            window.__z2yDirty = false;
+                        }
+                        if (!isSilent) showToast(`FRAME ${frameNum} SAVED.`);
+                        if (_sameFrame && !isSilent) redrawStaticCanvas();
+                        resolve({ success: true, version: response.version });
                     },
                     error: function(xhr) {
                         $('#save-bboxes').prop('disabled', false);
-                        window.__z2yDirty = true; setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + expVer : 'Save Failed');
+                        failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                        window.__z2yDirty = true;
+                        setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + expVer : 'Save Failed');
                         window.sysAlert('Save failed (HTTP ' + xhr.status + '). Edits not saved; please retry.', 'error');
+                        resolve({ success: false, conflict: xhr.status === 409, status: xhr.status });
                     }
                 });
+            });
+            const chained = (detectionSaveChains[frameNum] || Promise.resolve()).then(run, run);
+            detectionSaveChains[frameNum] = chained;
+            return chained;
+        }
+
+        // Retry every failed detection frame with its saved payload; with no
+        // failures this is the plain current-frame save.
+        async function retryFailedDetectionSaves() {
+            const frames = Object.keys(failedSaves).map(Number);
+            if (frames.length === 0) {
+                return performSave(parseInt(frameSlider.val()), formatBboxesToString(), false);
             }
+            let allOk = true;
+            for (const frameNum of frames) {
+                const failed = failedSaves[frameNum];
+                if (!failed) continue;
+                const isCurrent = parseInt(frameSlider.val()) === frameNum;
+                const payload = isCurrent ? formatBboxesToString() : failed.bboxesString;
+                const res = await performSave(frameNum, payload, false,
+                    { expectedVersion: failed.expectedVersion });
+                if (!res.success) allOk = false;
+            }
+            return { success: allOk, failedFrames: Object.keys(failedSaves).map(Number) };
+        }
+
+        window.flushDetectionSaves = flushDetectionSaves;
+        async function flushDetectionSaves() {
+            const chains = Object.values(detectionSaveChains);
+            if (chains.length) await Promise.allSettled(chains);
+            const failedFrames = Object.keys(failedSaves).map(Number);
+            return { success: failedFrames.length === 0, failedFrames: failedFrames };
         }
 
         function smartTriggerPreprocess(frameNumber) {
@@ -1919,6 +2121,9 @@
             staticCtx.clearRect(0, 0, staticCanvas.width / dpr, staticCanvas.height / dpr);
             const scaleX = frameImage.clientWidth / frameImage.naturalWidth;
             const scaleY = frameImage.clientHeight / frameImage.naturalHeight;
+            const lwBase = settings.canvas_line_width || 2;
+            const maskAlpha = (settings.canvas_mask_opacity !== undefined && settings.canvas_mask_opacity !== null) ? settings.canvas_mask_opacity : 0.35;
+            const labelMode = settings.canvas_label_display_mode || 'hover';
 
             if (interpolationState.isActive) {
                 const startBox = interpolationState.startFrameData.bbox;
@@ -1933,78 +2138,104 @@
             bboxes.forEach((box, index) => {
                 if (isDraggingBbox && index === selectedBboxIndex) return;
                 const color = stringToColor(box.label);
-                const isHoveredClass = (hoveredClass !== null && box.label === hoveredClass);
-                if (index === selectedBboxIndex) {
-                    staticCtx.strokeStyle = '#fff';
-                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 1);
-                    staticCtx.shadowColor = getColor('selectionShadow');
-                    staticCtx.shadowBlur = 15 / dpr;
-                } else if (isHoveredClass) {
-                    staticCtx.strokeStyle = '#fff';
-                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 0.5);
-                    staticCtx.shadowColor = color;
-                    staticCtx.shadowBlur = 20 / dpr;
-                } else {
-                    staticCtx.strokeStyle = color;
-                    staticCtx.lineWidth = (settings.canvas_line_width || 2);
-                    staticCtx.shadowBlur = 0;
-                }
-                if (interpolationState.isActive && box.id === interpolationState.objectId) {
-                    staticCtx.strokeStyle = getColor('interpolationConfirm');
-                    staticCtx.setLineDash([5, 3]);
-                }
-                const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
-                const maskAlpha = (settings.canvas_mask_opacity !== undefined && settings.canvas_mask_opacity !== null) ? settings.canvas_mask_opacity : 0.35;
+                const isSelected = index === selectedBboxIndex;
+                const isBoxHover = index === hoveredBoxIndex;
+                // Class-list hover is separate from box hover; the hovered
+                // box itself always uses the box-hover style (box wins).
+                const isClassHover = (hoveredClass !== null && box.label === hoveredClass && !isBoxHover);
+                const isConfirm = interpolationState.isActive && box.id === interpolationState.objectId;
+                const x = Math.min(box.x1, box.x2) * scaleX, y = Math.min(box.y1, box.y2) * scaleY;
+                const w = Math.abs(box.x2 - box.x1) * scaleX, h = Math.abs(box.y2 - box.y1) * scaleY;
+
                 staticCtx.fillStyle = color;
-                staticCtx.globalAlpha = index === selectedBboxIndex ? maskAlpha * 0.55 : (isHoveredClass ? maskAlpha * 0.45 : maskAlpha * 0.25);
+                staticCtx.globalAlpha = isSelected ? maskAlpha * 0.55
+                    : ((isBoxHover || isClassHover) ? maskAlpha * 0.45 : maskAlpha * 0.25);
                 staticCtx.fillRect(x, y, w, h);
                 staticCtx.globalAlpha = 1.0;
-                if (box.occluded) staticCtx.setLineDash([6, 4]);
+
+                let mainLw;
+                if (isConfirm) {
+                    staticCtx.strokeStyle = getColor('interpolationConfirm');
+                    mainLw = 2.5;
+                    staticCtx.setLineDash([5, 3]);
+                } else if (isSelected) {
+                    staticCtx.strokeStyle = '#FFFFFF';
+                    mainLw = lwBase + 1;
+                    staticCtx.setLineDash(box.occluded ? [6, 4] : []);
+                } else if (isBoxHover || isClassHover) {
+                    staticCtx.strokeStyle = color;
+                    mainLw = lwBase + 0.5;
+                    staticCtx.setLineDash(box.occluded ? [6, 4] : []);
+                } else {
+                    staticCtx.strokeStyle = color;
+                    mainLw = lwBase;
+                    staticCtx.setLineDash(box.occluded ? [6, 4] : []);
+                }
+                // fill -> outer dark edge -> main stroke (default/hover)
+                if (!isSelected && !isConfirm) {
+                    const inset = mainLw / 2 + 0.5;
+                    staticCtx.save();
+                    staticCtx.strokeStyle = 'rgba(9, 9, 11, 0.7)';
+                    staticCtx.lineWidth = 1;
+                    staticCtx.strokeRect(x - inset, y - inset, w + inset * 2, h + inset * 2);
+                    staticCtx.restore();
+                }
+                staticCtx.lineWidth = mainLw;
                 staticCtx.strokeRect(x, y, w, h);
                 staticCtx.setLineDash([]);
-                staticCtx.shadowBlur = 0;
-                const labelMode = settings.canvas_label_display_mode || 'hover';
-                if (labelMode === 'always' || (labelMode === 'hover' && (index === selectedBboxIndex || isHoveredClass))) {
-                    const labelText = box.label + (box.occluded ? ' [OCC]' : '');
-                    staticCtx.fillStyle = index === selectedBboxIndex ? '#FFFFFF' : (interpolationState.isActive && box.id === interpolationState.objectId ? getColor('interpolationConfirm') : color);
-                    staticCtx.font = `600 ${11}px 'JetBrains Mono', monospace`;
-                    const textWidth = staticCtx.measureText(labelText).width;
-                    const textHeight = 16;
-                    staticCtx.fillRect(x, y - textHeight, textWidth + 10, textHeight);
-                    staticCtx.fillStyle = '#09090B';
-                    staticCtx.fillText(labelText, x + 5, y - 3);
+                if (isSelected && !isConfirm) {
+                    const inset = mainLw / 2 + 0.5;
+                    staticCtx.strokeStyle = color;
+                    staticCtx.lineWidth = 1;
+                    staticCtx.strokeRect(x + inset, y + inset, Math.max(0, w - inset * 2), Math.max(0, h - inset * 2));
                 }
-                if (index === selectedBboxIndex && !isInteractiveMode) {
+
+                if (labelMode === 'always' || (labelMode === 'hover' && (isSelected || isBoxHover || isClassHover || isConfirm))) {
+                    const labelText = box.label + (box.occluded ? ' [OCC]' : '');
+                    const bg = isConfirm ? getColor('interpolationConfirm') : (isSelected ? '#FFFFFF' : color);
+                    drawBoxLabel(staticCtx, x, y, labelText, bg, isBoxHover && !isSelected);
+                }
+                if (isSelected && !isInteractiveMode) {
                     const handleSize = (settings.canvas_point_radius || 4) * 2;
-                    const halfHandle = handleSize / 2;
-                    const handles = {
-                        'top-left': { x: x, y: y }, 'top-middle': { x: x + w / 2, y: y }, 'top-right': { x: x + w, y: y },
-                        'middle-left': { x: x, y: y + h / 2 }, 'middle-right': { x: x + w, y: y + h / 2 },
-                        'bottom-left': { x: x, y: y + h }, 'bottom-middle': { x: x + w / 2, y: y + h }, 'bottom-right': { x: x + w, y: y + h }
-                    };
-                    for (const key in handles) {
-                        const pos = handles[key];
-                        staticCtx.fillStyle = getColor('handleFill');
-                        staticCtx.fillRect(pos.x - halfHandle, pos.y - halfHandle, handleSize, handleSize);
+                    bboxHandleEntries(x, y, w, h).forEach(({ key, pos }) => {
+                        const isHoverHandle = hoveredHandle && hoveredHandle.key === key && hoveredHandle.index === index;
+                        const size = isHoverHandle ? 10 : handleSize;
+                        staticCtx.fillStyle = isHoverHandle ? '#38BDF8' : getColor('handleFill');
+                        staticCtx.fillRect(pos.x - size / 2, pos.y - size / 2, size, size);
                         staticCtx.strokeStyle = getColor('handleStroke');
                         staticCtx.lineWidth = 1.5;
-                        staticCtx.strokeRect(pos.x - halfHandle, pos.y - halfHandle, handleSize, handleSize);
-                    }
+                        staticCtx.strokeRect(pos.x - size / 2, pos.y - size / 2, size, size);
+                    });
                 }
             });
 
             if (suggestionBboxes.length > 0) {
                  const threshold = parseFloat($('#suggestion-threshold').val());
-                 staticCtx.strokeStyle = getColor('suggestionStroke');
-                 staticCtx.fillStyle = getColor('suggestionFill');
-                 staticCtx.lineWidth = 1.5;
-                 suggestionBboxes.forEach(sug => {
-                    if (sug.score >= threshold) {
-                        const box = sug.box;
-                        const x = box[0] * scaleX, y = box[1] * scaleY, w = (box[2] - box[0]) * scaleX, h = (box[3] - box[1]) * scaleY;
-                        staticCtx.strokeRect(x,y,w,h);
-                        staticCtx.fillRect(x,y,w,h);
-                    }
+                 suggestionBboxes.forEach((sug, sugIndex) => {
+                    if (!(sug.score >= threshold)) return;
+                    const isHover = sugIndex === hoveredSuggestionIndex;
+                    staticCtx.strokeStyle = isHover ? getColor('suggestionHoverStroke') : getColor('suggestionStroke');
+                    staticCtx.fillStyle = isHover ? getColor('suggestionHoverFill') : getColor('suggestionFill');
+                    staticCtx.lineWidth = isHover ? 2.5 : 1.5;
+                    const poly = (sug.polygon && sug.polygon.length >= 3)
+                        ? sug.polygon
+                        : [[sug.box[0], sug.box[1]], [sug.box[2], sug.box[1]], [sug.box[2], sug.box[3]], [sug.box[0], sug.box[3]]];
+                    staticCtx.beginPath();
+                    poly.forEach((pt, i) => {
+                        const px = pt[0] * scaleX, py = pt[1] * scaleY;
+                        if (i === 0) staticCtx.moveTo(px, py); else staticCtx.lineTo(px, py);
+                    });
+                    staticCtx.closePath();
+                    (sug.holes || []).forEach(hole => {
+                        if (!hole || hole.length < 3) return;
+                        hole.forEach((pt, i) => {
+                            const px = pt[0] * scaleX, py = pt[1] * scaleY;
+                            if (i === 0) staticCtx.moveTo(px, py); else staticCtx.lineTo(px, py);
+                        });
+                        staticCtx.closePath();
+                    });
+                    staticCtx.fill('evenodd');
+                    staticCtx.stroke();
                  });
             }
 
@@ -2013,9 +2244,10 @@
                 interactivePreviewBboxes.forEach((res, index) => {
                     if (res.score >= threshold) {
                          const box = res.box;
-                         staticCtx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-                         staticCtx.fillStyle = 'rgba(245, 158, 11, 0.15)';
-                         staticCtx.lineWidth = 2;
+                         const isHover = index === hoveredPreviewIndex;
+                         staticCtx.strokeStyle = isHover ? '#FACC15' : 'rgba(245, 158, 11, 0.85)';
+                         staticCtx.fillStyle = isHover ? 'rgba(250, 204, 21, 0.35)' : 'rgba(245, 158, 11, 0.15)';
+                         staticCtx.lineWidth = isHover ? 3 : 2;
                          const x = box[0] * scaleX, y = box[1] * scaleY, w = (box[2] - box[0]) * scaleX, h = (box[3] - box[1]) * scaleY;
                          staticCtx.fillRect(x,y,w,h);
                          staticCtx.strokeRect(x,y,w,h);
@@ -2046,24 +2278,26 @@
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 if (window.annotationCore) {
                     window.annotationCore.render();
-                    if (isDrawing && isInteractiveMode && pos && startX !== undefined && startY !== undefined) {
-                        const dpr = window.devicePixelRatio || 1;
-                        let currentX = Math.max(0, Math.min(pos.x, frameImage.clientWidth));
-                        let currentY = Math.max(0, Math.min(pos.y, frameImage.clientHeight));
-                        dynamicCtx.lineWidth = 2;
-                        dynamicCtx.strokeStyle = getColor('positiveExampleStroke');
-                        dynamicCtx.setLineDash([5, 3]);
-                        dynamicCtx.strokeRect(startX, startY, currentX - startX, currentY - startY);
+                    // Interactive sample-box preview: pos/start are screen px,
+                    // the core canvas is original-image px; convert, and use
+                    // the same double-layer dash as the detection preview.
+                    if (isDrawing && isInteractiveMode && pos && startX !== undefined && startY !== undefined
+                        && frameImage.naturalWidth && frameImage.clientWidth) {
+                        const sx = frameImage.naturalWidth / frameImage.clientWidth;
+                        const sy = frameImage.naturalHeight / frameImage.clientHeight;
+                        const curX = Math.max(0, Math.min(pos.x, frameImage.clientWidth));
+                        const curY = Math.max(0, Math.min(pos.y, frameImage.clientHeight));
+                        const rx = Math.min(startX, curX) * sx, ry = Math.min(startY, curY) * sy;
+                        const rw = Math.abs(curX - startX) * sx, rh = Math.abs(curY - startY) * sy;
+                        const core = window.annotationCore;
+                        const dash = core.screenToCanvasPx(5), gap = core.screenToCanvasPx(3);
+                        [['rgba(0, 0, 0, 0.45)', 3], [getColor('positiveExampleStroke'), 2]].forEach(([style, w]) => {
+                            dynamicCtx.strokeStyle = style;
+                            dynamicCtx.lineWidth = core.screenToCanvasPx(w);
+                            dynamicCtx.setLineDash([dash, gap]);
+                            dynamicCtx.strokeRect(rx, ry, rw, rh);
+                        });
                         dynamicCtx.setLineDash([]);
-                    }
-                    if (!isDrawing && !isReviewMode && !isDraggingBbox && pos && (isInteractiveMode || isSamModeActive || isLamModeActive)) {
-                         const dpr = window.devicePixelRatio || 1;
-                         dynamicCtx.strokeStyle = getColor('crosshair');
-                         dynamicCtx.lineWidth = 1;
-                         dynamicCtx.beginPath();
-                         dynamicCtx.moveTo(0, pos.y); dynamicCtx.lineTo(dynamicCanvas.width / dpr, pos.y);
-                         dynamicCtx.moveTo(pos.x, 0); dynamicCtx.lineTo(pos.x, dynamicCanvas.height / dpr);
-                         dynamicCtx.stroke();
                     }
                 }
                 return;
@@ -2074,52 +2308,35 @@
             dynamicCtx.clearRect(0, 0, dynamicCanvas.width / dpr, dynamicCanvas.height / dpr);
             const scaleX = frameImage.clientWidth / frameImage.naturalWidth;
             const scaleY = frameImage.clientHeight / frameImage.naturalHeight;
-
-            if (hoveredPreviewIndex !== -1 && interactivePreviewBboxes.length > 0) {
-                const res = interactivePreviewBboxes[hoveredPreviewIndex];
-                if (res) {
-                     dynamicCtx.strokeStyle = getColor('suggestionHoverStroke');
-                     dynamicCtx.lineWidth = 2;
-                     dynamicCtx.fillStyle = getColor('suggestionHoverFill');
-                     const box = res.box;
-                     const x = box[0] * scaleX, y = box[1] * scaleY, w = (box[2] - box[0]) * scaleX, h = (box[3] - box[1]) * scaleY;
-                     dynamicCtx.fillRect(x,y,w,h);
-                     dynamicCtx.strokeRect(x,y,w,h);
-                }
-            }
+            const maskAlpha = (settings.canvas_mask_opacity !== undefined && settings.canvas_mask_opacity !== null) ? settings.canvas_mask_opacity : 0.35;
 
             if (isDraggingBbox && selectedBboxIndex !== -1 && bboxes[selectedBboxIndex]) {
                 const box = bboxes[selectedBboxIndex];
                 const color = stringToColor(box.label);
-                dynamicCtx.strokeStyle = '#fff';
-                dynamicCtx.lineWidth = ((settings.canvas_line_width || 2) + 1);
-                dynamicCtx.shadowColor = getColor('selectionShadow');
-                dynamicCtx.shadowBlur = 15 / dpr;
-                const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
-                dynamicCtx.strokeRect(x, y, w, h);
-                dynamicCtx.shadowBlur = 0;
+                const x = Math.min(box.x1, box.x2) * scaleX, y = Math.min(box.y1, box.y2) * scaleY;
+                const w = Math.abs(box.x2 - box.x1) * scaleX, h = Math.abs(box.y2 - box.y1) * scaleY;
                 dynamicCtx.fillStyle = color;
-                dynamicCtx.font = `bold ${11}px 'JetBrains Mono', monospace`;
-                const textWidth = dynamicCtx.measureText(box.label).width;
-                const textHeight = 16;
-                dynamicCtx.fillRect(x, y - textHeight, textWidth + (8 / dpr), textHeight);
-                dynamicCtx.fillStyle = '#000000';
-                dynamicCtx.fillText(box.label.toUpperCase(), x + 4, y - 3);
+                dynamicCtx.globalAlpha = maskAlpha * 0.65;
+                dynamicCtx.fillRect(x, y, w, h);
+                dynamicCtx.globalAlpha = 1.0;
+                dynamicCtx.strokeStyle = '#FFFFFF';
+                dynamicCtx.lineWidth = ((settings.canvas_line_width || 2) + 1);
+                dynamicCtx.setLineDash([4, 3]);
+                dynamicCtx.strokeRect(x, y, w, h);
+                dynamicCtx.setLineDash([]);
+                drawBoxLabel(dynamicCtx, x, y, box.label + (box.occluded ? ' [OCC]' : ''), '#FFFFFF', false);
                 const handleSize = (settings.canvas_point_radius || 4) * 2;
-                const halfHandle = handleSize / 2;
-                const handles = {
-                    'top-left': { x: x, y: y }, 'top-middle': { x: x + w / 2, y: y }, 'top-right': { x: x + w, y: y },
-                    'middle-left': { x: x, y: y + h / 2 }, 'middle-right': { x: x + w, y: y + h / 2 },
-                    'bottom-left': { x: x, y: y + h }, 'bottom-middle': { x: x + w / 2, y: y + h }, 'bottom-right': { x: x + w, y: y + h }
-                };
-                for (const key in handles) {
-                    const handlePos = handles[key];
-                    dynamicCtx.fillStyle = getColor('handleFill');
-                    dynamicCtx.fillRect(handlePos.x - halfHandle, handlePos.y - halfHandle, handleSize, handleSize);
+                bboxHandleEntries(x, y, w, h).forEach(({ key, pos: handlePos }) => {
+                    const isGrabbed = key === draggedHandle;
+                    const size = isGrabbed ? 10 : handleSize;
+                    dynamicCtx.fillStyle = isGrabbed ? '#38BDF8' : getColor('handleFill');
+                    dynamicCtx.fillRect(handlePos.x - size / 2, handlePos.y - size / 2, size, size);
                     dynamicCtx.strokeStyle = getColor('handleStroke');
-                    dynamicCtx.lineWidth = 1;
-                    dynamicCtx.strokeRect(handlePos.x - halfHandle, handlePos.y - halfHandle, handleSize, handleSize);
-                }
+                    dynamicCtx.lineWidth = 1.5;
+                    dynamicCtx.strokeRect(handlePos.x - size / 2, handlePos.y - size / 2, size, size);
+                });
+                const dims = Math.round(Math.abs(box.x2 - box.x1)) + '×' + Math.round(Math.abs(box.y2 - box.y1));
+                drawInfoCapsuleScreen(dynamicCtx, x + w + 6, y, dims);
             }
 
             if (isDrawing && currentPos) {
@@ -2132,13 +2349,21 @@
                 dynamicCtx.fillRect(startX, startY, currentX - startX, currentY - startY);
                 dynamicCtx.strokeRect(startX, startY, currentX - startX, currentY - startY);
                 dynamicCtx.setLineDash([]);
+                // Start-point cross, 6px arms.
+                dynamicCtx.beginPath();
+                dynamicCtx.moveTo(startX - 6, startY); dynamicCtx.lineTo(startX + 6, startY);
+                dynamicCtx.moveTo(startX, startY - 6); dynamicCtx.lineTo(startX, startY + 6);
+                dynamicCtx.stroke();
+                const dims = Math.round(Math.abs(currentX - startX) / scaleX) + '×'
+                    + Math.round(Math.abs(currentY - startY) / scaleY) + ' px';
+                drawInfoCapsuleScreen(dynamicCtx, currentX + 12, currentY + 12, dims);
             }
 
-            if (!isDrawing && !isReviewMode && !isDraggingBbox && currentPos) {
-                dynamicCtx.lineWidth = 1;
+            if (!isDrawing && !isReviewMode && !isDraggingBbox && currentPos && crosshairOn()) {
                 dynamicCtx.setLineDash([4, 4]);
-                [getColor('crosshairShadow'), getColor('crosshair')].forEach(style => {
+                [[getColor('crosshairShadow'), 2], [getColor('crosshair'), 1]].forEach(([style, w]) => {
                     dynamicCtx.strokeStyle = style;
+                    dynamicCtx.lineWidth = w;
                     dynamicCtx.beginPath();
                     dynamicCtx.moveTo(0, currentPos.y); dynamicCtx.lineTo(dynamicCanvas.width / dpr, currentPos.y);
                     dynamicCtx.moveTo(currentPos.x, 0); dynamicCtx.lineTo(currentPos.x, dynamicCanvas.height / dpr);
@@ -2355,18 +2580,8 @@
                 const minY = Math.min(box.y1, box.y2) * scaleY;
                 const maxY = Math.max(box.y1, box.y2) * scaleY;
                 const bw = maxX - minX, bh = maxY - minY;
-                const handles = {
-                    'top-left': { x: minX, y: minY },
-                    'top-middle': { x: minX + bw / 2, y: minY },
-                    'top-right': { x: maxX, y: minY },
-                    'middle-left': { x: minX, y: minY + bh / 2 },
-                    'middle-right': { x: maxX, y: minY + bh / 2 },
-                    'bottom-left': { x: minX, y: maxY },
-                    'bottom-middle': { x: minX + bw / 2, y: maxY },
-                    'bottom-right': { x: maxX, y: maxY }
-                };
-                for (const key in handles) {
-                    const pos = handles[key];
+                // Same handle set as drawn: under 20px only the 4 corners.
+                for (const { key, pos } of bboxHandleEntries(minX, minY, bw, bh)) {
                     if (Math.abs(x - pos.x) <= handleSize && Math.abs(y - pos.y) <= handleSize) {
                         return { key: key, index: idx };
                     }
@@ -2489,6 +2704,10 @@
         }
 
         function processFrameDataAndUpdateUI(frameData) {
+            hoveredBoxIndex = -1;
+            hoveredHandle = null;
+            hoveredSuggestionIndex = -1;
+            window.hoveredSuggestionIndex = -1;
             const currentFrameNum = parseInt(frameSlider.val());
             bboxes = parseBboxesFromString(frameData ? frameData.bboxes_text : '');
             suggestionBboxes = parseSuggestionsFromString(frameData ? frameData.suggested_bboxes_text : '');
@@ -2635,6 +2854,8 @@
             lastDatasetClassName = null;
             hoveredPreviewIndex = -1;
             window.hoveredPreviewIndex = -1;
+            hoveredSuggestionIndex = -1;
+            window.hoveredSuggestionIndex = -1;
             overlappingCycleIndex = 0;
             lastClickPosForCycle = null;
             $('#interactive-results-controls').hide();
@@ -2655,6 +2876,10 @@
                 $.ajax({
                     url: '/interactive_segment/predict', type: 'POST', contentType: 'application/json', data: JSON.stringify(payload),
                     success: res => {
+                        if (parseInt(frameSlider.val()) !== frameNumber) {
+                            showToast(`Smart Select result for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
+                            return;
+                        }
                         if (res.success) {
                             interactivePreviewBboxes = res.results;
                             $('#interactive-results-controls').show();
@@ -2840,6 +3065,10 @@
 
             popup.on('click', 'button', function() {
                 const selectedLabel = $(this).data('label');
+                if (selectedLabel && "{{ video_entity.annotation_type }}" !== "detection"
+                    && !coreReadyOrToast('apply the LAM result')) {
+                    return;
+                }
                 if (selectedLabel) {
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
                         let polyPoints = bbox.polygon;
@@ -2958,10 +3187,15 @@
                 const pos = getMousePos(dynamicCanvas, e);
                 const scaleX = frameImage.naturalWidth / frameImage.clientWidth, scaleY = frameImage.naturalHeight / frameImage.clientHeight;
                 canvasContainer.addClass('sam-loading'); $('body').css('cursor', 'wait'); showToast('LAM processing...', 5000);
+                const lamFrameNumber = parseInt(frameSlider.val());
                 $.ajax({
                     url: "/lam_predict", type: "POST", contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameSlider.val(), point: { x: Math.round(pos.x * scaleX), y: Math.round(pos.y * scaleY) } }),
+                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: lamFrameNumber, point: { x: Math.round(pos.x * scaleX), y: Math.round(pos.y * scaleY) } }),
                     success: function(res) {
+                        if (parseInt(frameSlider.val()) !== lamFrameNumber) {
+                            showToast(`LAM result for frame #${lamFrameNumber} discarded: you moved to another frame.`, 3500);
+                            return;
+                        }
                         if (res.success) { showLamSuggestions(res.bbox, res.suggestions, e.clientX, e.clientY); showToast('Select class.', 3000); }
                         else { window.sysAlert(res.message || "LAM failed.", 'error'); }
                     },
@@ -3040,19 +3274,30 @@
 
                 canvasContainer.addClass('sam-loading'); $('body').css('cursor', 'wait');
                 showToast(targetObj ? (isNegRefine ? 'SAM carving hole & matching cavities...' : 'SAM adding foreground region...') : 'SAM processing...', 5000);
+                const samFrameNumber = parseInt(frameSlider.val());
 
                 $.ajax({
                     url: "/samPredict", type: "POST", contentType: "application/json",
                     data: JSON.stringify({
                         video_uuid: videoUuid,
-                        frame_number: frameSlider.val(),
+                        frame_number: samFrameNumber,
                         point: { x: imgX, y: imgY },
                         points: promptList
                     }),
                     success: function(res) {
+                        if (parseInt(frameSlider.val()) !== samFrameNumber) {
+                            if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                            showToast(`SAM result for frame #${samFrameNumber} discarded: you moved to another frame.`, 3500);
+                            return;
+                        }
                         if (!res.success) {
                             if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
                             window.sysAlert(res.message || "SAM failed.", 'error');
+                            return;
+                        }
+                        if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode
+                            && !coreReadyOrToast('apply the SAM result')) {
+                            if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
                             return;
                         }
 
@@ -3168,6 +3413,8 @@
 
                 if (clickedSugIndex !== -1) {
                     e.preventDefault();
+                    if ("{{ video_entity.annotation_type }}" !== "detection"
+                        && !coreReadyOrToast('accept a suggestion')) return;
                     const acc = suggestionBboxes.splice(clickedSugIndex, 1)[0];
                     window.suggestionBboxes = suggestionBboxes;
 
@@ -3208,6 +3455,8 @@
                     } else { targetBoxIndex = overlappingIndices[0]; lastClickPosForCycle = null; }
 
                     const res = interactivePreviewBboxes[targetBoxIndex]; const b = res.box;
+                    if ("{{ video_entity.annotation_type }}" !== "detection"
+                        && !coreReadyOrToast('accept a Smart Select result')) return;
 
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
                         const newObj = buildAnnotationObjectFromPrediction(res, res.label || activeClass);
@@ -3237,6 +3486,7 @@
                 draggedHandle = foundHandle.key;
                 isDraggingBbox = true;
                 editMode = 'resize';
+                setCanvasCursorClass(resizeCursorClass(draggedHandle));
                 draggedBboxInitialState = JSON.parse(JSON.stringify(bboxes[selectedBboxIndex]));
                 renderBboxList();
                 redrawStaticCanvas();
@@ -3254,6 +3504,7 @@
             if (clickedOnBoxIndex !== -1) {
                 selectedBboxIndex = clickedOnBoxIndex;
                 isDraggingBbox = true; editMode = 'move';
+                setCanvasCursorClass('cursor-grabbing');
                 draggedBboxInitialState = JSON.parse(JSON.stringify(bboxes[selectedBboxIndex]));
                 startX = pos.x; startY = pos.y;
                 renderBboxList(); redrawStaticCanvas();
@@ -3267,36 +3518,47 @@
         });
 
         $(document).on('mousemove', function(e) {
-            if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode && interactivePreviewBboxes.length === 0) return;
+            const isDetection = "{{ video_entity.annotation_type }}" === "detection";
+            if (!isDetection && !isInteractiveMode && interactivePreviewBboxes.length === 0
+                && suggestionBboxes.length === 0) return;
             if (isRequestingAnimationFrame) return;
             isRequestingAnimationFrame = true;
 
             requestAnimationFrame(() => {
+                isRequestingAnimationFrame = false;
                 if (!$(e.target).closest('#canvas-container').length) {
-                    if (hoveredPreviewIndex !== -1) {
-                        hoveredPreviewIndex = -1;
-                        window.hoveredPreviewIndex = -1;
-                        redrawStaticCanvas();
-                    }
-                    $(dynamicCanvas).removeClass((index, className) => (className.match(/\bcursor-\S+/g) || []).join(' '));
+                    const hadHover = hoveredPreviewIndex !== -1 || hoveredBoxIndex !== -1
+                        || hoveredSuggestionIndex !== -1 || hoveredHandle !== null;
+                    hoveredPreviewIndex = -1;
+                    window.hoveredPreviewIndex = -1;
+                    hoveredBoxIndex = -1;
+                    hoveredSuggestionIndex = -1;
+                    window.hoveredSuggestionIndex = -1;
+                    hoveredHandle = null;
+                    if (hadHover) redrawStaticCanvas();
+                    setCanvasCursorClass(null);
                     lastMousePos = null; redrawDynamicCanvas(null);
-                    isRequestingAnimationFrame = false;
                     return;
                 }
 
                 const pos = getMousePos(dynamicCanvas, e);
 
                 if (isDrawing) {
+                    setCanvasCursorClass(null);
                     redrawDynamicCanvas(pos);
-                } else if (isDraggingBbox) {
+                    return;
+                }
+                if (isDraggingBbox) {
                     const scaleX = frameImage.naturalWidth / frameImage.clientWidth;
                     const scaleY = frameImage.naturalHeight / frameImage.clientHeight;
                     let currentBox = bboxes[selectedBboxIndex];
+                    if (!currentBox) return;
 
                     if (editMode === 'move') {
                         const dx = (pos.x - startX) * scaleX, dy = (pos.y - startY) * scaleY;
                         currentBox.x1 = draggedBboxInitialState.x1 + dx; currentBox.y1 = draggedBboxInitialState.y1 + dy;
                         currentBox.x2 = draggedBboxInitialState.x2 + dx; currentBox.y2 = draggedBboxInitialState.y2 + dy;
+                        setCanvasCursorClass('cursor-grabbing');
                     } else if (editMode === 'resize') {
                         const newX = pos.x * scaleX, newY = pos.y * scaleY;
                         const initialState = draggedBboxInitialState;
@@ -3315,57 +3577,75 @@
                         currentBox.y1 = Math.round(Math.min(y1, y2));
                         currentBox.x2 = Math.round(Math.max(x1, x2));
                         currentBox.y2 = Math.round(Math.max(y1, y2));
+                        setCanvasCursorClass(resizeCursorClass(draggedHandle));
                     }
                     redrawDynamicCanvas(pos);
-                } else {
-                    let newHoveredIndex = -1;
-                    if ((isInteractiveMode || interactivePreviewBboxes.length > 0) && interactivePreviewBboxes.length > 0) {
-                        const scaleX = frameImage.clientWidth / frameImage.naturalWidth;
-                        const scaleY = frameImage.clientHeight / frameImage.naturalHeight;
-                        const threshold = parseFloat($('#result-threshold').val());
-                        for (let i = interactivePreviewBboxes.length - 1; i >= 0; i--) {
-                            const res = interactivePreviewBboxes[i];
-                            if (res.score >= threshold) {
-                                const b = res.box;
-                                if (pos.x > b[0] * scaleX && pos.x < b[2] * scaleX && pos.y > b[1] * scaleY && pos.y < b[3] * scaleY) {
-                                    newHoveredIndex = i; break;
-                                }
+                    return;
+                }
+
+                // Hover tracking (reverse order: topmost wins).
+                const scaleX = frameImage.clientWidth / frameImage.naturalWidth;
+                const scaleY = frameImage.clientHeight / frameImage.naturalHeight;
+                let newPreviewIndex = -1;
+                if ((isInteractiveMode || interactivePreviewBboxes.length > 0) && interactivePreviewBboxes.length > 0) {
+                    const threshold = parseFloat($('#result-threshold').val());
+                    for (let i = interactivePreviewBboxes.length - 1; i >= 0; i--) {
+                        const res = interactivePreviewBboxes[i];
+                        if (res.score >= threshold) {
+                            const b = res.box;
+                            if (pos.x > b[0] * scaleX && pos.x < b[2] * scaleX && pos.y > b[1] * scaleY && pos.y < b[3] * scaleY) {
+                                newPreviewIndex = i; break;
                             }
                         }
                     }
-                    if (newHoveredIndex !== hoveredPreviewIndex) {
-                        hoveredPreviewIndex = newHoveredIndex;
-                        window.hoveredPreviewIndex = hoveredPreviewIndex;
-                        redrawStaticCanvas();
-                    }
-
-                    redrawDynamicCanvas(pos);
-
-                    const hoverHandle = getHandleAtPos(pos.x, pos.y);
-                    $(dynamicCanvas).removeClass((index, className) => (className.match(/\bcursor-\S+/g) || []).join(' '));
-                    if (hoverHandle) {
-                        const hKey = hoverHandle.key;
-                        if (hKey.includes('top-left') || hKey.includes('bottom-right')) $(dynamicCanvas).addClass('cursor-nwse-resize');
-                        else if (hKey.includes('top-right') || hKey.includes('bottom-left')) $(dynamicCanvas).addClass('cursor-nesw-resize');
-                        else if (hKey.includes('top') || hKey.includes('bottom')) $(dynamicCanvas).addClass('cursor-ns-resize');
-                        else if (hKey.includes('left') || hKey.includes('right')) $(dynamicCanvas).addClass('cursor-ew-resize');
-                    } else {
-                        const scaleX = frameImage.clientWidth / frameImage.naturalWidth, scaleY = frameImage.clientHeight / frameImage.naturalHeight;
-                        let onBox = false;
-                        for (let i = 0; i < bboxes.length; i++) {
-                            const box = bboxes[i];
-                            if (pos.x > box.x1 * scaleX && pos.x < box.x2 * scaleX && pos.y > box.y1 * scaleY && pos.y < box.y2 * scaleY) { onBox = true; break; }
-                        }
-                        if (onBox) $(dynamicCanvas).addClass('cursor-move');
-                    }
                 }
+                const newSuggestionIndex = suggestionBboxes.length > 0
+                    ? suggestionHitIndex(pos.x / scaleX, pos.y / scaleY)
+                    : -1;
+                let newBoxIndex = -1;
+                let newHandle = null;
+                if (isDetection && !isInteractiveMode && !isSamModeActive && !isLamModeActive && !repeatMode.isActive) {
+                    for (let i = bboxes.length - 1; i >= 0; i--) {
+                        const box = bboxes[i];
+                        if (pos.x > Math.min(box.x1, box.x2) * scaleX && pos.x < Math.max(box.x1, box.x2) * scaleX
+                            && pos.y > Math.min(box.y1, box.y2) * scaleY && pos.y < Math.max(box.y1, box.y2) * scaleY) {
+                            newBoxIndex = i; break;
+                        }
+                    }
+                    const found = getHandleAtPos(pos.x, pos.y);
+                    if (found && found.index === selectedBboxIndex) newHandle = found;
+                }
+                const hoverChanged = newPreviewIndex !== hoveredPreviewIndex
+                    || newSuggestionIndex !== hoveredSuggestionIndex
+                    || newBoxIndex !== hoveredBoxIndex
+                    || JSON.stringify(newHandle) !== JSON.stringify(hoveredHandle);
+                hoveredPreviewIndex = newPreviewIndex;
+                window.hoveredPreviewIndex = hoveredPreviewIndex;
+                hoveredSuggestionIndex = newSuggestionIndex;
+                window.hoveredSuggestionIndex = hoveredSuggestionIndex;
+                hoveredBoxIndex = newBoxIndex;
+                hoveredHandle = newHandle;
+                if (hoverChanged) redrawStaticCanvas();
 
-                isRequestingAnimationFrame = false;
+                if (isDetection) {
+                    redrawDynamicCanvas(pos);
+                    const hoverHandle = getHandleAtPos(pos.x, pos.y);
+                    if (hoverHandle && !isInteractiveMode && !isSamModeActive && !isLamModeActive) {
+                        setCanvasCursorClass(resizeCursorClass(hoverHandle.key));
+                    } else if (newBoxIndex !== -1) {
+                        setCanvasCursorClass('cursor-move');
+                    } else {
+                        setCanvasCursorClass(null);
+                    }
+                } else if (isInteractiveMode) {
+                    redrawDynamicCanvas(pos);
+                }
             });
         }).on('mouseup', function(e) {
             if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode) return;
             if (isDrawing) {
                 isDrawing = false;
+                setCanvasCursorClass(null);
                 const pos = getMousePos(dynamicCanvas, e);
                 let endX = Math.max(0, Math.min(pos.x, frameImage.clientWidth));
                 let endY = Math.max(0, Math.min(pos.y, frameImage.clientHeight));
@@ -3388,6 +3668,7 @@
                 redrawStaticCanvas();
 
             } else if (isDraggingBbox) {
+                setCanvasCursorClass(null);
                 let finalBox = bboxes[selectedBboxIndex];
                 finalBox.x1 = Math.round(finalBox.x1); finalBox.y1 = Math.round(finalBox.y1);
                 finalBox.x2 = Math.round(finalBox.x2); finalBox.y2 = Math.round(finalBox.y2);
@@ -3400,9 +3681,18 @@
         });
 
         $('#canvas-container').on('mouseleave', function() {
-            if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode) return;
-            lastMousePos = null; redrawDynamicCanvas(null);
-            $(dynamicCanvas).removeClass((index, className) => (className.match(/\bcursor-\S+/g) || []).join(' '));
+            const hadHover = hoveredBoxIndex !== -1 || hoveredSuggestionIndex !== -1
+                || hoveredPreviewIndex !== -1 || hoveredHandle !== null;
+            hoveredBoxIndex = -1;
+            hoveredSuggestionIndex = -1;
+            window.hoveredSuggestionIndex = -1;
+            hoveredPreviewIndex = -1;
+            window.hoveredPreviewIndex = -1;
+            hoveredHandle = null;
+            lastMousePos = null;
+            if (hadHover) redrawStaticCanvas();
+            redrawDynamicCanvas(null);
+            setCanvasCursorClass(null);
         });
 
         $('#add-class-btn').on('click', function() {
@@ -3421,11 +3711,21 @@
             saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList();
         });
 
+        document.addEventListener('click', function(e) {
+            if (!window.annotationCore) return;
+            if (e.target.closest('#classification-tag-container, #btn-clear-classification')) {
+                if (!coreReadyOrToast('tag this frame')) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }
+        }, true);
+
         $("#save-bboxes").on("click", function() {
             if (window.annotationCore) {
-                window.annotationCore.saveAnnotations();
+                window.annotationCore.retryFailedSaves({ explicit: true });
             } else {
-                performSave(parseInt(frameSlider.val()), formatBboxesToString(), false);
+                retryFailedDetectionSaves();
             }
         });
 
@@ -3545,7 +3845,13 @@
                     confidence: currentConf
                 }),
                 success: async function(res) {
+                    if (parseInt(frameSlider.val()) !== frameNumber) {
+                        showToast(`True LAM result for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
+                        return;
+                    }
                     if (res.success) {
+                        if ("{{ video_entity.annotation_type }}" !== "detection"
+                            && !coreReadyOrToast('apply the True LAM result')) return;
                         const detectedCount = res.results.length;
                         if (detectedCount > 0) {
                             if (!(await window.z2yConfirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?'))) return;
@@ -3834,6 +4140,31 @@
                 if (!(await window.z2yConfirm('Interpolate frames ' + interpolationState.startFrameData.frame_number + ' -> ' + currentFrame + '? Intermediate frames will be overwritten.'))) return;
                 const endFrameData = { frame_number: currentFrame, bbox: JSON.parse(JSON.stringify(clickedBox)) };
                 const $btn = $(this); $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span>');
+                // Flush pending saves and persist both endpoint frames first;
+                // a failed/conflicted save aborts interpolation.
+                const startFrameNum = interpolationState.startFrameData.frame_number;
+                if (failedSaves[startFrameNum]) {
+                    const r = await performSave(startFrameNum, failedSaves[startFrameNum].bboxesString, true,
+                        { expectedVersion: failedSaves[startFrameNum].expectedVersion });
+                    if (!r.success) {
+                        window.sysAlert('Interpolation aborted: the start frame #' + startFrameNum + ' could not be saved (failed/conflict). Resolve it first; interpolation state kept.', 'error');
+                        $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>');
+                        return;
+                    }
+                }
+                const endSave = await performSave(currentFrame, formatBboxesToString(), true);
+                const flushed = await flushDetectionSaves();
+                if (!endSave.success || !flushed.success) {
+                    window.sysAlert('Interpolation aborted: pending saves failed or conflicted on frame(s) '
+                        + flushed.failedFrames.map(f => '#' + f).join(', ') + '. Resolve them first; interpolation state kept.', 'error');
+                    $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>');
+                    return;
+                }
+                if (parseInt(frameSlider.val()) !== currentFrame) {
+                    window.sysAlert('Interpolation aborted: you moved to another frame while saving. Interpolation state kept.', 'error');
+                    $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>');
+                    return;
+                }
 
                 $.ajax({
                     url: "/api/frames/versions", type: "POST", contentType: "application/json",
@@ -3900,6 +4231,10 @@
                 url: '/interactive_segment/predict_from_dataset', type: 'POST', contentType: 'application/json',
                 data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNumber, class_name: activeClass, use_color: useColor }),
                 success: function(res) {
+                    if (parseInt(frameSlider.val()) !== frameNumber) {
+                        showToast(`Dataset search result for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
+                        return;
+                    }
                     if (res.success) {
                         interactivePreviewBboxes = res.results;
                         $('#interactive-results-controls').show(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
@@ -3955,6 +4290,8 @@
 
         $('#accept-all-suggestions-btn').on('click', async function() {
             if (suggestionBboxes.length === 0) { showToast('No pending suggestions.', 2000); return; }
+            if ("{{ video_entity.annotation_type }}" !== "detection"
+                && !coreReadyOrToast('accept suggestions')) return;
             const threshold = parseFloat($('#suggestion-threshold').val());
             const nAbove = suggestionBboxes.filter(x => x.score >= threshold).length;
             if (!(await window.z2yConfirm('Accept ' + nAbove + ' / ' + suggestionBboxes.length + ' suggestions above threshold ' + threshold + '?'))) return;
@@ -3998,6 +4335,8 @@
         $('#apply-confidence-threshold').on('input', function() { $('#apply-confidence-value').text(parseFloat($(this).val()).toFixed(2)); });
 
         $('#accept-visible-btn').on('click', function() {
+            if ("{{ video_entity.annotation_type }}" !== "detection"
+                && !coreReadyOrToast('accept Smart Select results')) return;
             const currentClass = activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
             if (!currentClass) { window.sysAlert('Select class first.', 'error'); return }
             const threshold = parseFloat($('#result-threshold').val());
@@ -4086,7 +4425,12 @@
                 return;
             }
 
-            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); $('#save-bboxes').click(); return; }
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                if (window.annotationCore) window.annotationCore.retryFailedSaves({ explicit: true });
+                else retryFailedDetectionSaves();
+                return;
+            }
             if (e.isComposing || e.keyCode === 229) return;
             if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
             if ($('.modal.show').length || $('#apply-scope-modal').is(':visible') || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length || $('#lam-suggestion-popup').length) return;
@@ -4114,7 +4458,9 @@
                     if (matchedClass) {
                         e.preventDefault();
                         if ("{{ video_entity.annotation_type }}" === 'classification' && window.annotationCore && window.annotationCore.annotator) {
-                            window.annotationCore.annotator.setClassification(matchedClass);
+                            if (coreReadyOrToast('tag this frame')) {
+                                window.annotationCore.annotator.setClassification(matchedClass);
+                            }
                         } else {
                             activeClass = matchedClass;
                             if (window.annotationCore) window.annotationCore.selectedClass = matchedClass;
@@ -4147,7 +4493,9 @@
                         if (e.ctrlKey || e.altKey || e.metaKey) break;
                         if ("{{ video_entity.annotation_type }}" === 'classification' && window.annotationCore && window.annotationCore.annotator && typeof window.annotationCore.annotator.clearClassification === 'function') {
                             e.preventDefault();
-                            window.annotationCore.annotator.clearClassification();
+                            if (coreReadyOrToast('clear the tag')) {
+                                window.annotationCore.annotator.clearClassification();
+                            }
                         }
                         break;
                     case "a":
@@ -4291,7 +4639,7 @@
             window.annotationCore.loadFrame(parseInt($('#frame-slider').val()), initialImageUrl);
 
             $('#save-bboxes').html('<i class="bi bi-save"></i> <span class="qa-toolbar-label">Save Annotations</span>').off('click').on('click', function() {
-                window.annotationCore.saveAnnotations();
+                window.annotationCore.retryFailedSaves({ explicit: true });
             });
         }
 
@@ -4337,6 +4685,9 @@
             applyCanvasVisualFilters();
         });
 
+        $('#btn-toggle-crosshair')
+            .toggleClass('btn-info text-white', Boolean(window.isCrosshairEnabled))
+            .attr('aria-pressed', Boolean(window.isCrosshairEnabled));
         $('#btn-toggle-crosshair').on('click', function() {
             window.isCrosshairEnabled = !window.isCrosshairEnabled;
             $(this).toggleClass('btn-info text-white', window.isCrosshairEnabled).attr('aria-pressed', window.isCrosshairEnabled);
@@ -4352,6 +4703,25 @@
             $('#frame-slider').val(target).trigger('input');
         });
 
+        let poseInterpolateBypass = false;
+        document.addEventListener('click', async function(e) {
+            const btn = e.target.closest('#btn-exec-pose-interpolate');
+            if (!btn || poseInterpolateBypass) return;
+            if (!window.annotationCore || typeof window.annotationCore.flushSaves !== 'function') return;
+            e.preventDefault();
+            e.stopPropagation();
+            const flushed = await window.annotationCore.flushSaves();
+            if (!flushed.success) {
+                window.sysAlert('Pose interpolation aborted: pending saves failed or conflicted on frame(s) '
+                    + flushed.failedFrames.concat(flushed.conflictFrames).map(f => '#' + f).join(', ')
+                    + '. Resolve them first.', 'error');
+                return;
+            }
+            poseInterpolateBypass = true;
+            btn.click();
+            poseInterpolateBypass = false;
+        }, true);
+
         $('#btn-simplify-selected-polygon').on('click', simplifySelectedPolygon);
         $('#btn-convert-shape-seg').on('click', () => convertSelectedShape('bbox'));
         $('#btn-convert-shape-det').on('click', () => convertSelectedShape('polygon'));
@@ -4359,6 +4729,7 @@
         // Global hotkeys for Keyframes [ / ], Crosshair H, and Quick Category 1-9
         window.addEventListener('keydown', function(e) {
             if (e.isComposing || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
             if (document.querySelector('.modal.show')) return;
 
             if (e.key === '[' || (e.shiftKey && (e.key === 'A' || e.key === 'a'))) {
@@ -4455,6 +4826,35 @@
         $('#frame-image').css('filter', filterCss);
     }
 
+    async function flushSavesOrAbort(actionLabel) {
+        let flushed = null;
+        if (window.annotationCore && typeof window.annotationCore.flushSaves === 'function') {
+            flushed = await window.annotationCore.flushSaves();
+        } else if (typeof window.flushDetectionSaves === 'function') {
+            flushed = await window.flushDetectionSaves();
+        }
+        if (flushed && !flushed.success) {
+            const frames = (flushed.failedFrames || []).concat(flushed.conflictFrames || []);
+            window.sysAlert(actionLabel + ' aborted: pending saves failed or conflicted on frame(s) '
+                + frames.map(f => '#' + f).join(', ') + '. Resolve them first.', 'error');
+            return false;
+        }
+        return true;
+    }
+
+    // Server-side op finished for a frame the user already left: refresh
+    // version/cache only, never loadFrame back to the old frame.
+    function refreshVersionCacheOnly(frameNumber, data) {
+        if (window.annotationCore && data && Number.isInteger(data.version)) {
+            const st = window.annotationCore._getFrameState(frameNumber);
+            st.version = data.version;
+            if (window.annotationCore._frameVersions) {
+                window.annotationCore._frameVersions.set(frameNumber, data.version);
+            }
+        }
+        window.cachedFrames = null;
+    }
+
     async function simplifySelectedPolygon() {
         const currentFrame = parseInt($('#frame-slider').val());
         const videoUuid = "{{ video_entity.video_uuid }}";
@@ -4469,6 +4869,7 @@
             return;
         }
 
+        if (!(await flushSavesOrAbort('Convert'))) return;
         try {
             const expVer = window.annotationCore
                 ? (window.annotationCore._getFrameState(currentFrame).version || window.annotationCore.currentVersion || 1)
@@ -4489,7 +4890,9 @@
                 if (typeof window.showToast === 'function') {
                     window.showToast(`✨ Simplified polygon: ${data.original_points_count} -> ${data.simplified_points_count} pts (${data.reduction_percent}% reduction)`, 2500);
                 }
-                if (window.annotationCore) {
+                if (parseInt($('#frame-slider').val()) !== currentFrame) {
+                    refreshVersionCacheOnly(currentFrame, data);
+                } else if (window.annotationCore) {
                     window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src);
                 }
             } else {
@@ -4516,6 +4919,7 @@
             return;
         }
 
+        if (!(await flushSavesOrAbort('Simplify'))) return;
         try {
             const expVer = window.annotationCore
                 ? (window.annotationCore._getFrameState(currentFrame).version || window.annotationCore.currentVersion || 1)
@@ -4536,7 +4940,9 @@
                 if (typeof window.showToast === 'function') {
                     window.showToast(`🔄 Converted shape to ${targetShape.toUpperCase()}`, 2000);
                 }
-                if (window.annotationCore) window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src); else setTimeout(() => window.location.reload(), 400);
+                if (parseInt($('#frame-slider').val()) !== currentFrame) {
+                    refreshVersionCacheOnly(currentFrame, data);
+                } else if (window.annotationCore) window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src); else setTimeout(() => window.location.reload(), 400);
             } else {
                 window.sysAlert(data.message || 'Shape conversion failed.','error');
             }
@@ -4555,6 +4961,7 @@
         if (!(await window.z2yConfirm(`Auto-interpolate all gaps between frames ${minF}-${maxF}? Gap frames will be written.`))) {
             return;
         }
+        if (!(await flushSavesOrAbort('Auto-interpolate'))) return;
 
         try {
             const verResp = await fetch('/api/frames/versions', {
@@ -4581,7 +4988,9 @@
                     window.sysAlert(data.message,'info');
                 }
                 refreshKeyframesTimeline();
-                if (window.annotationCore) {
+                if (parseInt($('#frame-slider').val()) !== currentFrame) {
+                    refreshVersionCacheOnly(currentFrame, data);
+                } else if (window.annotationCore) {
                     window.annotationCore.loadFrame(currentFrame, document.getElementById('frame-image').src);
                 }
             } else {

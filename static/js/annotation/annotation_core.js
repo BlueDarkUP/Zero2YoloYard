@@ -51,6 +51,7 @@ class AnnotationCore {
         this._failedSaves = new Map();
         this._conflictSaves = new Map();
         this._savePromise = null;
+        this._loadSeq = 0;
 
         this.initEvents();
         this.bindClassRegistry();
@@ -78,7 +79,7 @@ class AnnotationCore {
     }
 
     undo() {
-        if (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== this.currentFrame) {
+        if (this._canvasFrame !== this.currentFrame) {
             return;
         }
         if (this.historyIndex > 0) {
@@ -95,7 +96,7 @@ class AnnotationCore {
     }
 
     redo() {
-        if (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== this.currentFrame) {
+        if (this._canvasFrame !== this.currentFrame) {
             return;
         }
         if (this.historyIndex < this.history.length - 1) {
@@ -141,6 +142,7 @@ class AnnotationCore {
     }
 
     reorderSelected(action) {
+        if (!this.guardFrameReady('reorder objects')) return;
         const objects = this.getSortedObjects();
         const target = this.getSelectedObject();
         if (!target) return;
@@ -192,7 +194,7 @@ class AnnotationCore {
         window.addEventListener('keyup', (e) => {
             if (e.code === 'Space') {
                 this.isSpacePressed = false;
-                this.canvas.style.cursor = 'default';
+                this._restoreCursorAfterPan();
             }
         });
 
@@ -230,6 +232,7 @@ class AnnotationCore {
             }
 
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
+            if (!this.guardFrameReady('edit')) return;
 
             if (this.annotator && this.annotator.onMouseDown) {
                 const pt = this.getCanvasPoint(e);
@@ -249,11 +252,12 @@ class AnnotationCore {
 
             const pt = this.getCanvasPoint(e);
             this.currentMousePos = pt;
-            if (this.showCrosshair || window.isCrosshairEnabled) {
+            if (this.crosshairEnabled()) {
                 this.render();
             }
 
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
+            if (!this.isFrameReady()) return;
 
             if (this.annotator && this.annotator.onMouseMove) {
                 this.annotator.onMouseMove(pt, e);
@@ -263,11 +267,13 @@ class AnnotationCore {
         window.addEventListener('mouseup', (e) => {
             if (this.isPanning) {
                 this.isPanning = false;
-                this.canvas.style.cursor = this.isSpacePressed ? 'grab' : 'default';
+                if (this.isSpacePressed) this.canvas.style.cursor = 'grab';
+                else this._restoreCursorAfterPan();
                 return;
             }
 
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
+            if (!this.isFrameReady()) return;
 
             if (this.annotator && this.annotator.onMouseUp) {
                 const pt = this.getCanvasPoint(e);
@@ -278,6 +284,7 @@ class AnnotationCore {
         container.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
+            if (!this.guardFrameReady('edit')) return;
             if (this.annotator && this.annotator.onContextMenu) {
                 const pt = this.getCanvasPoint(e);
                 this.annotator.onContextMenu(pt, e);
@@ -286,9 +293,10 @@ class AnnotationCore {
 
         container.addEventListener('mouseleave', () => {
             this.currentMousePos = null;
-            if (this.showCrosshair || window.isCrosshairEnabled) {
-                this.render();
+            if (this.annotator && typeof this.annotator.clearHover === 'function') {
+                try { this.annotator.clearHover(); } catch (_e) {}
             }
+            this.render();
         });
     }
 
@@ -298,6 +306,73 @@ class AnnotationCore {
         const naturalW = (this.image && this.image.naturalWidth) ? this.image.naturalWidth : (this.canvas ? this.canvas.width : 1) || 1;
         const screenRatio = (clientW * (this.zoom || 1.0)) / naturalW;
         return Math.max(0.5, screenPx / Math.max(0.001, screenRatio));
+    }
+
+    // Short alias used by annotators: screen px -> canvas (original image) px.
+    px(screenPx) {
+        return this.screenToCanvasPx(screenPx);
+    }
+
+    crosshairEnabled() {
+        if (typeof window !== 'undefined' && window.isCrosshairEnabled !== undefined) {
+            return Boolean(window.isCrosshairEnabled);
+        }
+        return Boolean(this.showCrosshair);
+    }
+
+    isFrameReady(frameNum = this.currentFrame) {
+        const st = this._getFrameState(frameNum);
+        return Boolean(st.loaded && st.version != null && this._canvasFrame === frameNum);
+    }
+
+    // Gate for edit entry points while a frame is still loading: editing the
+    // empty baseline and replaying it whole-frame would wipe server objects.
+    guardFrameReady(actionLabel = 'edit') {
+        if (this.isFrameReady()) return true;
+        this._toastThrottled(`frame_not_loaded_edit:${this.currentFrame}`,
+            `Frame #${this.currentFrame} is still loading; wait for it to load before you ${actionLabel}.`, 3000);
+        return false;
+    }
+
+    // Optional annotator interface: restoreCursor() may return a cursor
+    // string, or true if it set the cursor itself. Without it, fall back to
+    // crosshair for drawing tools and default otherwise.
+    _restoreCursorAfterPan() {
+        const a = this.annotator;
+        if (a && typeof a.restoreCursor === 'function') {
+            try {
+                const r = a.restoreCursor();
+                if (typeof r === 'string' && r) { this.canvas.style.cursor = r; return; }
+                if (r === true) return;
+            } catch (_e) {}
+        }
+        const tool = a ? (a.currentTool || a.tool || a.activeTool) : null;
+        this.canvas.style.cursor = (tool && tool !== 'select') ? 'crosshair' : 'default';
+    }
+
+    // Shared info capsule (DS-G01 dragging/drawing): dark pill, mono text.
+    // x/y are the desired top-left in canvas coordinates; the pill is
+    // clamped inside the canvas. Returns {x, y, width, height} drawn.
+    drawInfoCapsule(ctx, x, y, text) {
+        const c = ctx || this.ctx;
+        const fontPx = this.screenToCanvasPx(11);
+        const padX = this.screenToCanvasPx(5);
+        const padY = this.screenToCanvasPx(2);
+        c.save();
+        c.font = `600 ${fontPx}px 'JetBrains Mono', monospace`;
+        const w = c.measureText(String(text)).width + padX * 2;
+        const h = fontPx + padY * 2;
+        const maxX = Math.max(0, this.canvas.width - w);
+        const maxY = Math.max(0, this.canvas.height - h);
+        const cx = Math.max(0, Math.min(x, maxX));
+        const cy = Math.max(0, Math.min(y, maxY));
+        c.fillStyle = 'rgba(9, 9, 11, 0.85)';
+        c.fillRect(cx, cy, w, h);
+        c.fillStyle = '#F1F5F9';
+        c.textBaseline = 'middle';
+        c.fillText(String(text), cx + padX, cy + h / 2);
+        c.restore();
+        return { x: cx, y: cy, width: w, height: h };
     }
 
     getCanvasPoint(e) {
@@ -406,6 +481,11 @@ class AnnotationCore {
     }
 
     loadFrame(frameNumber, imageUrl) {
+        this._loadSeq += 1;
+        if (typeof window !== 'undefined') {
+            window.hoveredSuggestionIndex = -1;
+            window.hoveredPreviewIndex = -1;
+        }
         const prevFrame = this.currentFrame;
         if (prevFrame !== undefined && prevFrame !== null && this._canvasFrame === prevFrame) {
             const prevSt = this._getFrameState(prevFrame);
@@ -424,6 +504,7 @@ class AnnotationCore {
         if (this.annotator) {
             const a = this.annotator;
             try { if (typeof a.cancelCurrent === 'function') a.cancelCurrent(); } catch (_e) {}
+            try { if (typeof a.clearHover === 'function') a.clearHover(); } catch (_e) {}
             ['currentPolygonPoints','currentHolePoints','polygonPoints','pointsBuffer'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
             ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
             ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
@@ -433,7 +514,7 @@ class AnnotationCore {
         this.history = [];
         this.historyIndex = -1;
         const st = this._getFrameState(frameNumber);
-        if ((st.status === 'saving' || st.status === 'queued' || st.status === 'failed') && st.dirtySnapshot) {
+        if ((st.status === 'saving' || st.status === 'queued' || st.status === 'failed' || st.status === 'conflict') && st.dirtySnapshot) {
             try {
                 this.annotations = JSON.parse(st.dirtySnapshot.annotationsJson);
                 if (!this.annotations.objects) this.annotations.objects = [];
@@ -626,6 +707,8 @@ class AnnotationCore {
             st._notLoadedBaselineJson = JSON.stringify(this.annotations);
         }
         st.conflictSnapshot = null;
+        st._conflictAckFor = null;
+        st._conflictDeclinedFor = null;
         st.dirtySnapshot = null;
         // Keep Server also discards any edit blocked before the dismiss;
         // edits made after it stash anew and still replay.
@@ -848,13 +931,15 @@ class AnnotationCore {
                     throw new Error('Invalid annotations payload: every classification must be a non-empty string');
                 }
                 const serverJson = JSON.stringify(parsedAnn);
-                // Edit blocked while this frame was loading: replay it on top of
-                // the freshly loaded server version instead of discarding it.
-                let replayJson = st.blockedEditJson || null;
-                if (!replayJson && !isDismissRefetch) {
+                // An edit made against the not-yet-loaded baseline must never
+                // replace the whole frame (it would wipe server objects it
+                // never saw). Discard it and say so; edit entries are gated
+                // while loading, so this is only a safety net.
+                let discardedBlockedEdit = Boolean(st.blockedEditJson);
+                if (!discardedBlockedEdit && !isDismissRefetch) {
                     const canvasJson = JSON.stringify(this.annotations);
                     if (canvasJson !== startAnnotationsJson && canvasJson !== serverJson) {
-                        replayJson = canvasJson;
+                        discardedBlockedEdit = true;
                     }
                 }
                 st.blockedEditJson = null;
@@ -892,24 +977,8 @@ class AnnotationCore {
 
                 this.updateSidebarList();
                 this.render();
-                if (replayJson && replayJson !== serverJson) {
-                    try {
-                        const replayAnn = JSON.parse(replayJson);
-                        if (replayAnn && typeof replayAnn === 'object' && !Array.isArray(replayAnn)) {
-                            if (!replayAnn.objects) replayAnn.objects = [];
-                            if (!replayAnn.classifications) replayAnn.classifications = [];
-                            this.annotations = replayAnn;
-                            this._canvasFrame = reqFrame;
-                            this.history.push(JSON.parse(JSON.stringify(replayAnn)));
-                            this.historyIndex = this.history.length - 1;
-                            this.updateSidebarList();
-                            this.render();
-                            if (typeof window.showToast === 'function') {
-                                window.showToast(`✅ Frame #${reqFrame} loaded; saving the edit you made while it was loading.`, 3500);
-                            }
-                            this.saveAnnotations(false);
-                        }
-                    } catch (_e) {}
+                if (discardedBlockedEdit && typeof window.showToast === 'function') {
+                    window.showToast(`Frame #${reqFrame} loaded from the server; an edit made while it was loading was discarded to avoid overwriting saved objects. Please re-apply it.`, 5000);
                 }
             })
             .catch(err => {
@@ -967,7 +1036,7 @@ class AnnotationCore {
                     this.render();
                     if (typeof window.showToast === 'function') {
                         const detail = err && err.message ? `: ${err.message}` : '';
-                        window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}; your edit is kept and will be saved once loading succeeds.`, 4500);
+                        window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}; edits made before loading finishes cannot be saved and will be discarded on load.`, 4500);
                     }
                     return;
                 }
@@ -983,7 +1052,227 @@ class AnnotationCore {
             });
     }
 
-    saveAnnotations(recordHistory = true) {
+    // Conflict-overwrite gate. Returns true (proceed), false (blocked), or a
+    // Promise<boolean> while the confirm dialog is open. The held edit is
+    // kept in st.dirtySnapshot (not queued) so cancelling never loses it and
+    // never marks the frame Saved; the conflict snapshot is only deleted by
+    // a successful save in the pump.
+    _conflictGate(frameNum, st, contentJson, opts = {}) {
+        const cs = st.conflictSnapshot;
+        if (!cs || opts.bypassConflictGate) return true;
+        const discarded = (cs.annotationsJson !== contentJson ? 1 : 0)
+            + (Array.isArray(cs.previousMines) ? cs.previousMines.length : 0);
+        if (discarded === 0) return true;
+        if (st._conflictAckFor === cs) return true;
+        // Hold the edit so a cancel / frame switch cannot lose it.
+        if (!st.dirtySnapshot || st.dirtySnapshot.annotationsJson !== contentJson
+            || st.status === 'clean') {
+            st.editGen += 1;
+            st.dirtySnapshot = {
+                frameNumber: frameNum,
+                annotationsJson: contentJson,
+                editGen: st.editGen,
+                expectedVersion: st.version ?? this.currentVersion,
+                fromConflictResolution: Boolean(st.dirtySnapshot
+                    && st.dirtySnapshot.fromConflictResolution
+                    && st.dirtySnapshot.annotationsJson === contentJson)
+            };
+        }
+        if (st._conflictGatePromise && st._conflictGateFor === cs) {
+            return st._conflictGatePromise;
+        }
+        if (st._conflictDeclinedFor === cs && !opts.explicit) {
+            this._toastThrottled(`conflict_declined:${frameNum}`,
+                `Frame #${frameNum} was not saved: it still has ${discarded} preserved conflict edit(s). Use Restore My Edits / Keep Server, or press Save to confirm discarding them.`, 4500);
+            this._syncSaveBadge();
+            return false;
+        }
+        const loadSeq = this._loadSeq;
+        const confirmFn = (typeof window !== 'undefined' && typeof window.z2yConfirm === 'function')
+            ? window.z2yConfirm
+            : ((typeof window !== 'undefined' && typeof window.confirm === 'function')
+                ? (msg) => Promise.resolve(window.confirm(msg))
+                : null);
+        if (!confirmFn) {
+            this._toastThrottled(`conflict_unresolved:${frameNum}`,
+                `Frame #${frameNum} still has an unresolved conflict; Restore My Edits or Keep Server first.`, 4500);
+            return false;
+        }
+        const promise = Promise.resolve(confirmFn(
+            `Frame #${frameNum} has ${discarded} preserved conflict edit(s). Saving now will discard them. Continue?`
+        )).then(ok => {
+            if (st._conflictGatePromise === promise) {
+                st._conflictGatePromise = null;
+                st._conflictGateFor = null;
+            }
+            // A frame switch or a newer 409 while confirming invalidates it.
+            if (this._loadSeq !== loadSeq || this.currentFrame !== frameNum
+                || st.conflictSnapshot !== cs) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`Frame #${frameNum} was not saved: the conflict changed while confirming. Your edit is kept; press Save on that frame to retry.`, 4500);
+                }
+                this._syncSaveBadge();
+                return false;
+            }
+            if (ok) {
+                st._conflictAckFor = cs;
+                st._conflictDeclinedFor = null;
+                return true;
+            }
+            st._conflictDeclinedFor = cs;
+            this._syncSaveBadge();
+            if (typeof window.showToast === 'function') {
+                window.showToast(`Frame #${frameNum} was not saved; ${discarded} preserved conflict edit(s) kept.`, 4000);
+            }
+            return false;
+        });
+        st._conflictGatePromise = promise;
+        st._conflictGateFor = cs;
+        return promise;
+    }
+
+    _startSavePump() {
+        if (this._isSaving && this._savePumpPromise) return this._savePumpPromise;
+        this._savePumpPromise = this._pumpSaveQueue();
+        this._savePromise = this._savePumpPromise;
+        return this._savePumpPromise;
+    }
+
+    _enqueueSaveSnapshot(frameNum, st, snapshot, startPump = true) {
+        if (!this._saveQueue) this._saveQueue = new Set();
+        if (!this._pendingSaves) this._pendingSaves = new Map();
+        if (!this._failedSaves) this._failedSaves = new Map();
+        st.dirtySnapshot = snapshot;
+        st.status = 'queued';
+        st.lastError = null;
+        this._failedSaves.delete(frameNum);
+        this._pendingSaves.set(frameNum, snapshot);
+        this._saveQueue.add(frameNum);
+        this._syncSaveBadge();
+        return startPump ? this._startSavePump() : null;
+    }
+
+    // Retry every failed / gate-held frame, each with its own version, plus
+    // the current frame's unsaved edits. Conflict-only frames are reported,
+    // never pretended saved.
+    async retryFailedSaves(opts = {}) {
+        const targets = [];
+        const conflictFrames = [];
+        // Sync the current frame's latest canvas into its snapshot first.
+        if (this.isFrameReady()) {
+            const st = this._getFrameState(this.currentFrame);
+            const contentJson = JSON.stringify(this.annotations);
+            const diverged = st.lastSavedJson === undefined || st.lastSavedJson !== contentJson;
+            if (diverged && st.status !== 'queued' && st.status !== 'saving') {
+                if (!st.dirtySnapshot || st.dirtySnapshot.annotationsJson !== contentJson) {
+                    const keepRestore = Boolean(st.dirtySnapshot
+                        && st.dirtySnapshot.fromConflictResolution
+                        && st.dirtySnapshot.annotationsJson === contentJson);
+                    st.editGen += 1;
+                    st.dirtySnapshot = {
+                        frameNumber: this.currentFrame,
+                        annotationsJson: contentJson,
+                        editGen: st.editGen,
+                        expectedVersion: st.version ?? this.currentVersion,
+                        fromConflictResolution: keepRestore
+                    };
+                    if (st.status === 'clean') st.status = 'failed';
+                }
+            }
+        }
+        this._frameStates.forEach((st, frameNum) => {
+            const snap = st.dirtySnapshot;
+            const retryable = snap && (st.status === 'failed'
+                || (st.status === 'conflict' && st.conflictSnapshot));
+            if (retryable) {
+                if (snap.fromConflictResolution && st.dismissedGen
+                    && st.dismissedGen >= snap.editGen) return;
+                targets.push(frameNum);
+            } else if (st.conflictSnapshot) {
+                conflictFrames.push(frameNum);
+            }
+        });
+        if (targets.length === 0) {
+            if (conflictFrames.length > 0) {
+                this._updateConflictUI();
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`Frame(s) ${conflictFrames.map(f => '#' + f).join(', ')} have unresolved conflicts; use Restore My Edits or Keep Server in the banner.`, 4500);
+                }
+                return { success: false, conflict: true, conflictFrames, retried: [] };
+            }
+            const st = this._getFrameState(this.currentFrame);
+            return { success: true, deduped: true, version: st.version, retried: [] };
+        }
+        const enqueued = [];
+        const skipped = [];
+        for (const frameNum of targets) {
+            const st = this._getFrameState(frameNum);
+            const snap = st.dirtySnapshot;
+            if (!snap) continue;
+            const gate = this._conflictGate(frameNum, st, snap.annotationsJson,
+                { explicit: true, bypassConflictGate: Boolean(snap.fromConflictResolution) });
+            const allowed = (gate && typeof gate.then === 'function') ? await gate : gate;
+            if (!allowed) { skipped.push(frameNum); continue; }
+            const latest = st.dirtySnapshot || snap;
+            latest.expectedVersion = st.version ?? latest.expectedVersion;
+            this._enqueueSaveSnapshot(frameNum, st, latest, false);
+            enqueued.push(frameNum);
+        }
+        if (enqueued.length > 0) await this._startSavePump();
+        const failedFrames = enqueued.filter(f => {
+            const st = this._getFrameState(f);
+            return st.status === 'failed' || st.status === 'conflict';
+        });
+        const stillConflict = conflictFrames.concat(
+            enqueued.filter(f => this._getFrameState(f).conflictSnapshot));
+        this._syncSaveBadge();
+        return {
+            success: failedFrames.length === 0 && skipped.length === 0 && stillConflict.length === 0,
+            retried: enqueued,
+            skipped,
+            failedFrames,
+            conflictFrames: stillConflict
+        };
+    }
+
+    // Flush the save queue before server-side batch operations
+    // (interpolation / simplify / convert). Aborts on failed/conflict.
+    async flushSaves() {
+        if (this._savePumpPromise) {
+            try { await this._savePumpPromise; } catch (_e) {}
+        }
+        const blockers = () => {
+            const failed = [], conflict = [];
+            this._frameStates.forEach((st, frameNum) => {
+                if (st.status === 'failed') failed.push(frameNum);
+                if (st.conflictSnapshot || st.status === 'conflict') conflict.push(frameNum);
+            });
+            return { failed, conflict };
+        };
+        let b = blockers();
+        if (b.failed.length || b.conflict.length) {
+            return { success: false, failedFrames: b.failed, conflictFrames: b.conflict };
+        }
+        if (this.isFrameReady()) {
+            const st = this._getFrameState(this.currentFrame);
+            const contentJson = JSON.stringify(this.annotations);
+            if (st.status === 'clean' && st.lastSavedJson !== undefined
+                && st.lastSavedJson !== contentJson) {
+                await this.saveAnnotations(false);
+            }
+        }
+        if (this._savePumpPromise) {
+            try { await this._savePumpPromise; } catch (_e) {}
+        }
+        b = blockers();
+        return {
+            success: b.failed.length === 0 && b.conflict.length === 0,
+            failedFrames: b.failed,
+            conflictFrames: b.conflict
+        };
+    }
+
+    async saveAnnotations(recordHistory = true, opts = {}) {
         const frameNum = this.currentFrame;
         if (!this._saveQueue) this._saveQueue = new Set();
         if (!this._pendingSaves) this._pendingSaves = new Map();
@@ -993,25 +1282,12 @@ class AnnotationCore {
         const contentJson = JSON.stringify(this.annotations);
         const canvasMismatch = (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== frameNum);
         if (!st.loaded || st.version == null || canvasMismatch) {
-            // Stash a genuine edit made while the frame is not loaded (first
-            // load / 409 reload / dismiss refetch / GET failure) so it can be
-            // replayed once loading succeeds, instead of being discarded.
-            // Content equal to the window baseline is not a new edit (e.g. an
-            // autosave of the conflicted mine during the 409 reload).
-            let stashed = false;
-            if (!canvasMismatch) {
-                if (contentJson !== st._notLoadedBaselineJson && contentJson !== st.lastSavedJson) {
-                    st.blockedEditJson = contentJson;
-                    stashed = true;
-                } else if (contentJson === st._notLoadedBaselineJson) {
-                    st.blockedEditJson = null;
-                }
-            }
-            this._toastThrottled(`frame_not_loaded:${frameNum}:${stashed ? 'kept' : 'wait'}`,
-                stashed
-                    ? `⏳ Frame #${frameNum} is still loading; your edit is kept and will be saved once it loads.`
-                    : `⏳ Frame #${frameNum} is still loading; please wait before saving.`, 3000);
-            return Promise.resolve({ success: false, blocked: true, reason: 'frame_not_loaded' });
+            // Never stash a whole-frame edit made against the not-yet-loaded
+            // baseline: replaying it after load would wipe server objects.
+            // Edit entries are gated while loading; this is the safety net.
+            this._toastThrottled(`frame_not_loaded:${frameNum}`,
+                `⏳ Frame #${frameNum} is still loading; please wait for it to load before editing or saving.`, 3000);
+            return { success: false, blocked: true, reason: 'frame_not_loaded' };
         }
         // Dedup: identical content already queued/saving, or already saved and
         // unchanged since, must not POST again and white-bump the version.
@@ -1037,26 +1313,30 @@ class AnnotationCore {
             this.saveStateToHistory();
         }
         this.updateSidebarList();
-        st.editGen += 1;
-        const snapshot = {
-            frameNumber: frameNum,
-            annotationsJson: contentJson,
-            editGen: st.editGen,
-            expectedVersion: st.version ?? this.currentVersion
-        };
-        st.dirtySnapshot = snapshot;
-        st.status = 'queued';
-        st.lastError = null;
-        this._syncSaveBadge();
-        this._failedSaves.delete(frameNum);
-        this._pendingSaves.set(frameNum, snapshot);
-        this._saveQueue.add(frameNum);
-        if (this._isSaving && this._savePumpPromise) {
-            return this._savePumpPromise;
+        const gate = this._conflictGate(frameNum, st, contentJson, opts);
+        const gateWasAsync = Boolean(gate && typeof gate.then === 'function');
+        const allowed = gateWasAsync ? await gate : gate;
+        if (!allowed) {
+            return { success: false, blocked: true, conflict: true, reason: 'conflict_gate' };
         }
-        this._savePumpPromise = this._pumpSaveQueue();
-        this._savePromise = this._savePumpPromise;
-        return this._savePumpPromise;
+        // A newer edit may have replaced the held snapshot while confirming;
+        // only then is the held snapshot newer than this call's content.
+        const held = (gateWasAsync && st.dirtySnapshot && st.status === 'conflict')
+            ? st.dirtySnapshot : null;
+        let snapshot;
+        if (held && held.annotationsJson !== st.lastSavedJson) {
+            snapshot = held;
+            snapshot.expectedVersion = st.version ?? snapshot.expectedVersion;
+        } else {
+            st.editGen += 1;
+            snapshot = {
+                frameNumber: frameNum,
+                annotationsJson: contentJson,
+                editGen: st.editGen,
+                expectedVersion: st.version ?? this.currentVersion
+            };
+        }
+        return this._enqueueSaveSnapshot(frameNum, st, snapshot, true);
     }
 
     async _pumpSaveQueue() {
@@ -1131,6 +1411,8 @@ class AnnotationCore {
                                     droppedOldestNote = ` Oldest preserved conflict edit dropped (history capped at 10, ${droppedPreviousMines} dropped so far).`;
                                 }
                             }
+                            st._conflictAckFor = null;
+                            st._conflictDeclinedFor = null;
                             st.conflictSnapshot = {
                                 frameNumber: saveFrame,
                                 annotationsJson: st.dirtySnapshot.annotationsJson,
@@ -1217,6 +1499,8 @@ class AnnotationCore {
                         // this save IS the mine) plus any older preserved edits.
                         const supersededCs = st.conflictSnapshot;
                         st.conflictSnapshot = null;
+                        st._conflictAckFor = null;
+                        st._conflictDeclinedFor = null;
                         this._conflictSaves.delete(saveFrame);
                         this._updateConflictUI();
                         if (supersededCs && !snapshot.fromConflictResolution && typeof window.showToast === 'function') {
@@ -1320,6 +1604,7 @@ class AnnotationCore {
             delBtn.innerHTML = '<i class="bi bi-trash"></i>';
             delBtn.onclick = (e) => {
                 e.stopPropagation();
+                if (!this.guardFrameReady('delete objects')) return;
                 const current = this.getSortedObjects();
                 const realIdx = this.annotations.objects.findIndex(o => o.id === obj.id);
                 if (realIdx >= 0) this.annotations.objects.splice(realIdx, 1);
@@ -1351,12 +1636,15 @@ class AnnotationCore {
 
         if (this.annotator && this.annotator.render) {
             this.annotator.render(this.ctx, this.annotations, this.selectedObjectId);
+            this.ctx.setLineDash([]);
+            this.ctx.shadowBlur = 0;
+            this.ctx.globalAlpha = 1.0;
         }
 
         if (typeof window.suggestionBboxes !== 'undefined' && window.suggestionBboxes.length > 0) {
             const thresholdInput = document.getElementById('suggestion-threshold');
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
-            window.suggestionBboxes.forEach((sug) => {
+            window.suggestionBboxes.forEach((sug, sugIndex) => {
                 if (sug.score >= threshold) {
                     let polyPoints = (this.annotationType === 'obb' && sug.obb && Array.isArray(sug.obb.corners) && sug.obb.corners.length >= 4)
                         ? sug.obb.corners
@@ -1382,9 +1670,16 @@ class AnnotationCore {
                             }
                         }
                     }
-                    this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
-                    this.ctx.lineWidth = this.screenToCanvasPx(1.5);
-                    this.ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+                    if (typeof window.hoveredSuggestionIndex !== 'undefined'
+                        && window.hoveredSuggestionIndex === sugIndex) {
+                        this.ctx.strokeStyle = '#FACC15';
+                        this.ctx.lineWidth = this.screenToCanvasPx(2.5);
+                        this.ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+                    } else {
+                        this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+                        this.ctx.lineWidth = this.screenToCanvasPx(1.5);
+                        this.ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+                    }
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
                 }
@@ -1433,7 +1728,7 @@ class AnnotationCore {
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
 
-                    if (useObbPreview && res.obb.orientation_axis && res.obb.orientation_axis.length >= 2) {
+                    if (useObbPreview && typeof window.hoveredPreviewIndex !== 'undefined' && window.hoveredPreviewIndex === index && res.obb.orientation_axis && res.obb.orientation_axis.length >= 2) {
                         const axis = res.obb.orientation_axis;
                         this.ctx.save();
                         this.ctx.beginPath();
@@ -1518,29 +1813,29 @@ class AnnotationCore {
                 selObj._samPrompts.forEach(p => {
                     this.ctx.save();
                     this.ctx.beginPath();
+                    this.ctx.arc(p.x, p.y, pr + this.screenToCanvasPx(1), 0, Math.PI * 2);
+                    this.ctx.strokeStyle = '#09090B';
+                    this.ctx.lineWidth = this.screenToCanvasPx(1);
+                    this.ctx.stroke();
+                    this.ctx.beginPath();
                     this.ctx.arc(p.x, p.y, pr, 0, Math.PI * 2);
                     this.ctx.fillStyle = p.label === 0 ? '#EF4444' : '#22C55E';
                     this.ctx.strokeStyle = '#ffffff';
                     this.ctx.lineWidth = lw;
                     this.ctx.fill();
                     this.ctx.stroke();
-                    this.ctx.beginPath();
-                    this.ctx.arc(p.x, p.y, pr + this.screenToCanvasPx(1), 0, Math.PI * 2);
-                    this.ctx.strokeStyle = '#09090B';
-                    this.ctx.lineWidth = this.screenToCanvasPx(1);
-                    this.ctx.stroke();
                     this.ctx.restore();
                 });
             }
         }
 
-        if ((this.showCrosshair || window.isCrosshairEnabled) && this.currentMousePos) {
+        if (this.crosshairEnabled() && this.currentMousePos) {
             this.ctx.save();
-            this.ctx.lineWidth = this.screenToCanvasPx(1.0);
             const cd4 = this.screenToCanvasPx(4);
             this.ctx.setLineDash([cd4, cd4]);
-            ['rgba(0, 0, 0, 0.45)', 'rgba(255, 255, 255, 0.75)'].forEach(style => {
+            [['rgba(0, 0, 0, 0.45)', 2.0], ['rgba(255, 255, 255, 0.75)', 1.0]].forEach(([style, w]) => {
                 this.ctx.strokeStyle = style;
+                this.ctx.lineWidth = this.screenToCanvasPx(w);
                 this.ctx.beginPath();
                 this.ctx.moveTo(this.currentMousePos.x, 0);
                 this.ctx.lineTo(this.currentMousePos.x, this.canvas.height);
