@@ -60,4 +60,14 @@ class TestDatasetAnalysis(unittest.TestCase):
     def test_preview_seq(self): self.assertIn('previewSeq',self.s)
     def test_dirty_guard(self): self.assertIn('augDirty',self.s)
 
+class TestLabelVideo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.s=read('templates/labelVideo.html')
+    def test_no_fake_clip_classes(self): self.assertNotIn('GREEN_BALL',self.s)
+    def test_suggestions_not_auto_saved(self): self.assertNotIn('saveCurrentFrameAnnotations(true);\n            } else {\n                window.suggestionBboxes = [];',self.s)
+    def test_no_prefilled_qa_notes(self):
+        self.assertNotIn('All requested frames annotated.',self.s)
+        self.assertNotIn('High quality annotation pass certified.',self.s)
+    def test_speedrun_partial_post(self): self.assertIn('speedrun_auto_next: newState',self.s)
+
 if __name__=='__main__': unittest.main()
