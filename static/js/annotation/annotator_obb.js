@@ -598,15 +598,18 @@ class ObbAnnotator {
             }
             ctx.closePath();
 
+            const classColor = this.core.classColorFor(obj.label);
+            const baseLw = (this.core && this.core.lineWidth) ? this.core.lineWidth : 2;
             if (isSelected) {
-                ctx.fillStyle = 'rgba(0, 229, 255, 0.22)';
-                ctx.strokeStyle = '#00E5FF';
-                ctx.lineWidth = this.px(2.5);
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+                ctx.strokeStyle = '#38BDF8';
+                ctx.lineWidth = this.px(baseLw + 1);
             } else {
-                ctx.fillStyle = 'rgba(255, 171, 0, 0.18)';
-                ctx.strokeStyle = '#FFAB00';
-                ctx.lineWidth = this.px(1.8);
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, this.core.fillAlphaForState('default'));
+                ctx.strokeStyle = classColor;
+                ctx.lineWidth = this.px(baseLw);
             }
+            ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : []);
             ctx.fill();
             ctx.stroke();
 
@@ -621,7 +624,7 @@ class ObbAnnotator {
                 const y2 = geom.cy + axisLen * Math.sin(rad);
 
                 ctx.save();
-                ctx.strokeStyle = isSelected ? '#00E5FF' : '#FFD600';
+                ctx.strokeStyle = isSelected ? '#38BDF8' : this.core.colorWithAlpha(classColor, 0.75);
                 ctx.lineWidth = this.px(1.5);
                 ctx.setLineDash([this.px(5), this.px(3)]);
                 ctx.beginPath();
@@ -632,9 +635,9 @@ class ObbAnnotator {
 
                 // Directional head indicator dot (yellow circle at front)
                 ctx.beginPath();
-                ctx.arc(x2, y2, this.px(4.5), 0, 2 * Math.PI);
-                ctx.fillStyle = '#FFD600';
-                ctx.strokeStyle = '#000000';
+                ctx.arc(x2, y2, this.px(4), 0, 2 * Math.PI);
+                ctx.fillStyle = '#FACC15';
+                ctx.strokeStyle = '#09090B';
                 ctx.lineWidth = this.px(1.0);
                 ctx.fill();
                 ctx.stroke();
@@ -643,15 +646,16 @@ class ObbAnnotator {
                 const tagX = corners[0][0];
                 const tagY = corners[0][1] - this.px(8);
                 const methodTag = obj.obb && obj.obb.method_used ? ` (${obj.obb.method_used})` : '';
-                const tagText = `${obj.label || 'obb'} • θ=${angleDeg.toFixed(1)}°${methodTag}`;
+                const tagText = `${this.core.labelTextFor(obj, 'obb')} • θ=${angleDeg.toFixed(1)}°${methodTag}`;
 
                 ctx.save();
-                const fontSize = Math.max(10, Math.round(this.px(12)));
+                if (!this.core.labelVisible(false, isSelected)) ctx.globalAlpha = 0;
+                const fontSize = Math.max(10, Math.round(this.px(11)));
                 ctx.font = `bold ${fontSize}px "JetBrains Mono", sans-serif`;
                 const textWidth = ctx.measureText(tagText).width;
                 const tagH = Math.round(fontSize * 1.45);
                 const tagPad = Math.round(this.px(4));
-                ctx.fillStyle = isSelected ? 'rgba(0, 180, 216, 0.95)' : 'rgba(30, 30, 30, 0.88)';
+                ctx.fillStyle = isSelected ? 'rgba(2, 132, 199, 0.95)' : 'rgba(19, 23, 32, 0.90)';
                 ctx.fillRect(tagX - tagPad, tagY - tagH, textWidth + tagPad * 2, tagH + tagPad * 0.4);
                 ctx.fillStyle = '#FFFFFF';
                 ctx.fillText(tagText, tagX, tagY - Math.round(fontSize * 0.25));
@@ -662,11 +666,11 @@ class ObbAnnotator {
             if (isSelected) {
                 const handles = this.getHandlePositions(obj);
                 if (handles) {
-                    const hRadius = this.px(5.5);
+                    const hRadius = this.px(((this.core && this.core.pointRadius) ? this.core.pointRadius : 4) + 1.5);
 
                     // Rotation stem line & handle
                     ctx.save();
-                    ctx.strokeStyle = '#00E5FF';
+                    ctx.strokeStyle = '#38BDF8';
                     ctx.lineWidth = this.px(1.5);
                     ctx.beginPath();
                     ctx.moveTo(handles.center.x, handles.center.y);
@@ -674,9 +678,9 @@ class ObbAnnotator {
                     ctx.stroke();
 
                     ctx.beginPath();
-                    ctx.arc(handles.rot.x, handles.rot.y, this.px(7.0), 0, 2 * Math.PI);
-                    ctx.fillStyle = '#FFD600';
-                    ctx.strokeStyle = '#000000';
+                    ctx.arc(handles.rot.x, handles.rot.y, this.px(6.5), 0, 2 * Math.PI);
+                    ctx.fillStyle = '#FACC15';
+                    ctx.strokeStyle = '#09090B';
                     ctx.lineWidth = this.px(1.5);
                     ctx.fill();
                     ctx.stroke();
@@ -688,8 +692,8 @@ class ObbAnnotator {
                         const pt = handles[k];
                         ctx.beginPath();
                         ctx.arc(pt.x, pt.y, hRadius, 0, 2 * Math.PI);
-                        ctx.fillStyle = '#00E5FF';
-                        ctx.strokeStyle = '#000000';
+                        ctx.fillStyle = '#38BDF8';
+                        ctx.strokeStyle = '#09090B';
                         ctx.lineWidth = this.px(1.5);
                         ctx.fill();
                         ctx.stroke();
@@ -707,7 +711,7 @@ class ObbAnnotator {
                     ctx.beginPath();
                     ctx.arc(handles.center.x, handles.center.y, this.px(4.5), 0, 2 * Math.PI);
                     ctx.fillStyle = '#FFFFFF';
-                    ctx.strokeStyle = '#00E5FF';
+                    ctx.strokeStyle = '#38BDF8';
                     ctx.lineWidth = this.px(2.0);
                     ctx.fill();
                     ctx.stroke();
@@ -725,10 +729,10 @@ class ObbAnnotator {
             const y2 = Math.max(p0.y, p1.y);
 
             ctx.save();
-            ctx.strokeStyle = '#00E5FF';
+            ctx.strokeStyle = '#38BDF8';
             ctx.lineWidth = this.px(2.0);
             ctx.setLineDash([this.px(5), this.px(3)]);
-            ctx.fillStyle = 'rgba(0, 229, 255, 0.15)';
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
             ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
             ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
             ctx.restore();

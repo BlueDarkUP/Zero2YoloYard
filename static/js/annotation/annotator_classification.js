@@ -142,28 +142,28 @@ class ClassificationAnnotator {
 
         ctx.save();
 
-        const badgeX = 20 / this.core.zoom;
-        const badgeY = 20 / this.core.zoom;
-        const fontSize = Math.max(14, 18 / this.core.zoom);
+        const badgeX = this.core.screenToCanvasPx(16);
+        const badgeY = this.core.screenToCanvasPx(16);
+        const fontSize = Math.max(10, Math.round(this.core.screenToCanvasPx(13)));
 
-        ctx.font = `bold ${fontSize}px "Inter", sans-serif`;
+        ctx.font = `600 ${fontSize}px "Inter", sans-serif`;
 
         const labelText = isLabeled 
             ? `CLASS: [ ${classifications.join(', ')} ]`
             : `UNLABELED (Press 1-9 to tag)`;
 
         const textWidth = ctx.measureText(labelText).width;
-        const paddingH = 14 / this.core.zoom;
-        const paddingV = 8 / this.core.zoom;
+        const paddingH = this.core.screenToCanvasPx(12);
+        const paddingV = this.core.screenToCanvasPx(6);
         const boxW = textWidth + paddingH * 2;
         const boxH = fontSize + paddingV * 2;
 
-        ctx.fillStyle = isLabeled ? 'rgba(94, 148, 117, 0.9)' : 'rgba(181, 150, 86, 0.9)';
+        ctx.fillStyle = isLabeled ? 'rgba(21, 128, 61, 0.92)' : 'rgba(180, 83, 9, 0.92)';
         ctx.beginPath();
-        ctx.roundRect ? ctx.roundRect(badgeX, badgeY, boxW, boxH, 6 / this.core.zoom) : ctx.rect(badgeX, badgeY, boxW, boxH);
+        ctx.roundRect ? ctx.roundRect(badgeX, badgeY, boxW, boxH, this.core.screenToCanvasPx(6)) : ctx.rect(badgeX, badgeY, boxW, boxH);
         ctx.fill();
 
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#FFFFFF';
         ctx.textBaseline = 'middle';
         ctx.fillText(labelText, badgeX + paddingH, badgeY + boxH / 2);
 

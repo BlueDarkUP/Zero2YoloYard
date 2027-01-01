@@ -124,8 +124,9 @@ class PoseAnnotator {
     }
 
     getColorForClass(label) {
+        if (this.core && typeof this.core.classColorFor === 'function') return this.core.classColorFor(label);
         if (typeof window.stringToColor === 'function') return window.stringToColor(label);
-        return '#e4e4e7';
+        return '#38BDF8';
     }
 
     initDOM() {
@@ -849,9 +850,9 @@ class PoseAnnotator {
     }
 
     colorForVisibility(v) {
-        if (v === 0) return 'rgba(160,160,170,0.9)';
-        if (v === 1) return '#b59656';
-        return '#5e9475';
+        if (v === 0) return '#94A3B8';
+        if (v === 1) return '#F59E0B';
+        return '#22C55E';
     }
 
     render(ctx, annotations, selectedId) {
@@ -873,7 +874,7 @@ class PoseAnnotator {
                     ctx.strokeStyle = classColor;
                     ctx.lineWidth = this.px(isSelectedInstance ? 2.0 : 1.0);
                     ctx.setLineDash([this.px(4), this.px(4)]);
-                    ctx.globalAlpha = isSelectedInstance ? 0.9 : 0.45;
+                    ctx.globalAlpha = isSelectedInstance ? 0.9 : 0.4;
                     ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
                     ctx.restore();
                 }
@@ -920,7 +921,7 @@ class PoseAnnotator {
                 ctx.save();
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
-                ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.65;
+                ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.7;
                 edgesToDraw.forEach(([a, b]) => {
                     const pa = resolvePoint(a);
                     const pb = resolvePoint(b);
@@ -941,7 +942,7 @@ class PoseAnnotator {
                 ctx.save();
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(isSelectedInstance ? 2.5 : 1.5);
-                ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.65;
+                ctx.globalAlpha = isSelectedInstance ? 0.95 : 0.7;
                 defaultEdges.forEach(([a, b]) => {
                     const pa = byName[a] || resolvePoint(a);
                     const pb = byName[b] || resolvePoint(b);
@@ -956,10 +957,26 @@ class PoseAnnotator {
                 ctx.restore();
             }
 
+            if (this.core.labelVisible(false, isSelectedInstance) && obj.bbox && obj.bbox.length === 4) {
+                const labelText = this.core.labelTextFor(obj);
+                const fontSize = Math.max(10, Math.round(this.px(11)));
+                ctx.save();
+                ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+                const tw = ctx.measureText(labelText).width;
+                const padX = this.px(5), tagH = fontSize + this.px(4);
+                const lx = parseFloat(obj.bbox[0]) || 0, ly = Math.max(tagH, parseFloat(obj.bbox[1]) || 0);
+                ctx.fillStyle = isSelectedInstance ? '#FFFFFF' : classColor;
+                ctx.fillRect(lx, ly - tagH, tw + padX * 2, tagH);
+                ctx.fillStyle = '#09090B';
+                ctx.fillText(labelText, lx + padX, ly - this.px(3));
+                ctx.restore();
+            }
+
             kps.forEach((kp, idx) => {
                 const v = kp.v;
                 const isSelectedPoint = isSelectedInstance && idx === this.selectedKeypointIndex;
-                const radius = this.px(isSelectedPoint ? 7.0 : 5.0);
+                const basePr = (this.core && this.core.pointRadius) ? this.core.pointRadius : 4;
+                const radius = this.px(isSelectedPoint ? 7.0 : (isSelectedInstance ? 5.0 : basePr));
 
                 ctx.save();
                 ctx.beginPath();
@@ -968,12 +985,12 @@ class PoseAnnotator {
                 ctx.globalAlpha = v === 0 ? 0.45 : (isSelectedInstance ? 1.0 : 0.85);
                 ctx.fill();
                 ctx.lineWidth = this.px(isSelectedPoint ? 2.5 : 1.2);
-                ctx.strokeStyle = isSelectedPoint ? '#ffffff' : 'rgba(0,0,0,0.6)';
+                ctx.strokeStyle = isSelectedPoint ? '#ffffff' : '#09090B';
                 ctx.globalAlpha = 1.0;
                 ctx.stroke();
 
                 if (isSelectedInstance) {
-                    const fontSize = Math.max(9, Math.round(this.px(11)));
+                    const fontSize = Math.max(9, Math.round(this.px(10)));
                     ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
                     ctx.fillStyle = '#ffffff';
                     ctx.globalAlpha = 0.9;
@@ -985,7 +1002,7 @@ class PoseAnnotator {
 
         if ((this.isPlacingNewInstance || this.isFreeformAdding || this.isGkdtModeActive) && this.hoverPoint) {
             ctx.save();
-            ctx.strokeStyle = this.isGkdtModeActive ? 'rgba(189, 99, 99, 0.9)' : 'rgba(244, 244, 255, 0.9)';
+            ctx.strokeStyle = this.isGkdtModeActive ? '#EF4444' : '#F1F5F9';
             ctx.lineWidth = this.px(1.5);
             const s = this.px(10.0);
             ctx.beginPath();

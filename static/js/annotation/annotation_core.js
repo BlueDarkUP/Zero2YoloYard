@@ -328,6 +328,37 @@ class AnnotationCore {
         return Boolean(isHovered || isSelected);
     }
 
+    colorWithAlpha(color, alpha) {
+        const a = Math.max(0, Math.min(1, alpha));
+        if (typeof color === 'string') {
+            const hex = color.match(/^#([0-9a-f]{6})$/i);
+            if (hex) {
+                const n = parseInt(hex[1], 16);
+                return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+            }
+            const rgb = color.match(/^rgba?\(([^)]+)\)$/i);
+            if (rgb) {
+                const parts = rgb[1].split(',').map(v => v.trim());
+                return `rgba(${parts[0]}, ${parts[1]}, ${parts[2]}, ${a})`;
+            }
+        }
+        return color;
+    }
+
+    fillAlphaForState(state, factor) {
+        const alpha = (this.maskOpacity !== undefined && this.maskOpacity !== null) ? this.maskOpacity : 0.35;
+        if (factor !== undefined) return Math.max(0, Math.min(0.85, alpha * factor));
+        if (state === 'selected') return Math.min(0.60, alpha + 0.12);
+        if (state === 'hover') return Math.min(0.50, alpha + 0.06);
+        return alpha * 0.45;
+    }
+
+    labelTextFor(obj, fallback) {
+        let text = (obj && obj.label) || fallback || 'object';
+        if (obj && obj.occluded) text += ' [OCC]';
+        return text;
+    }
+
     // Save five-state badge + global dirty flag (DS-S03 / BUG-08).
     _syncSaveBadge() {
         let anyDirty = false;
@@ -1331,9 +1362,9 @@ class AnnotationCore {
                             }
                         }
                     }
-                    this.ctx.strokeStyle = 'rgba(46, 154, 255, 0.8)';
+                    this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
                     this.ctx.lineWidth = this.screenToCanvasPx(1.5);
-                    this.ctx.fillStyle = 'rgba(46, 154, 255, 0.2)';
+                    this.ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
                 }
@@ -1370,13 +1401,13 @@ class AnnotationCore {
                     }
 
                     if (typeof window.hoveredPreviewIndex !== 'undefined' && window.hoveredPreviewIndex === index) {
-                        this.ctx.strokeStyle = '#FFD000';
-                        this.ctx.lineWidth = this.screenToCanvasPx(3.0);
-                        this.ctx.fillStyle = 'rgba(255, 208, 0, 0.4)';
+                        this.ctx.strokeStyle = '#FACC15';
+                        this.ctx.lineWidth = this.screenToCanvasPx(2.5);
+                        this.ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
                     } else {
-                        this.ctx.strokeStyle = 'rgba(255, 171, 0, 0.8)';
+                        this.ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
                         this.ctx.lineWidth = this.screenToCanvasPx(2.0);
-                        this.ctx.fillStyle = 'rgba(255, 171, 0, 0.15)';
+                        this.ctx.fillStyle = 'rgba(245, 158, 11, 0.15)';
                     }
 
                     this.ctx.fill('evenodd');
@@ -1388,7 +1419,7 @@ class AnnotationCore {
                         this.ctx.beginPath();
                         this.ctx.moveTo(axis[0][0], axis[0][1]);
                         this.ctx.lineTo(axis[1][0], axis[1][1]);
-                        this.ctx.strokeStyle = '#FFD000';
+                        this.ctx.strokeStyle = '#FACC15';
                         this.ctx.lineWidth = this.screenToCanvasPx(1.5);
                         this.ctx.setLineDash([this.screenToCanvasPx(4), this.screenToCanvasPx(3)]);
                         this.ctx.stroke();
@@ -1402,7 +1433,7 @@ class AnnotationCore {
             const d5 = this.screenToCanvasPx(5);
             const d3 = this.screenToCanvasPx(3);
             if (typeof window.positiveExampleBboxes !== 'undefined' && window.positiveExampleBboxes.length > 0) {
-                this.ctx.strokeStyle = 'rgba(94, 148, 117, 0.9)';
+                this.ctx.strokeStyle = '#22C55E';
                 this.ctx.lineWidth = this.screenToCanvasPx(2.0);
                 this.ctx.setLineDash([d5, d3]);
                 window.positiveExampleBboxes.forEach(box => {
@@ -1417,7 +1448,7 @@ class AnnotationCore {
                 this.ctx.setLineDash([]);
             }
             if (typeof window.negativeExampleBboxes !== 'undefined' && window.negativeExampleBboxes.length > 0) {
-                this.ctx.strokeStyle = 'rgba(255, 0, 0, 0.9)';
+                this.ctx.strokeStyle = '#EF4444';
                 this.ctx.lineWidth = this.screenToCanvasPx(2.0);
                 this.ctx.setLineDash([d5, d3]);
                 window.negativeExampleBboxes.forEach(box => {
@@ -1452,9 +1483,9 @@ class AnnotationCore {
                     }
                 }
             }
-            this.ctx.strokeStyle = 'rgba(255, 171, 0, 0.9)';
-            this.ctx.lineWidth = this.screenToCanvasPx(3.0);
-            this.ctx.fillStyle = 'rgba(255, 171, 0, 0.25)';
+            this.ctx.strokeStyle = '#F59E0B';
+            this.ctx.lineWidth = this.screenToCanvasPx(2.5);
+            this.ctx.fillStyle = 'rgba(245, 158, 11, 0.24)';
             this.ctx.fill('evenodd');
             this.ctx.stroke();
         }
@@ -1468,10 +1499,15 @@ class AnnotationCore {
                     this.ctx.save();
                     this.ctx.beginPath();
                     this.ctx.arc(p.x, p.y, pr, 0, Math.PI * 2);
-                    this.ctx.fillStyle = p.label === 0 ? '#ef4444' : '#22c55e';
+                    this.ctx.fillStyle = p.label === 0 ? '#EF4444' : '#22C55E';
                     this.ctx.strokeStyle = '#ffffff';
                     this.ctx.lineWidth = lw;
                     this.ctx.fill();
+                    this.ctx.stroke();
+                    this.ctx.beginPath();
+                    this.ctx.arc(p.x, p.y, pr + this.screenToCanvasPx(1), 0, Math.PI * 2);
+                    this.ctx.strokeStyle = '#09090B';
+                    this.ctx.lineWidth = this.screenToCanvasPx(1);
                     this.ctx.stroke();
                     this.ctx.restore();
                 });
@@ -1480,16 +1516,18 @@ class AnnotationCore {
 
         if ((this.showCrosshair || window.isCrosshairEnabled) && this.currentMousePos) {
             this.ctx.save();
-            this.ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
             this.ctx.lineWidth = this.screenToCanvasPx(1.0);
             const cd4 = this.screenToCanvasPx(4);
             this.ctx.setLineDash([cd4, cd4]);
-            this.ctx.beginPath();
-            this.ctx.moveTo(this.currentMousePos.x, 0);
-            this.ctx.lineTo(this.currentMousePos.x, this.canvas.height);
-            this.ctx.moveTo(0, this.currentMousePos.y);
-            this.ctx.lineTo(this.canvas.width, this.currentMousePos.y);
-            this.ctx.stroke();
+            ['rgba(0, 0, 0, 0.45)', 'rgba(255, 255, 255, 0.75)'].forEach(style => {
+                this.ctx.strokeStyle = style;
+                this.ctx.beginPath();
+                this.ctx.moveTo(this.currentMousePos.x, 0);
+                this.ctx.lineTo(this.currentMousePos.x, this.canvas.height);
+                this.ctx.moveTo(0, this.currentMousePos.y);
+                this.ctx.lineTo(this.canvas.width, this.currentMousePos.y);
+                this.ctx.stroke();
+            });
             this.ctx.restore();
         }
 

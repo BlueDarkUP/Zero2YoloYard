@@ -799,10 +799,9 @@ class SegmentationAnnotator {
     }
 
     getColorForClass(label) {
-        if (typeof window.stringToColor === 'function') {
-            return window.stringToColor(label);
-        }
-        return '#e4e4e7';
+        if (this.core && typeof this.core.classColorFor === 'function') return this.core.classColorFor(label);
+        if (typeof window.stringToColor === 'function') return window.stringToColor(label);
+        return '#38BDF8';
     }
 
     render(ctx, annotations, selectedId) {
@@ -813,9 +812,9 @@ class SegmentationAnnotator {
             ctx.save();
             ctx.beginPath();
             ctx.arc(this.hoverPoint.x, this.hoverPoint.y, radiusOnScreen, 0, 2 * Math.PI);
-            ctx.strokeStyle = (this.activeTool === 'brush') ? '#e4e4e7' : '#bd6363';
+            ctx.strokeStyle = (this.activeTool === 'brush') ? '#F1F5F9' : '#EF4444';
             ctx.lineWidth = this.px(1.5);
-            ctx.fillStyle = (this.activeTool === 'brush') ? 'rgba(228, 228, 231, 0.15)' : 'rgba(189, 99, 99, 0.15)';
+            ctx.fillStyle = (this.activeTool === 'brush') ? 'rgba(241, 245, 249, 0.12)' : 'rgba(239, 68, 68, 0.14)';
             ctx.fill();
             ctx.stroke();
             ctx.restore();
@@ -827,7 +826,7 @@ class SegmentationAnnotator {
             ctx.lineWidth = (this.brushRadius * 2);
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
-            ctx.strokeStyle = (this.activeTool === 'brush') ? 'rgba(94, 148, 117, 0.4)' : 'rgba(189, 99, 99, 0.4)';
+            ctx.strokeStyle = (this.activeTool === 'brush') ? 'rgba(34, 197, 94, 0.42)' : 'rgba(239, 68, 68, 0.42)';
             ctx.moveTo(this.brushStrokePoints[0][0], this.brushStrokePoints[0][1]);
             for (let i = 1; i < this.brushStrokePoints.length; i++) {
                 ctx.lineTo(this.brushStrokePoints[i][0], this.brushStrokePoints[i][1]);
@@ -860,16 +859,47 @@ class SegmentationAnnotator {
                 }
             }
 
-            ctx.fillStyle = isSelected ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.05)';
+            ctx.fillStyle = this.core.colorWithAlpha(classColor, isSelected ? Math.min(0.55, this.core.maskOpacity) : this.core.fillAlphaForState('default'));
             ctx.fill('evenodd');
 
             ctx.strokeStyle = isSelected ? '#ffffff' : classColor;
             const baseLw = (this.core && this.core.lineWidth) ? this.core.lineWidth : 2;
             ctx.lineWidth = this.px(isSelected ? baseLw + 1 : baseLw);
+            ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : []);
             ctx.stroke();
+            ctx.setLineDash([]);
+            if (obj.holes && obj.holes.length > 0) {
+                ctx.save();
+                ctx.strokeStyle = '#F87171';
+                ctx.lineWidth = this.px(isSelected ? 2.0 : 1.5);
+                ctx.setLineDash([this.px(4), this.px(3)]);
+                obj.holes.forEach(hole => {
+                    if (!hole || hole.length < 3) return;
+                    ctx.beginPath();
+                    ctx.moveTo(hole[0][0], hole[0][1]);
+                    for (let i = 1; i < hole.length; i++) ctx.lineTo(hole[i][0], hole[i][1]);
+                    ctx.closePath();
+                    ctx.stroke();
+                });
+                ctx.restore();
+            }
+            if (this.core.labelVisible(false, isSelected)) {
+                const labelText = this.core.labelTextFor(obj);
+                const fontSize = Math.max(10, Math.round(this.px(11)));
+                ctx.save();
+                ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+                const tw = ctx.measureText(labelText).width;
+                const padX = this.px(5), tagH = fontSize + this.px(4);
+                const lx = obj.polygon[0][0], ly = Math.max(tagH, obj.polygon[0][1]);
+                ctx.fillStyle = isSelected ? '#FFFFFF' : classColor;
+                ctx.fillRect(lx, ly - tagH, tw + padX * 2, tagH);
+                ctx.fillStyle = '#09090B';
+                ctx.fillText(labelText, lx + padX, ly - this.px(3));
+                ctx.restore();
+            }
 
             if (isSelected) {
-                const nodeRadius = this.px((this.core && this.core.pointRadius) ? this.core.pointRadius : 5);
+                const nodeRadius = this.px((this.core && this.core.pointRadius) ? this.core.pointRadius : 4);
                 for (let i = 0; i < obj.polygon.length; i++) {
                     const pt = obj.polygon[i];
                     const isHovered = this.hoveredVertexTarget && this.hoveredVertexTarget.ring === 'outer' && this.hoveredVertexTarget.index === i;
@@ -878,7 +908,7 @@ class SegmentationAnnotator {
                     ctx.lineWidth = this.px(isHovered ? 2.5 : 1.5);
 
                     ctx.beginPath();
-                    ctx.arc(pt[0], pt[1], isHovered ? nodeRadius * 1.3 : nodeRadius, 0, 2 * Math.PI);
+                    ctx.arc(pt[0], pt[1], isHovered ? nodeRadius * 1.4 : nodeRadius, 0, 2 * Math.PI);
                     ctx.fill();
                     ctx.stroke();
                 }
@@ -894,7 +924,7 @@ class SegmentationAnnotator {
                             ctx.lineWidth = this.px(isHovered ? 2.5 : 1.5);
 
                             ctx.beginPath();
-                            ctx.arc(pt[0], pt[1], isHovered ? nodeRadius * 1.3 : nodeRadius, 0, 2 * Math.PI);
+                            ctx.arc(pt[0], pt[1], isHovered ? nodeRadius * 1.4 : nodeRadius, 0, 2 * Math.PI);
                             ctx.fill();
                             ctx.stroke();
                         }
@@ -912,7 +942,7 @@ class SegmentationAnnotator {
             if (this.hoverPoint) {
                 ctx.lineTo(this.hoverPoint.x, this.hoverPoint.y);
             }
-            ctx.strokeStyle = '#bd6363';
+            ctx.strokeStyle = '#38BDF8';
             ctx.lineWidth = this.px(2.0);
             ctx.setLineDash([this.px(6), this.px(4)]);
             ctx.stroke();
@@ -921,7 +951,7 @@ class SegmentationAnnotator {
             const nodeRadius = this.px(5.0);
             for (let i = 0; i < this.currentPolygonPoints.length; i++) {
                 const pt = this.currentPolygonPoints[i];
-                ctx.fillStyle = (i === 0) ? '#5e9475' : '#bd6363';
+                ctx.fillStyle = (i === 0) ? '#22C55E' : '#38BDF8';
                 ctx.beginPath();
                 ctx.arc(pt[0], pt[1], nodeRadius, 0, 2 * Math.PI);
                 ctx.fill();
@@ -939,14 +969,14 @@ class SegmentationAnnotator {
             }
             ctx.strokeStyle = '#f87171';
             ctx.lineWidth = this.px(2.0);
-            ctx.setLineDash([this.px(5), this.px(3)]);
+            ctx.setLineDash([this.px(6), this.px(4)]);
             ctx.stroke();
             ctx.setLineDash([]);
 
-            const nodeRadius = this.px(5.0);
+            const nodeRadius = this.px(4.5);
             for (let i = 0; i < this.currentHolePoints.length; i++) {
                 const pt = this.currentHolePoints[i];
-                ctx.fillStyle = (i === 0) ? '#5e9475' : '#f87171';
+                ctx.fillStyle = (i === 0) ? '#22C55E' : '#F87171';
                 ctx.beginPath();
                 ctx.arc(pt[0], pt[1], nodeRadius, 0, 2 * Math.PI);
                 ctx.fill();

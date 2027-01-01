@@ -666,13 +666,13 @@ class MultiShapeAnnotator {
         }
     }
 
-    drawLabel(ctx, text, x, y, selected) {
-        const fontSize = Math.max(10, Math.round(this.px(12)));
+    drawLabel(ctx, text, x, y, selected, classColor) {
+        const fontSize = Math.max(10, Math.round(this.px(11)));
         const padX = Math.round(this.px(5));
         const tagH = Math.round(fontSize * 1.55);
         ctx.font = `bold ${fontSize}px "JetBrains Mono", monospace`;
         const width = ctx.measureText(text).width + padX * 2;
-        ctx.fillStyle = selected ? '#ffffff' : '#d4d4d8';
+        ctx.fillStyle = selected ? '#ffffff' : (classColor || '#38BDF8');
         ctx.fillRect(x, Math.max(0, y - tagH), width, tagH);
         ctx.fillStyle = '#09090b';
         ctx.fillText(text, x + padX, Math.max(fontSize, y - Math.round(fontSize * 0.3)));
@@ -682,8 +682,11 @@ class MultiShapeAnnotator {
         const objects = (annotations.objects || []).slice().sort((a, b) => (a.z_order || 0) - (b.z_order || 0));
         for (const obj of objects) {
             const selected = obj.id === selectedId;
-            const color = selected ? '#ffffff' : '#a1a1aa';
-            const lw = this.px(selected ? 2.5 : 1.6);
+            const classColor = this.core.classColorFor(obj.label);
+            const color = selected ? '#ffffff' : classColor;
+            const baseLw = (this.core && this.core.lineWidth) ? this.core.lineWidth : 2;
+            const lw = this.px(selected ? baseLw + 1 : baseLw);
+            const fillAlpha = selected ? this.core.fillAlphaForState('selected', 0.55) : this.core.fillAlphaForState('default');
             ctx.save();
             ctx.strokeStyle = color;
             ctx.lineWidth = lw;
@@ -692,7 +695,7 @@ class MultiShapeAnnotator {
             if (obj.type === 'bbox' && obj.bbox) {
                 const [x1, y1, x2, y2] = obj.bbox;
                 ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-                ctx.fillStyle = selected ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.03)';
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, selected ? this.core.fillAlphaForState('selected', 0.55) : this.core.fillAlphaForState('default', 0.25));
                 ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
                 labelAt = [Math.min(x1, x2), Math.min(y1, y2)];
                 if (selected) this.drawHandles(ctx, this.getObjectHandles(obj));
@@ -701,7 +704,7 @@ class MultiShapeAnnotator {
                 ctx.moveTo(obj.points[0][0], obj.points[0][1]);
                 for (let i = 1; i < obj.points.length; i++) ctx.lineTo(obj.points[i][0], obj.points[i][1]);
                 ctx.closePath();
-                ctx.fillStyle = selected ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.05)';
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, selected ? Math.min(0.55, this.core.maskOpacity) : this.core.fillAlphaForState('default'));
                 ctx.fill();
                 ctx.stroke();
                 labelAt = [obj.points[0][0], obj.points[0][1]];
@@ -725,7 +728,7 @@ class MultiShapeAnnotator {
                 const el = obj.ellipse;
                 ctx.beginPath();
                 ctx.ellipse(+el.cx, +el.cy, Math.max(0.1, +el.rx), Math.max(0.1, +el.ry), (+(el.rotation || 0)) * Math.PI / 180, 0, Math.PI * 2);
-                ctx.fillStyle = selected ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.04)';
+                ctx.fillStyle = this.core.colorWithAlpha(classColor, selected ? this.core.fillAlphaForState('selected', 0.6) : this.core.fillAlphaForState('default', 0.35));
                 ctx.fill();
                 ctx.stroke();
                 labelAt = [+el.cx - +el.rx, +el.cy - +el.ry];
@@ -733,6 +736,12 @@ class MultiShapeAnnotator {
             } else if (obj.type === 'cuboid' && obj.points && obj.points.length >= 8) {
                 const p = obj.points;
                 const edges = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+                ctx.beginPath();
+                ctx.moveTo(p[0][0], p[0][1]);
+                [1, 2, 3].forEach(i => ctx.lineTo(p[i][0], p[i][1]));
+                ctx.closePath();
+                ctx.fillStyle = selected ? 'rgba(255,255,255,0.14)' : this.core.colorWithAlpha(classColor, 0.10);
+                ctx.fill();
                 ctx.beginPath();
                 edges.forEach(([a, b]) => { ctx.moveTo(p[a][0], p[a][1]); ctx.lineTo(p[b][0], p[b][1]); });
                 ctx.stroke();
@@ -764,7 +773,7 @@ class MultiShapeAnnotator {
                 if (obj.type === 'points') text += ` (${(obj.points || []).length})`;
                 if (obj.occluded) text += ' [OCC]';
                 if (obj.attributes && Object.keys(obj.attributes).length) text += ' •';
-                this.drawLabel(ctx, text, labelAt[0], labelAt[1], selected);
+                if (this.core.labelVisible(false, selected)) this.drawLabel(ctx, text, labelAt[0], labelAt[1], selected, classColor);
             }
             ctx.restore();
         }
@@ -772,7 +781,7 @@ class MultiShapeAnnotator {
         // Pending shapes
         ctx.save();
         ctx.strokeStyle = '#38bdf8';
-        ctx.fillStyle = 'rgba(56,189,248,0.15)';
+        ctx.fillStyle = 'rgba(56,189,248,0.14)';
         ctx.lineWidth = this.px(2);
         ctx.setLineDash([this.px(5), this.px(4)]);
         if (this.previewBox) {
@@ -811,7 +820,7 @@ class MultiShapeAnnotator {
 
     drawHandles(ctx, handles) {
         if (!handles || !handles.length) return;
-        const r = this.px(4.5);
+        const r = this.px(((this.core && this.core.pointRadius) ? this.core.pointRadius : 4));
         ctx.save();
         handles.forEach(h => {
             const x = (typeof h.x === 'number') ? h.x : (Array.isArray(h) ? h[0] : 0);
