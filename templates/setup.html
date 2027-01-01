@@ -4,8 +4,9 @@
 <style>
     body { background: var(--bg-body); overflow-y: auto; }
     .setup-wrapper {
-        max-width: 1080px;
-        margin: 30px auto 60px;
+        max-width: 1040px;
+        margin: 20px auto 40px;
+        padding: 0 16px;
         color: var(--text-main);
     }
     
@@ -13,15 +14,15 @@
     .stepper-nav {
         display: flex;
         justify-content: space-between;
-        margin-bottom: 28px;
+        margin-bottom: 20px;
         position: relative;
     }
     .stepper-nav::before {
         content: '';
         position: absolute;
-        top: 20px;
-        left: 40px;
-        right: 40px;
+        top: 16px;
+        left: 48px;
+        right: 48px;
         height: 2px;
         background: var(--border-color);
         z-index: 1;
@@ -35,47 +36,46 @@
         cursor: pointer;
         background: transparent;
         border: none;
-        outline: none !important;
         padding: 0 10px;
     }
     .step-circle {
-        width: 40px;
-        height: 40px;
+        width: 32px;
+        height: 32px;
         border-radius: 50%;
         background: var(--bg-surface);
-        border: 2px solid var(--border-color);
+        border: 2px solid var(--border-highlight);
         color: var(--text-secondary);
         display: flex;
         align-items: center;
         justify-content: center;
-        font-family: 'JetBrains Mono', monospace;
+        font-family: var(--font-mono);
         font-weight: 700;
-        font-size: 0.95rem;
+        font-size: 13px;
         box-shadow: var(--shadow-sm);
     }
     .step-indicator.active .step-circle {
-        background: var(--color-primary-accent);
-        border-color: var(--color-primary-accent);
-        color: #fff;
-        box-shadow: 0 0 16px var(--color-primary-accent-glow);
+        background: var(--color-primary);
+        border-color: var(--color-primary);
+        color: var(--text-on-primary);
+        box-shadow: none;
     }
     .step-indicator.completed .step-circle {
-        background: var(--color-success);
-        border-color: var(--color-success);
+        background: var(--color-success-fill);
+        border-color: var(--color-success-fill);
         color: #fff;
     }
     .step-title {
-        font-size: 0.78rem;
-        font-family: 'Inter', sans-serif;
+        font-size: 11px;
+        font-family: var(--font-sans);
         font-weight: 600;
-        margin-top: 8px;
+        margin-top: 6px;
         color: var(--text-secondary);
         text-transform: uppercase;
         letter-spacing: 0.04em;
-        transition: color 0.2s ease;
+        transition: none;
     }
     .step-indicator.active .step-title {
-        color: var(--color-primary-accent);
+        color: var(--color-primary);
         font-weight: 700;
     }
 
@@ -83,22 +83,21 @@
     .hardware-card {
         background: var(--bg-surface);
         border: 1px solid var(--border-highlight);
-        border-left: 4px solid var(--color-primary-accent);
+        border-left: 3px solid var(--color-primary);
         border-radius: var(--radius-base);
-        padding: 22px;
-        margin-bottom: 25px;
-        font-family: 'JetBrains Mono', monospace;
-        box-shadow: var(--shadow-md);
-        backdrop-filter: blur(8px);
+        padding: 16px;
+        margin-bottom: 14px;
+        font-family: var(--font-mono);
+        box-shadow: var(--shadow-sm);
     }
     .telemetry-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-        gap: 12px;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 10px;
     }
     .telemetry-item {
         background: var(--bg-surface-secondary);
-        padding: 10px 14px;
+        padding: 10px 12px;
         border-radius: var(--radius-sm);
         border: 1px solid var(--border-color);
     }
@@ -118,22 +117,22 @@
     /* Preset Selection Cards */
     .preset-card {
         background: var(--bg-surface);
-        border: 2px solid var(--border-color);
+        border: 1.5px solid var(--border-color);
         border-radius: var(--radius-base);
-        padding: 18px 16px;
+        padding: 14px;
         cursor: pointer;
         height: 100%;
         position: relative;
     }
     .preset-card:hover {
-        border-color: var(--border-highlight);
-        transform: translateY(-2px);
-        box-shadow: var(--shadow-md);
+        border-color: var(--border-active);
+        transform: none;
+        box-shadow: none;
     }
     .preset-card.selected {
-        border-color: var(--color-primary-accent);
-        background: rgba(59, 130, 246, 0.08);
-        box-shadow: 0 0 16px var(--color-primary-accent-glow);
+        border: 2px solid var(--color-primary);
+        background: var(--color-primary-bg);
+        box-shadow: none;
     }
     .preset-badge {
         font-family: 'JetBrains Mono', monospace;
@@ -155,15 +154,16 @@
         background: var(--bg-surface);
         border: 1px solid var(--border-color);
         border-radius: var(--radius-base);
-        margin-bottom: 20px;
+        margin-bottom: 14px;
         box-shadow: var(--shadow-sm);
         overflow: hidden;
     }
     .config-card-header {
-        padding: 12px 20px;
-        font-family: 'Inter', sans-serif;
+        min-height: 38px;
+        padding: 8px 14px;
+        font-family: var(--font-sans);
         font-weight: 600;
-        font-size: 0.88rem;
+        font-size: 13px;
         background: var(--bg-surface-secondary);
         border-bottom: 1px solid var(--border-color);
         display: flex;
@@ -171,7 +171,7 @@
         letter-spacing: -0.01em;
     }
     .config-card-body {
-        padding: 20px;
+        padding: 14px;
     }
 
     .range-val-badge {
@@ -179,6 +179,13 @@
         font-weight: 700;
         font-size: 0.85rem;
     }
+    #hardware-loading { min-height: 72px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+    #step-panel-5 .table td { height: 30px; padding: 4px 12px; font-size: 12px; }
+    #step-panel-5 .table td:first-child { width: 240px; font-size: 11px; color: var(--text-secondary); }
+    #btn-complete-setup { height: 38px; padding: 0 24px; font-size: 13px; }
+    .preset-card:focus-visible, .step-indicator:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+    @media (max-width: 991.98px) { .telemetry-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 575.98px) { .telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-title { display: none; } }
 </style>
 {% endblock %}
 
@@ -186,10 +193,10 @@
 <div class="container setup-wrapper">
     <!-- Header Title -->
     <div class="text-center mb-4">
-        <h3 class="font-weight-bold" style="font-family: 'Inter', sans-serif; letter-spacing: -0.02em;">
+        <h3 class="font-weight-bold" style="font-family: var(--font-sans); font-size: 20px; line-height: 24px; letter-spacing: -0.01em;">
             <i class="bi bi-rocket-takeoff-fill text-primary mr-2"></i>Zero2YoloYard Initialization Wizard
         </h3>
-        <p class="text-muted font-monospace small">Deep learning engine telemetry, multi-model selection & workflow configuration</p>
+        <p class="text-muted font-monospace" style="font-size: 12px;">Deep learning engine telemetry, multi-model selection & workflow configuration</p>
     </div>
 
     <!-- Stepper Navigation -->
@@ -641,7 +648,7 @@
                 <button type="button" class="btn btn-outline-secondary px-4 btn-prev" data-prev="4">
                     <i class="bi bi-arrow-left mr-1"></i> Back
                 </button>
-                <button type="submit" id="btn-complete-setup" class="btn btn-primary btn-lg font-weight-bold px-5">
+                <button type="submit" id="btn-complete-setup" class="btn btn-primary font-weight-bold">
                     Save Configuration & Launch <i class="bi bi-rocket-takeoff ml-2"></i>
                 </button>
             </div>

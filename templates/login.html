@@ -3,54 +3,53 @@
 {% block head %}
 <style>
     .auth-container {
-        min-height: calc(100vh - 100px);
+        min-height: calc(100vh - 72px);
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 40px 20px;
+        padding: 24px 16px;
         position: relative;
         overflow: hidden;
     }
 
     .auth-card {
         width: 100%;
-        max-width: 440px;
+        max-width: 400px;
         background: var(--bg-surface);
         border: 1px solid var(--border-highlight);
-        border-radius: var(--radius-lg);
-        box-shadow: var(--shadow-lg), 0 0 30px rgba(0, 0, 0, 0.35);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        border-radius: 10px;
+        box-shadow: var(--shadow-lg);
         position: relative;
         z-index: 1;
         overflow: hidden;
     }
 
     .auth-header {
-        padding: 32px 32px 24px;
+        padding: 24px 24px 18px;
         text-align: center;
         border-bottom: 1px solid var(--border-color);
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, transparent 100%);
+        background: var(--bg-surface);
     }
 
     .auth-logo-badge {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 56px;
-        height: 56px;
+        width: 44px;
+        height: 44px;
         border-radius: var(--radius-base);
-        background: var(--bg-surface-secondary);
+        background: var(--color-primary-bg);
         border: 1px solid var(--border-highlight);
-        color: var(--color-primary-accent);
-        font-size: 1.8rem;
-        margin-bottom: 14px;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+        color: var(--color-primary);
+        font-size: 22px;
+        margin-bottom: 12px;
+        box-shadow: none;
     }
 
     .auth-title {
-        font-family: 'Inter', sans-serif;
-        font-size: 1.45rem;
+        font-family: var(--font-sans);
+        font-size: 20px;
+        line-height: 24px;
         font-weight: 700;
         letter-spacing: -0.02em;
         color: var(--text-main);
@@ -58,19 +57,20 @@
     }
 
     .auth-subtitle {
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.72rem;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        line-height: 16px;
         color: var(--text-secondary);
         letter-spacing: 0.05em;
         text-transform: uppercase;
     }
 
     .auth-body {
-        padding: 28px 32px 32px;
+        padding: 20px 24px 24px;
     }
 
     .input-group-custom {
-        margin-bottom: 18px;
+        margin-bottom: 14px;
     }
 
     .input-label-custom {
@@ -90,48 +90,51 @@
 
     .input-icon-prefix {
         position: absolute;
-        left: 14px;
+        left: 12px;
         color: var(--text-muted);
-        font-size: 1rem;
+        font-size: 14px;
         pointer-events: none;
-        transition: color 0.2s ease;
+        transition: none;
     }
 
     .form-control-custom {
         width: 100%;
         background: var(--bg-input);
-        border: 1px solid var(--border-color);
+        border: 1px solid var(--border-highlight);
         border-radius: var(--radius-sm);
-        padding: 10px 14px 10px 40px;
-        font-size: 0.88rem;
+        height: 36px;
+        padding: 0 36px;
+        font-size: 13px;
         color: var(--text-main);
-        font-family: 'Inter', sans-serif;
-        transition: var(--transition-fast);
+        font-family: var(--font-sans);
+        transition: none;
     }
 
     .form-control-custom:focus {
         background: var(--bg-input-focus);
-        border-color: var(--color-primary-accent);
+        border-color: var(--color-primary);
         outline: none;
-        box-shadow: 0 0 0 3px var(--color-primary-accent-glow);
+        box-shadow: 0 0 0 2px var(--color-primary-bg);
         color: var(--text-main);
     }
 
     .form-control-custom:focus + .input-icon-prefix,
     .input-wrapper-custom:focus-within .input-icon-prefix {
-        color: var(--color-primary-accent);
+        color: var(--color-primary);
     }
 
     .pw-toggle-btn {
         position: absolute;
-        right: 12px;
+        right: 6px;
+        width: 28px;
+        height: 28px;
         background: transparent;
         border: none;
         color: var(--text-muted);
         cursor: pointer;
-        padding: 4px;
-        font-size: 0.95rem;
-        transition: color 0.2s ease;
+        padding: 0;
+        font-size: 14px;
+        transition: none;
     }
 
     .pw-toggle-btn:hover {
@@ -140,31 +143,32 @@
 
     .btn-auth-submit {
         width: 100%;
-        background: var(--color-primary-accent);
-        color: #0b0f17;
+        background: var(--color-primary);
+        color: var(--text-on-primary);
         font-weight: 600;
-        font-size: 0.9rem;
-        padding: 11px 16px;
+        font-size: 13px;
+        height: 38px;
+        padding: 0 16px;
         border-radius: var(--radius-sm);
         border: none;
         cursor: pointer;
-        transition: var(--transition-fast);
+        transition: none;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
-        margin-top: 24px;
-        box-shadow: 0 4px 14px var(--color-primary-accent-glow);
+        margin-top: 18px;
+        box-shadow: none;
     }
 
     .btn-auth-submit:hover {
-        background: #93c5fd;
-        transform: translateY(-1px);
-        box-shadow: 0 6px 20px var(--color-primary-accent-glow);
+        background: var(--color-primary-hover);
+        transform: none;
+        box-shadow: none;
     }
 
     .btn-auth-submit:active {
-        transform: translateY(0);
+        transform: scale(0.98);
     }
 
     .auth-alert.alert-success {
@@ -174,20 +178,22 @@
     }
     .auth-alert {
         display: none;
-        padding: 10px 14px;
+        padding: 8px 12px;
         border-radius: var(--radius-sm);
-        font-size: 0.8rem;
-        margin-bottom: 18px;
-        border-left: 3.5px solid var(--color-danger);
+        font-size: 12px;
+        line-height: 18px;
+        margin-bottom: 14px;
+        border: 1px solid var(--color-danger-border);
+        border-left: 3px solid var(--color-danger);
         background: var(--color-danger-bg);
         color: var(--color-danger-text);
     }
 
     .auth-footer-badge {
         text-align: center;
-        margin-top: 20px;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.65rem;
+        margin-top: 16px;
+        font-family: var(--font-mono);
+        font-size: 11px;
         color: var(--text-muted);
         display: flex;
         align-items: center;
@@ -199,8 +205,6 @@
 
 {% block content %}
 <div class="auth-container">
-    <div class="auth-glow-orb"></div>
-
     <div class="auth-card">
         <div class="auth-header">
             <div class="auth-logo-badge">
@@ -235,7 +239,7 @@
                             <i id="pw-toggle-icon" class="bi bi-eye"></i>
                         </button>
                     </div>
-                    <div id="caps-hint" class="small text-warning" style="display:none;margin-top:4px;">CapsLock is ON</div>
+                    <div id="caps-hint" style="display:none;margin-top:4px;font-size:11px;line-height:16px;color:var(--color-warning-text);">CapsLock is ON</div>
                 </div>
 
                 <button type="submit" id="btn-submit" class="btn-auth-submit">
@@ -246,7 +250,7 @@
 
             
             <form id="change-password-form" style="display:none" onsubmit="handleChangePasswordSubmit(event)">
-                <div class="auth-alert" id="must-change-note" style="display:block;border-left-color:var(--color-primary-accent);background:rgba(96,165,250,.12);color:var(--text-main)">You must change the default password before continuing.</div>
+                <div class="auth-alert" id="must-change-note" style="display:block;border-color:var(--color-info-border);border-left-color:var(--color-info);background:var(--color-info-bg);color:var(--color-info-text)">You must change the default password before continuing.</div>
                 <div class="input-group-custom"><label class="input-label-custom" for="change-current-password"><span>Current password</span></label><div class="input-wrapper-custom"><i class="bi bi-lock input-icon-prefix"></i><input type="password" id="change-current-password" class="form-control-custom" required autocomplete="current-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-current-password', this)" aria-label="Show/hide password" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
                 <div class="input-group-custom"><label class="input-label-custom" for="change-new-password"><span>New password (at least 6 characters)</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-new-password" class="form-control-custom" required minlength="6" autocomplete="new-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-new-password', this)" aria-label="Show/hide password" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
                 <div class="input-group-custom"><label class="input-label-custom" for="change-confirm-password"><span>Confirm new password</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-confirm-password" class="form-control-custom" required minlength="6" autocomplete="new-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-confirm-password', this)" aria-label="Show/hide password" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
@@ -288,7 +292,7 @@
         const btnText = document.getElementById('btn-text');
 
         alertBox.style.display = 'none';
-        btnText.innerText = 'Verifying...';
+        btnText.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Verifying...';
         submitBtn.disabled = true;
 
         try {
@@ -339,7 +343,7 @@
         const _op = document.getElementById('change-current-password').value;
         if (_np !== _cp) { alertBox.innerText = 'New passwords do not match.'; alertBox.style.display='block'; return; }
         if (_np === _op) { alertBox.innerText = 'New password must differ from current.'; alertBox.style.display='block'; return; }
-        btn.disabled = true; btnText.innerText = 'Changing...';
+        btn.disabled = true; btnText.innerHTML = '<span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Changing...';
         try {
             const resp = await fetch('/api/auth/change_password', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
                 old_password: document.getElementById('change-current-password').value,
