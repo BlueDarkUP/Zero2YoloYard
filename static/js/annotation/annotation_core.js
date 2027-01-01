@@ -490,6 +490,8 @@ class AnnotationCore {
         const reqSeq = ++this._fetchSeq;
         const st = this._getFrameState(reqFrame);
         const startGen = st.editGen;
+        const startAnnotationsJson = JSON.stringify(this.annotations);
+        const isDismissRefetch = Boolean(st.dismissedGen && st.dismissedGen === startGen && st.status === 'clean' && !st.conflictSnapshot);
         // Wait for any in-flight or queued save targeting reqFrame so we never fetch stale server state
         while ((st.status === 'queued' || st.status === 'saving') && (this._savePumpPromise || this._savePromise)) {
             try {
@@ -537,11 +539,9 @@ class AnnotationCore {
                 if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
                     return; // Stale response from a previous frame; ignore
                 }
-                if (st.editGen !== startGen || st.dirtySnapshot !== null) {
+                const hasInFlightMemEdit = (st.loaded || isDismissRefetch) && JSON.stringify(this.annotations) !== startAnnotationsJson;
+                if (st.editGen !== startGen || st.dirtySnapshot !== null || hasInFlightMemEdit) {
                     return; // User edited this frame while GET was in flight; preserve local edits
-                }
-                if (this._loadedAnnotationsJson && st.loaded && JSON.stringify(this.annotations) !== this._loadedAnnotationsJson) {
-                    return; // Preserve unsaved in-memory edits made while refetch was in flight
                 }
                 if (data.annotations === undefined || data.annotations === null) {
                     throw new Error('Missing annotations payload from server');
@@ -602,7 +602,11 @@ class AnnotationCore {
                 if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
                     return;
                 }
-                if (st.editGen !== startGen || st.dirtySnapshot !== null) {
+                const hasInFlightMemEdit = (st.loaded || isDismissRefetch) && JSON.stringify(this.annotations) !== startAnnotationsJson;
+                if (st.editGen !== startGen || st.dirtySnapshot !== null || hasInFlightMemEdit) {
+                    if (typeof window.showToast === 'function') {
+                        window.showToast(`⚠️ Refresh failed for Frame #${reqFrame}; keeping unsaved local edits.`, 3500);
+                    }
                     return; // Never wipe local edits because an earlier GET failed
                 }
                 console.error('[AnnotationCore] 加载标注数据失败:', err);

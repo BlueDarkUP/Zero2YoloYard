@@ -1102,8 +1102,123 @@ console.log(JSON.stringify({ loaded: core._getFrameState(0).loaded }));
         finally:
             shutil.rmtree(tmp_obb_dir, ignore_errors=True)
 
-        # 6. annotation_core.js refetch preserves unsaved in-memory edits
-        js_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'js', 'annotation', 'annotation_core.js')
-        with open(js_path, 'r', encoding='utf-8') as f:
-            js_src = f.read()
-        self.assertIn('Preserve unsaved in-memory edits made while refetch was in flight', js_src)
+        # 6. Behavioral Node vm test: dismissConflict refetch in-flight edit & error preserve local edits
+        out_dismiss = self._run_node_core_script("""
+let resolveFetch;
+sandbox.fetch = () => new Promise(res => { resolveFetch = res; });
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+const st = core._getFrameState(0);
+st.loaded = true;
+st.version = 1;
+st.status = 'conflict';
+st.conflictSnapshot = { annotationsJson: JSON.stringify({ objects: [{ id: 'c1', type: 'bbox', label: 'car', bbox: [0,0,10,10] }], classifications: [] }) };
+core.annotations = { objects: [{ id: 'old', type: 'bbox', label: 'car', bbox: [1,1,5,5] }], classifications: [] };
+core._loadedAnnotationsJson = JSON.stringify(core.annotations);
+
+core.dismissConflict(0); // sets st.loaded = false and starts fetchAnnotations()
+// Simulate user making an in-memory edit WHILE dismissConflict refetch is in flight
+core.annotations.objects.push({ id: 'inflight_edit', type: 'bbox', label: 'car', bbox: [2,2,8,8] });
+resolveFetch({
+  ok: true, status: 200,
+  json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } })
+});
+await new Promise(r => setTimeout(r, 20));
+const keptInThen = core.annotations.objects.some(o => o.id === 'inflight_edit');
+
+// Also test fetchAnnotations 500 error while in-memory edit was made in flight
+let rejectOr500;
+sandbox.fetch = () => new Promise(res => { rejectOr500 = res; });
+core.fetchAnnotations();
+core.annotations.objects.push({ id: 'err_edit', type: 'bbox', label: 'car', bbox: [3,3,9,9] });
+rejectOr500({ ok: false, status: 500, json: async () => ({ success: false, message: 'boom' }) });
+await new Promise(r => setTimeout(r, 20));
+const keptInCatch = core.annotations.objects.some(o => o.id === 'err_edit');
+console.log(JSON.stringify({ keptInThen, keptInCatch }));
+""")
+        self.assertTrue(out_dismiss['keptInThen'], out_dismiss)
+        self.assertTrue(out_dismiss['keptInCatch'], out_dismiss)
+
+    def test_816ea41_residuals_resync_unregistered_dota_folder_types(self):
+        vu = self._mk_video(frames=2, annotation_type='detection')
+        database.add_class_label('car', video_uuid=vu)
+
+        # 1. annotator saves unregistered class -> NOT in class_labels AND NOT in frame_labels, and survives force_resync
+        r_save = self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {
+                'objects': [
+                    {'id': 'o_reg', 'type': 'bbox', 'label': 'car', 'bbox': [5, 5, 25, 25]},
+                    {'id': 'o_unreg', 'type': 'bbox', 'label': 'sneaky_restart', 'bbox': [30, 30, 60, 60]},
+                ],
+                'classifications': []
+            },
+        }, role='annotator')
+        self.assertEqual(r_save.status_code, 200)
+        database.force_resync_all_dataset_labels()
+        self.assertNotIn('sneaky_restart', database.get_all_class_labels(video_uuid=vu))
+        self.assertNotIn('sneaky_restart', database.get_all_class_labels())
+        with database.engine.connect() as conn:
+            fl = {r[0] for r in conn.execute(database.text(
+                "SELECT fl.label_name FROM frame_labels fl JOIN video_frames vf ON fl.frame_id = vf.frame_id WHERE vf.video_uuid = :u"
+            ), {'u': vu})}
+        self.assertIn('car', fl)
+        self.assertNotIn('sneaky_restart', fl)
+
+        # 2. batchTagClusterImages & z2yy_batch_tag_cluster reject unregistered class -> 400
+        r_bt_http = self._post('/api/batchTagClusterImages', {
+            'tag_name': 'bogus_tag_xyz',
+            'target_images': [{'video_uuid': vu, 'frame_number': 1, 'expected_version': 1}],
+        }, role='annotator')
+        self.assertEqual(r_bt_http.status_code, 400)
+        r_bt_agent = self._exec_agent('annotator', 'z2yy_batch_tag_cluster', {
+            'video_uuid': vu, 'class_name': 'bogus_tag_xyz', 'frame_numbers': [1], 'expected_version': 1,
+        })
+        self.assertEqual(r_bt_agent.status_code, 400)
+
+        # 3. deleteClass / addClass empty string video_uuid -> 400; convert frame_number='x' -> 400; createDataset desc=123 -> 400
+        self.assertEqual(self._post('/deleteClass', {'label_name': 'car', 'video_uuid': ''}, role='admin').status_code, 400)
+        self.assertEqual(self._post('/addClass', {'label_name': 'truck', 'video_uuid': ''}, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/convertAnnotationShape', {
+            'video_uuid': vu, 'frame_number': 'x', 'object_id': 'o_reg', 'target_shape': 'polygon', 'expected_version': 2,
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/createDataset', {
+            'description': 123, 'video_uuids': [vu],
+        }, role='admin').status_code, 400)
+
+        # 4. malformed annotations_json ('{not json', '[1,2]', '"hello"') triggers export_warnings in create_dataset_task
+        from PIL import Image
+        Image.new('RGB', (100, 100), color=(10, 20, 30)).save(file_storage.get_frame_path(vu, 0))
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :u AND frame_number = 1"
+            ), {'u': vu, 'aj': '{not json'})
+        ds_uuid = database.create_dataset_entry(unique_desc('bad_json_warn'), [vu], 0, export_format='yolo_v8_detect')
+        self.created_datasets.append(ds_uuid)
+        background_tasks.create_dataset_task(ds_uuid, [vu], 0.0, 0.0, export_format='yolo_v8_detect')
+        ds = database.get_dataset_entity(ds_uuid)
+        self.assertEqual(ds['status'], 'READY')
+        self.assertIn('malformed', (ds.get('status_message') or '').lower())
+
+        # 5. folder_classification missing-media warning & dota meta-only OBB conversion
+        from annotation_model import AnnotationData, AnnotationObject
+        from exporters.classification.folder_class import FolderClassificationExporter
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            fexp = FolderClassificationExporter()
+            fexp.export(
+                tmp_dir,
+                [{'video_uuid': vu, 'frame_number': 99, 'annotations': AnnotationData(classifications=['car'])}],
+                ['car'], eval_percent=0, test_percent=0
+            )
+            self.assertTrue(getattr(fexp, 'last_warnings', []), 'Expected missing-media warning from FolderClassificationExporter')
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        from formats.datumaro_bridge import annotation_object_to_datumaro
+        obb_meta_only = AnnotationObject(
+            id='obb_m', type='obb', label='car',
+            obb={'cx': 50.0, 'cy': 50.0, 'w': 40.0, 'h': 20.0, 'angle_deg': 15.0}
+        )
+        dm_shape = annotation_object_to_datumaro(obb_meta_only, 0, annotation_type='obb')
+        self.assertIsNotNone(dm_shape)

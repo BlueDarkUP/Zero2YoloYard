@@ -2792,6 +2792,8 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
     user = resolve_agent_user(args)
     is_admin = bool(user and user.get("role") == "admin")
     username = user["username"] if user else "agent"
+    if not is_admin and cls not in set(database.get_all_class_labels(video_uuid=v_uuid)) and cls not in set(database.get_all_class_labels()):
+        raise ValueError(f"Class '{cls}' is not registered.")
     updates = []
     for fn in frames:
         fn_int = int(fn)

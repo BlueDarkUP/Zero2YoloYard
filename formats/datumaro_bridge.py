@@ -379,9 +379,24 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         if obj.ellipse.get("rotation"):
             attrs["rotation"] = float(obj.ellipse["rotation"])
         return Ellipse(cx - rx, cy - ry, cx + rx, cy + ry, **common)
-    if obj.type == "obb" and obj.points and len(obj.points) >= 4:
+    if obj.type == "obb":
         import math
-        pts = obj.points[:4]
+        obb_points = obj.points if (obj.points and len(obj.points) >= 4) else None
+        if (
+            not obb_points
+            and isinstance(getattr(obj, "obb", None), dict)
+            and all(k in obj.obb for k in ("cx", "cy", "w", "h"))
+        ):
+            import cv2
+            rect = (
+                (float(obj.obb["cx"]), float(obj.obb["cy"])),
+                (float(obj.obb["w"]), float(obj.obb["h"])),
+                float(obj.obb.get("angle_deg", obj.angle_deg or 0.0)),
+            )
+            box_pts = cv2.boxPoints(rect)
+            obb_points = [[float(p[0]), float(p[1])] for p in box_pts]
+        if obb_points and len(obb_points) >= 4:
+            pts = obb_points[:4]
         obb_meta = obj.obb if isinstance(obj.obb, dict) else {}
         if obb_meta.get("cx") is not None and obb_meta.get("cy") is not None:
             cx, cy = float(obb_meta["cx"]), float(obb_meta["cy"])

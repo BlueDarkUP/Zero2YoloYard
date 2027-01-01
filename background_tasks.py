@@ -1116,7 +1116,10 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 ann_data = None
                 if frame.get('annotations_json') and frame['annotations_json'].strip():
                     try:
-                        parsed = AnnotationData.from_json(frame['annotations_json'])
+                        raw_aj = json.loads(frame['annotations_json'])
+                        if not isinstance(raw_aj, dict):
+                            raise ValueError("annotations_json must be a JSON object")
+                        parsed = AnnotationData.from_dict(raw_aj)
                         dropped_nf = parsed.sanitize_non_finite()
                         if dropped_nf:
                             export_warnings.append(
@@ -1153,12 +1156,36 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                         logging.warning(f"Failed to parse tags for frame {frame.get('frame_number')}: {e}")
 
                 if ann_data and (ann_data.objects or ann_data.classifications):
+                    with database.engine.connect() as _reg_conn:
+                        _reg_labels = {
+                            r[0] for r in _reg_conn.execute(
+                                database.text(
+                                    "SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"
+                                ),
+                                {"vu": video_uuid}
+                            )
+                        }
                     if is_cls_export:
-                        if not ann_data.classifications:
+                        if _reg_labels:
+                            kept_cls = [c for c in (ann_data.classifications or []) if c and c in _reg_labels]
+                            dropped_cls = len([c for c in (ann_data.classifications or []) if c]) - len(kept_cls)
+                            if dropped_cls > 0:
+                                export_warnings.append(
+                                    f"Dropped {dropped_cls} unregistered classification label(s) in {video_uuid[:8]} frame {frame.get('frame_number')}."
+                                )
+                        else:
+                            kept_cls = [c for c in (ann_data.classifications or []) if c]
+                        if not kept_cls:
                             continue
-                        for cls_lbl in ann_data.classifications:
-                            if cls_lbl:
-                                all_labels.add(cls_lbl)
+                        ann_data = AnnotationData(
+                            version=ann_data.version,
+                            objects=ann_data.objects,
+                            classifications=kept_cls,
+                            is_ambiguous=ann_data.is_ambiguous,
+                            frame_attributes=ann_data.frame_attributes,
+                        )
+                        for cls_lbl in kept_cls:
+                            all_labels.add(cls_lbl)
                     else:
                         compat_objs = []
                         for obj in ann_data.objects:
@@ -1169,21 +1196,22 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             if is_obb_export and obj.type not in ('obb', 'bbox', 'polygon'):
                                 continue
                             lbl = str(getattr(obj, 'label', '') or '').strip()
-                            if not lbl:
+                            if not lbl or (_reg_labels and lbl not in _reg_labels):
                                 continue
                             compat_objs.append(obj)
                             all_labels.add(lbl)
                         dropped_compat = len(ann_data.objects) - len(compat_objs)
                         if dropped_compat > 0:
                             export_warnings.append(
-                                f"Dropped {dropped_compat} incompatible/unlabeled object(s) in {video_uuid[:8]} frame {frame.get('frame_number')} for format {export_format}."
+                                f"Dropped {dropped_compat} incompatible/unlabeled/unregistered object(s) in {video_uuid[:8]} frame {frame.get('frame_number')} for format {export_format}."
                             )
                         if not compat_objs and not include_background:
                             continue
+                        kept_cls = [c for c in (ann_data.classifications or []) if c and (not _reg_labels or c in _reg_labels)]
                         ann_data = AnnotationData(
                             version=ann_data.version,
                             objects=compat_objs,
-                            classifications=(ann_data.classifications if is_general_export else []),
+                            classifications=(kept_cls if is_general_export else []),
                             is_ambiguous=ann_data.is_ambiguous,
                             frame_attributes=ann_data.frame_attributes,
                         )

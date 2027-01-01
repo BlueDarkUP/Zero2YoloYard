@@ -47,6 +47,7 @@ class FolderClassificationExporter(BaseExporter):
 
         export_opts = options.get("export_options") or {}
         include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
+        skipped_missing = 0
 
         for split_name, split_frames in splits:
             split_dir = os.path.join(export_dir, split_name)
@@ -60,6 +61,7 @@ class FolderClassificationExporter(BaseExporter):
                 src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
 
                 if not os.path.exists(src_img_path):
+                    skipped_missing += 1
                     continue
 
                 annotations: AnnotationData = frame_info["annotations"]
@@ -106,3 +108,8 @@ class FolderClassificationExporter(BaseExporter):
                 has_files = any(bool(files) for _r, _d, files in os.walk(split_dir))
                 if not has_files:
                     shutil.rmtree(split_dir, ignore_errors=True)
+        self.last_warnings = []
+        if skipped_missing > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_missing} frame(s) with missing image files during folder_classification export."
+            )

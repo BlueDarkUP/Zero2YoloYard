@@ -1659,7 +1659,7 @@ def set_class_sam3_prompt_route():
     class_name = data.get('class_name')
     video_uuid = data.get('video_uuid')
     if isinstance(video_uuid, str) and not video_uuid.strip():
-        video_uuid = None
+        return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
     elif video_uuid is not None and not isinstance(video_uuid, str):
         return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if not isinstance(class_name, str) or not class_name.strip():
@@ -2300,6 +2300,12 @@ def api_simplify_polygon():
 
     if not video_uuid or frame_number is None or not object_id:
         return jsonify({'success': False, 'message': 'video_uuid, frame_number, and object_id are required.'}), 400
+    try:
+        if isinstance(frame_number, bool):
+            raise ValueError('bool')
+        frame_number = int(frame_number)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
 
     try:
         from annotation_model import AnnotationData, simplify_polygon_with_holes
@@ -2372,6 +2378,12 @@ def api_convert_annotation_shape():
 
     if not video_uuid or frame_number is None or not object_id:
         return jsonify({'success': False, 'message': 'video_uuid, frame_number, and object_id are required.'}), 400
+    try:
+        if isinstance(frame_number, bool):
+            raise ValueError('bool')
+        frame_number = int(frame_number)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
 
     try:
         from annotation_model import AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox
@@ -2470,7 +2482,7 @@ def add_class():
     label_name = raw_label.strip()
     video_uuid = data.get('video_uuid')
     if isinstance(video_uuid, str) and not video_uuid.strip():
-        video_uuid = None
+        return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
     elif video_uuid is not None and not isinstance(video_uuid, str):
         return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if video_uuid and not database.get_video_entity(video_uuid):
@@ -2488,8 +2500,13 @@ def delete_class():
         data = {}
     label_name = data.get('label_name')
     video_uuid = data.get('video_uuid')
-    if not label_name:
+    if not isinstance(label_name, str) or not label_name.strip():
         return jsonify({'success': False, 'message': 'Label name is required.'}), 400
+    label_name = label_name.strip()
+    if isinstance(video_uuid, str) and not video_uuid.strip():
+        return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
+    elif video_uuid is not None and not isinstance(video_uuid, str):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     existing = database.get_all_class_labels(video_uuid=video_uuid)
     if label_name not in existing:
         return jsonify({'success': False, 'message': f"Class '{label_name}' not found."}), 404
@@ -3484,10 +3501,13 @@ def batch_tag_cluster_images_route():
         return jsonify({'success': False, 'message': 'target_images must be a non-empty list.'}), 400
     if not tag_name:
         return jsonify({'success': False, 'message': 'tag_name is required.'}), 400
-
     user = get_current_user()
     is_admin = bool(user and user.get('role') == 'admin')
     username = user.get('username') if user else 'anonymous'
+    if not is_admin:
+        all_reg = set(database.get_all_class_labels())
+        if tag_name not in all_reg:
+            return jsonify({'success': False, 'message': f"Class '{tag_name}' is not registered."}), 400
     updates = []
     for item in target_images:
         if not isinstance(item, dict):
@@ -3905,6 +3925,8 @@ def create_dataset():
     if 'multilabel_strategy' in data and 'multilabel_strategy' not in export_options:
         export_options['multilabel_strategy'] = data['multilabel_strategy']
 
+    if not isinstance(desc, str):
+        return jsonify({'success': False, 'message': 'Dataset description must be a string.'}), 400
     is_valid, message = validate_description(desc, [d['description'] for d in database.get_dataset_list()])
     if not is_valid:
         return jsonify({'success': False, 'message': message}), 400
