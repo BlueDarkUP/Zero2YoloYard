@@ -63,8 +63,14 @@ class AnnotationCore {
         this.historyIndex = this.history.length - 1;
         const st = this._getFrameState(this.currentFrame);
         if (this._canvasFrame === this.currentFrame && st.status === 'failed' && st.dirtySnapshot) {
+            const curStr = JSON.stringify(this.annotations);
+            if (curStr !== st.dirtySnapshot.annotationsJson) {
+                // Newer user edit synced via history: it is no longer the failed
+                // conflict-restore snapshot, so restore must not swallow it (P10).
+                st.dirtySnapshot.fromConflictResolution = false;
+            }
             st.editGen += 1;
-            st.dirtySnapshot.annotationsJson = JSON.stringify(this.annotations);
+            st.dirtySnapshot.annotationsJson = curStr;
             st.dirtySnapshot.editGen = st.editGen;
         }
     }
@@ -336,6 +342,7 @@ class AnnotationCore {
             st.loaded = false;
             this._canvasFrame = null;
             this.annotations = { objects: [], classifications: [] };
+            st._notLoadedBaselineJson = JSON.stringify(this.annotations);
             this.updateSidebarList();
             this.render();
         }
@@ -353,13 +360,18 @@ class AnnotationCore {
             const textEl = document.getElementById('conflict-recovery-text');
             if (textEl) {
                 const histCount = Array.isArray(cs.previousMines) ? cs.previousMines.length : 0;
-                const histNote = histCount > 0 ? ` (+${histCount} older)` : '';
+                const droppedNote = cs.droppedPreviousMines > 0 ? ` (${cs.droppedPreviousMines} oldest dropped, history capped at 10)` : '';
+                const histNote = (histCount > 0 ? ` (+${histCount} older)` : '') + droppedNote;
                 textEl.textContent = `Conflict on Frame #${this.currentFrame}: modified by ${cs.lastModifiedBy || 'another user'} (v${cs.serverVersion || '?'}). Your edits are preserved${histNote}.`;
             }
             const histSel = document.getElementById('conflict-history-select');
             if (histSel && histSel.style) {
                 const hist = Array.isArray(cs.previousMines) ? cs.previousMines : [];
                 if (hist.length > 0) {
+                    // Preserve the user's selection across re-renders of the SAME
+                    // conflict; a different conflict starts from Latest.
+                    const prevSel = (this._conflictSelCs === cs) ? histSel.value : '';
+                    this._conflictSelCs = cs;
                     histSel.style.display = 'inline-block';
                     histSel.innerHTML = '';
                     const latestOpt = document.createElement('option');
@@ -372,12 +384,26 @@ class AnnotationCore {
                         opt.textContent = `Older #${idx + 1} (v${item.serverVersion || '?'})`;
                         histSel.appendChild(opt);
                     });
+                    const prevIdx = (prevSel === '' || prevSel === null || prevSel === undefined) ? NaN : Number(prevSel);
+                    histSel.value = (Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < hist.length) ? String(prevIdx) : '';
                 } else {
+                    // No history: hide AND clear, so a stale value from a previous
+                    // conflict cannot turn Restore into a dead button.
                     histSel.style.display = 'none';
+                    histSel.innerHTML = '';
+                    histSel.value = '';
+                    this._conflictSelCs = null;
                 }
             }
         } else {
             banner.style.display = 'none';
+            const histSel = document.getElementById('conflict-history-select');
+            if (histSel && histSel.style) {
+                histSel.style.display = 'none';
+                histSel.innerHTML = '';
+                histSel.value = '';
+            }
+            this._conflictSelCs = null;
         }
     }
 
@@ -410,6 +436,40 @@ class AnnotationCore {
         return this._getFrameState(frameNum).conflictSnapshot || null;
     }
 
+    // Same toast for the same frame/reason at most once per window:
+    // repeated deduped/blocked saves must not spam the user.
+    _toastThrottled(key, message, duration = 3500) {
+        if (typeof window.showToast !== 'function') return;
+        if (!this._toastThrottle) this._toastThrottle = new Map();
+        const now = Date.now();
+        const last = this._toastThrottle.get(key) || 0;
+        if (now - last < 4000) return;
+        this._toastThrottle.set(key, now);
+        window.showToast(message, duration);
+    }
+
+    // Semantic equality of annotation payloads: key order and volatile
+    // server fields (_version etc.) must not make an edit that equals
+    // the server copy look like an unsaved local edit.
+    _annotationsEqualToJson(jsonText) {
+        const canonical = (v) => {
+            if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+            if (v && typeof v === 'object') {
+                const keys = Object.keys(v).filter(k =>
+                    k !== '_version' && k !== '_last_modified_by' &&
+                    k !== '_updated_at_ms').sort();
+                return '{' + keys.map(k =>
+                    JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
+            }
+            return JSON.stringify(v);
+        };
+        try {
+            return canonical(JSON.parse(jsonText)) === canonical(this.annotations);
+        } catch (_e) {
+            return JSON.stringify(this.annotations) === jsonText;
+        }
+    }
+
     dismissConflict(frameNum = this.currentFrame) {
         const st = this._getFrameState(frameNum);
         const hasNewerUserEdit = Boolean(
@@ -432,7 +492,7 @@ class AnnotationCore {
         const hasUnsavedInMemoryEdit = Boolean(
             !hadInFlightRestore && !st.dirtySnapshot &&
             frameNum === this.currentFrame && st.loaded && this._loadedAnnotationsJson &&
-            JSON.stringify(this.annotations) !== this._loadedAnnotationsJson
+            !this._annotationsEqualToJson(this._loadedAnnotationsJson)
         );
         if (hasUnsavedInMemoryEdit) {
             st.conflictSnapshot = null;
@@ -452,8 +512,14 @@ class AnnotationCore {
         st.editGen += 1;
         st.dismissedGen = st.editGen;
         st._preDismissVersion = st.version || this.currentVersion || 1;
+        if (frameNum === this.currentFrame) {
+            st._notLoadedBaselineJson = JSON.stringify(this.annotations);
+        }
         st.conflictSnapshot = null;
         st.dirtySnapshot = null;
+        // Keep Server also discards any edit blocked before the dismiss;
+        // edits made after it stash anew and still replay.
+        st.blockedEditJson = null;
         st.lastError = null;
         st.status = 'clean';
         st.loaded = false;
@@ -486,7 +552,13 @@ class AnnotationCore {
         }
         const isFailedRestore = (st.status === 'failed' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution);
         const hasNewerCanvasAfterFailedRestore = Boolean(
-            isFailedRestore && st.dirtySnapshot && st.editGen > st.dirtySnapshot.editGen
+            isFailedRestore && st.dirtySnapshot && (
+                st.editGen > st.dirtySnapshot.editGen ||
+                // Direct canvas edit after the failed restore, never saved:
+                // canvas diverged from the failed snapshot, do not swallow it.
+                (frameNum === this.currentFrame && this._canvasFrame === frameNum &&
+                 JSON.stringify(this.annotations) !== st.dirtySnapshot.annotationsJson)
+            )
         );
         if (st.status === 'saving' || st.status === 'queued' || (st.status === 'failed' && (!isFailedRestore || hasNewerCanvasAfterFailedRestore))) {
             if (typeof window.showToast === 'function') {
@@ -496,8 +568,12 @@ class AnnotationCore {
         }
         let targetSnap = cs;
         if (historyIndex !== null && historyIndex !== undefined && historyIndex !== '') {
-            const idxNum = typeof historyIndex === 'string' ? Number(historyIndex) : historyIndex;
+            const idxNum = historyIndex; // strict: only an integer number (UI parseInt()s the select value)
             if (!Number.isInteger(idxNum) || !Array.isArray(cs.previousMines) || idxNum < 0 || idxNum >= cs.previousMines.length) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`⚠️ Invalid older-conflict selection on Frame #${frameNum}; pick "Latest conflict" or a listed older version, then Restore again.`, 4000);
+                }
+                this._updateConflictUI();
                 return { success: false, reason: 'invalid_history_index' };
             }
             targetSnap = cs.previousMines[idxNum];
@@ -526,7 +602,10 @@ class AnnotationCore {
             annotationsJson: targetSnap.annotationsJson,
             editGen: st.editGen,
             expectedVersion: st.version ?? this.currentVersion,
-            fromConflictResolution: true
+            fromConflictResolution: true,
+            // Restoring one preserved edit discards all the others
+            // (latest + older history minus the one being restored).
+            discardedConflictCount: Array.isArray(cs.previousMines) ? cs.previousMines.length : 0
         };
         st.dirtySnapshot = snapshot;
         st.status = 'queued';
@@ -550,6 +629,9 @@ class AnnotationCore {
         const st = this._getFrameState(reqFrame);
         const startGen = st.editGen;
         const startAnnotationsJson = JSON.stringify(this.annotations);
+        if (!st.loaded && st._notLoadedBaselineJson === undefined) {
+            st._notLoadedBaselineJson = startAnnotationsJson;
+        }
         const isDismissRefetch = Boolean(st.dismissedGen && st.dismissedGen === startGen && st.status === 'clean' && !st.conflictSnapshot);
         // Wait for any in-flight or queued save targeting reqFrame so we never fetch stale server state
         while ((st.status === 'queued' || st.status === 'saving') && (this._savePumpPromise || this._savePromise)) {
@@ -625,6 +707,10 @@ class AnnotationCore {
                             st.status = 'failed';
                         }
                     }
+                    st.blockedEditJson = null; // preserved via canvas/dirtySnapshot above
+                    if (isDismissRefetch && typeof window.showToast === 'function') {
+                        window.showToast(`⚠️ Frame #${reqFrame}: your edit during Keep Server reload is kept on canvas but not saved; press save to store it manually.`, 5000);
+                    }
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
                 if (data.annotations === undefined || data.annotations === null) {
@@ -648,6 +734,17 @@ class AnnotationCore {
                 if (parsedAnn.classifications.some(c => typeof c !== 'string' || !c.trim())) {
                     throw new Error('Invalid annotations payload: every classification must be a non-empty string');
                 }
+                const serverJson = JSON.stringify(parsedAnn);
+                // Edit blocked while this frame was loading: replay it on top of
+                // the freshly loaded server version instead of discarding it.
+                let replayJson = st.blockedEditJson || null;
+                if (!replayJson && !isDismissRefetch) {
+                    const canvasJson = JSON.stringify(this.annotations);
+                    if (canvasJson !== startAnnotationsJson && canvasJson !== serverJson) {
+                        replayJson = canvasJson;
+                    }
+                }
+                st.blockedEditJson = null;
                 this.annotations = parsedAnn;
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
                 st.version = this.currentVersion;
@@ -676,11 +773,31 @@ class AnnotationCore {
                 }
                 // Reset history stack for this frame
                 this._loadedAnnotationsJson = JSON.stringify(this.annotations);
+                st.lastSavedJson = this._loadedAnnotationsJson;
                 this.history = [JSON.parse(JSON.stringify(this.annotations))];
                 this.historyIndex = 0;
 
                 this.updateSidebarList();
                 this.render();
+                if (replayJson && replayJson !== serverJson) {
+                    try {
+                        const replayAnn = JSON.parse(replayJson);
+                        if (replayAnn && typeof replayAnn === 'object' && !Array.isArray(replayAnn)) {
+                            if (!replayAnn.objects) replayAnn.objects = [];
+                            if (!replayAnn.classifications) replayAnn.classifications = [];
+                            this.annotations = replayAnn;
+                            this._canvasFrame = reqFrame;
+                            this.history.push(JSON.parse(JSON.stringify(replayAnn)));
+                            this.historyIndex = this.history.length - 1;
+                            this.updateSidebarList();
+                            this.render();
+                            if (typeof window.showToast === 'function') {
+                                window.showToast(`✅ Frame #${reqFrame} loaded; saving the edit you made while it was loading.`, 3500);
+                            }
+                            this.saveAnnotations(false);
+                        }
+                    } catch (_e) {}
+                }
             })
             .catch(err => {
                 if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
@@ -707,6 +824,7 @@ class AnnotationCore {
                             st.status = 'failed';
                         }
                     }
+                    st.blockedEditJson = null; // preserved via canvas/dirtySnapshot above
                     if (typeof window.showToast === 'function') {
                         window.showToast(`⚠️ Refresh failed for Frame #${reqFrame}; keeping unsaved local edits.`, 3500);
                     }
@@ -714,6 +832,31 @@ class AnnotationCore {
                 }
                 console.error('[AnnotationCore] 加载标注数据失败:', err);
                 st.loaded = false;
+                // Edit made while loading (blocked save or direct): keep it on
+                // canvas and stashed for replay once a retry load succeeds.
+                const canvasJson = JSON.stringify(this.annotations);
+                if (!st.blockedEditJson && canvasJson !== startAnnotationsJson &&
+                    canvasJson !== st._notLoadedBaselineJson) {
+                    st.blockedEditJson = canvasJson;
+                }
+                if (st.blockedEditJson) {
+                    try {
+                        this.annotations = JSON.parse(st.blockedEditJson);
+                        if (!this.annotations.objects) this.annotations.objects = [];
+                        if (!this.annotations.classifications) this.annotations.classifications = [];
+                    } catch (_e) {
+                        this.annotations = { objects: [], classifications: [] };
+                    }
+                    this.history = [JSON.parse(JSON.stringify(this.annotations))];
+                    this.historyIndex = 0;
+                    this.updateSidebarList();
+                    this.render();
+                    if (typeof window.showToast === 'function') {
+                        const detail = err && err.message ? `: ${err.message}` : '';
+                        window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}; your edit is kept and will be saved once loading succeeds.`, 4500);
+                    }
+                    return;
+                }
                 this.annotations = { objects: [], classifications: [] };
                 this.history = [JSON.parse(JSON.stringify(this.annotations))];
                 this.historyIndex = 0;
@@ -727,27 +870,63 @@ class AnnotationCore {
     }
 
     saveAnnotations(recordHistory = true) {
-        if (recordHistory) {
-            this.saveStateToHistory();
-        }
-        this.updateSidebarList();
         const frameNum = this.currentFrame;
         if (!this._saveQueue) this._saveQueue = new Set();
         if (!this._pendingSaves) this._pendingSaves = new Map();
         if (!this._failedSaves) this._failedSaves = new Map();
         if (!this._conflictSaves) this._conflictSaves = new Map();
         const st = this._getFrameState(frameNum);
+        const contentJson = JSON.stringify(this.annotations);
         const canvasMismatch = (this._canvasFrame !== undefined && this._canvasFrame !== null && this._canvasFrame !== frameNum);
         if (!st.loaded || st.version == null || canvasMismatch) {
-            if (typeof window.showToast === 'function') {
-                window.showToast(`⏳ Frame #${frameNum} is still loading; please wait before saving.`, 3000);
+            // Stash a genuine edit made while the frame is not loaded (first
+            // load / 409 reload / dismiss refetch / GET failure) so it can be
+            // replayed once loading succeeds, instead of being discarded.
+            // Content equal to the window baseline is not a new edit (e.g. an
+            // autosave of the conflicted mine during the 409 reload).
+            let stashed = false;
+            if (!canvasMismatch) {
+                if (contentJson !== st._notLoadedBaselineJson && contentJson !== st.lastSavedJson) {
+                    st.blockedEditJson = contentJson;
+                    stashed = true;
+                } else if (contentJson === st._notLoadedBaselineJson) {
+                    st.blockedEditJson = null;
+                }
             }
+            this._toastThrottled(`frame_not_loaded:${frameNum}:${stashed ? 'kept' : 'wait'}`,
+                stashed
+                    ? `⏳ Frame #${frameNum} is still loading; your edit is kept and will be saved once it loads.`
+                    : `⏳ Frame #${frameNum} is still loading; please wait before saving.`, 3000);
             return Promise.resolve({ success: false, blocked: true, reason: 'frame_not_loaded' });
         }
+        // Dedup: identical content already queued/saving, or already saved and
+        // unchanged since, must not POST again and white-bump the version.
+        if (st.dirtySnapshot && (st.status === 'queued' || st.status === 'saving') &&
+            st.dirtySnapshot.annotationsJson === contentJson) {
+            return (this._isSaving && this._savePumpPromise)
+                ? this._savePumpPromise
+                : Promise.resolve({ success: true, deduped: true, version: st.version });
+        }
+        if (!st.dirtySnapshot && st.status === 'conflict' &&
+            st.lastSavedJson !== undefined && st.lastSavedJson === contentJson) {
+            // Canvas already matches the server, but the preserved conflict
+            // edit is still unresolved: reporting deduped success would lie.
+            this._toastThrottled(`conflict_unresolved:${frameNum}`,
+                `⚠️ Frame #${frameNum} still has an unresolved conflict; Restore My Edits or Keep Server first.`, 4500);
+            return Promise.resolve({ success: false, deduped: true, conflict: true, reason: 'conflict_unresolved', version: st.version });
+        }
+        if (!st.dirtySnapshot && st.status === 'clean' &&
+            st.lastSavedJson !== undefined && st.lastSavedJson === contentJson) {
+            return Promise.resolve({ success: true, deduped: true, version: st.version });
+        }
+        if (recordHistory) {
+            this.saveStateToHistory();
+        }
+        this.updateSidebarList();
         st.editGen += 1;
         const snapshot = {
             frameNumber: frameNum,
-            annotationsJson: JSON.stringify(this.annotations),
+            annotationsJson: contentJson,
             editGen: st.editGen,
             expectedVersion: st.version ?? this.currentVersion
         };
@@ -817,10 +996,12 @@ class AnnotationCore {
                                 this.currentVersion = curVer;
                             }
                         }
+                        let droppedOldestNote = '';
                         if (st.dirtySnapshot) {
                             const prevMines = (st.conflictSnapshot && Array.isArray(st.conflictSnapshot.previousMines))
                                 ? st.conflictSnapshot.previousMines.slice()
                                 : [];
+                            let droppedPreviousMines = (st.conflictSnapshot && st.conflictSnapshot.droppedPreviousMines) || 0;
                             if (st.conflictSnapshot && st.conflictSnapshot.annotationsJson && st.conflictSnapshot.annotationsJson !== st.dirtySnapshot.annotationsJson) {
                                 prevMines.push({
                                     annotationsJson: st.conflictSnapshot.annotationsJson,
@@ -828,7 +1009,11 @@ class AnnotationCore {
                                     serverVersion: st.conflictSnapshot.serverVersion,
                                     lastModifiedBy: st.conflictSnapshot.lastModifiedBy
                                 });
-                                if (prevMines.length > 10) prevMines.shift();
+                                while (prevMines.length > 10) {
+                                    prevMines.shift();
+                                    droppedPreviousMines += 1;
+                                    droppedOldestNote = ` Oldest preserved conflict edit dropped (history capped at 10, ${droppedPreviousMines} dropped so far).`;
+                                }
                             }
                             st.conflictSnapshot = {
                                 frameNumber: saveFrame,
@@ -836,13 +1021,17 @@ class AnnotationCore {
                                 editGen: st.dirtySnapshot.editGen,
                                 serverVersion: curVer || st.version,
                                 lastModifiedBy: modBy,
-                                previousMines: prevMines
+                                previousMines: prevMines,
+                                droppedPreviousMines
                             };
                             this._conflictSaves.set(saveFrame, st.conflictSnapshot);
                         }
                         st.dirtySnapshot = null;
                         st.status = 'conflict';
                         st.loaded = false;
+                        // Canvas still shows the conflicted mine during reload;
+                        // only edits diverging from it count as blocked edits.
+                        st._notLoadedBaselineJson = snapshot.annotationsJson;
                         if (saveFrame === this.currentFrame) {
                             this._canvasFrame = null;
                         }
@@ -850,9 +1039,9 @@ class AnnotationCore {
                         this._failedSaves.delete(saveFrame);
                         this._updateConflictUI();
                         if (typeof window.showToast === 'function') {
-                            window.showToast(msg, 5000);
+                            window.showToast(msg + droppedOldestNote, 5000);
                         } else {
-                            alert(msg);
+                            alert(msg + droppedOldestNote);
                         }
                         if (saveFrame === this.currentFrame) {
                             this.fetchAnnotations();
@@ -876,6 +1065,9 @@ class AnnotationCore {
                         lastResult = { success: false, status: res.status, ...(validObj ? data : {}) };
                         continue;
                     }
+                    if (Array.isArray(data.warnings) && data.warnings.length && typeof window.showToast === 'function') {
+                        window.showToast(`⚠️ ${data.warnings.join(' ')}`, 6000);
+                    }
                     if (data.version) {
                         st.version = data.version;
                         if (this._frameVersions) this._frameVersions.set(saveFrame, data.version);
@@ -884,8 +1076,12 @@ class AnnotationCore {
                         }
                     }
                     st.savedGen = Math.max(st.savedGen, snapshot.editGen);
+                    st.lastSavedJson = snapshot.annotationsJson;
                     if (st.dirtySnapshot && st.dirtySnapshot.editGen > snapshot.editGen) {
                         // A newer edit arrived while this save was in flight; re-queue with bumped version
+                        if (snapshot.discardedConflictCount) {
+                            st.dirtySnapshot.discardedConflictCount = snapshot.discardedConflictCount;
+                        }
                         st.status = 'queued';
                         this._pendingSaves.set(saveFrame, st.dirtySnapshot);
                         this._saveQueue.add(saveFrame);
@@ -895,10 +1091,24 @@ class AnnotationCore {
                         st.lastError = null;
                         this._pendingSaves.delete(saveFrame);
                         this._failedSaves.delete(saveFrame);
-                        // A newer successful save on this same frame supersedes its older conflict snapshot
+                        // A newer successful save on this same frame supersedes its older conflict snapshot.
+                        // That discard (e.g. an edit replayed from the 409 reload
+                        // window) must never be silent: count the mine (unless
+                        // this save IS the mine) plus any older preserved edits.
+                        const supersededCs = st.conflictSnapshot;
                         st.conflictSnapshot = null;
                         this._conflictSaves.delete(saveFrame);
                         this._updateConflictUI();
+                        if (supersededCs && !snapshot.fromConflictResolution && typeof window.showToast === 'function') {
+                            const discarded = (supersededCs.annotationsJson !== snapshot.annotationsJson ? 1 : 0)
+                                + (Array.isArray(supersededCs.previousMines) ? supersededCs.previousMines.length : 0);
+                            if (discarded > 0) {
+                                window.showToast(`⚠️ Saved Frame #${saveFrame}; ${discarded} preserved conflict edit(s) were discarded.`, 5000);
+                            }
+                        }
+                        if (snapshot.discardedConflictCount > 0 && typeof window.showToast === 'function') {
+                            window.showToast(`⚠️ Restored preserved edit on Frame #${saveFrame}; ${snapshot.discardedConflictCount} other preserved conflict edit(s) were discarded.`, 5000);
+                        }
                     }
                     lastResult = data;
                 } catch (err) {

@@ -1052,6 +1052,13 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         augmentation_options = {}
     if export_options is None:
         export_options = {}
+    duplicate_video_count = 0
+    if isinstance(video_uuids, (list, tuple)):
+        # De-duplicate (preserve order) so regenerating an old dataset row
+        # with repeated videos does not export every frame twice.
+        deduped = list(dict.fromkeys(video_uuids))
+        duplicate_video_count = len(video_uuids) - len(deduped)
+        video_uuids = deduped
 
     logging.info(f"Starting dataset creation task for UUID: {dataset_uuid} with format: {export_format}, augmentations: {augmentation_options}, export_options: {export_options}")
     try:
@@ -1066,6 +1073,10 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         frames_to_include = []
         all_labels = set()
         export_warnings = []
+        if duplicate_video_count:
+            export_warnings.append(
+                f"Removed {duplicate_video_count} duplicate video_uuid(s) from the dataset selection."
+            )
 
         # Resolve exporter BEFORE gathering frames so classification formats from both
         # ExporterRegistry and formats registry are detected accurately.
@@ -1164,7 +1175,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 if ann_data and (ann_data.objects or ann_data.classifications):
                     with database.engine.connect() as _reg_conn:
                         _reg_labels = {
-                            r[0] for r in _reg_conn.execute(
+                            str(r[0]).strip() for r in _reg_conn.execute(
                                 database.text(
                                     "SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"
                                 ),

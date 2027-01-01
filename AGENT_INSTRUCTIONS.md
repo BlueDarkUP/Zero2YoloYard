@@ -14,6 +14,7 @@ Your objective is to ingest raw video streams, configure classes and natural lan
 > 1. **Zero Internet Download Waste**: Do not re-download models if local weights exist.
 > 2. **Dataset Analysis Scope**: Dataset distribution analysis (z2yy_get_dataset_analysis) and AI consistency checks (z2yy_check_dataset_consistency) are strictly dedicated to Object Detection (det) and Segmentation (seg) workflows. Classification and pose tasks are rejected.
 > 3. **Executable Compatibility**: All operations must function identically whether running via Python (`python app.py`) or packaged standalone executable (`Zero2YoloYard.exe`).
+> 4. **Optimistic Concurrency (`expected_version`)**: Every annotation write tool requires `expected_version` (the current frame version, a strict integer >= 1). Read it first via `z2yy_get_frame_annotations` / frame version endpoints; multi-frame tools also accept `expected_versions` (per-frame map) to override individual frames, but `expected_version` must still be supplied. Missing/stale versions are rejected (400/409) with zero writes — never retry blindly with a guessed version.
 
 ---
 
@@ -138,7 +139,7 @@ You can communicate with Z2YY through two primary channels:
 ### MODELS TOOLS
 - **`z2yy_list_foundation_models`**: List all built-in foundation models (SAM 2.1 checkpoints, SAM 3, CLIP, GKDT Pose, LocateAnything, GroundingDINO) and their local installation and weight status.
   - Parameters: `none` (Required: `none`)
-- **`z2yy_download_foundation_model`**: Trigger background download of a foundation model checkpoint by ID ('sam2.1_t', 'sam2.1_s', 'sam2.1_b', 'sam2.1_l', 'clip_vit_b32', etc.).
+- **`z2yy_download_foundation_model`**: Trigger background download of a foundation model checkpoint by ID ('sam2_tiny', 'sam2_small', 'sam2_base', 'sam2_large', 'sam3_image', 'clip_b32', 'clip_b16', 'clip_l14', etc.; legacy aliases like 'sam2.1_t' and 'clip_vit_b32' are also accepted).
   - Parameters: `model_id` (Required: `model_id`)
 - **`z2yy_get_model_download_status`**: Check the download progress and status of a foundation model.
   - Parameters: `model_id` (Required: `model_id`)
@@ -166,31 +167,31 @@ You can communicate with Z2YY through two primary channels:
 - **`z2yy_clear_video_annotations`**: Reset and purge all annotation data across all frames of a video.
   - Parameters: `video_uuid` (Required: `video_uuid`)
 ### CLASSES TOOLS
-- **`z2yy_list_classes`**: List all active annotation class labels in the workspace.
-  - Parameters: `none` (Required: `none`)
-- **`z2yy_add_class`**: Create a new annotation class label (e.g. 'car', 'person', 'defect').
-  - Parameters: `class_name` (Required: `class_name`)
-- **`z2yy_delete_class`**: Delete an existing class label from the registry.
-  - Parameters: `class_name` (Required: `class_name`)
+- **`z2yy_list_classes`**: List all active annotation class labels in a project/dataset (or workspace if video_uuid is omitted).
+  - Parameters: `video_uuid` (Required: `none`)
+- **`z2yy_add_class`**: Create a new annotation class label (e.g. 'car', 'person', 'defect') scoped to a project/video_uuid.
+  - Parameters: `class_name, video_uuid` (Required: `class_name`)
+- **`z2yy_delete_class`**: Delete an existing class label from the project registry.
+  - Parameters: `class_name, video_uuid` (Required: `class_name`)
 - **`z2yy_set_class_prompt`**: Configure the SAM 3 / open-vocabulary natural language prompt for a class (e.g. class_name: 'cone', sam3_prompt: 'traffic orange cone'). Essential for zero-shot text auto-labeling.
-  - Parameters: `class_name, sam3_prompt` (Required: `class_name, sam3_prompt`)
-- **`z2yy_list_class_prompts`**: Retrieve all class labels along with their configured open-vocab text prompts.
-  - Parameters: `none` (Required: `none`)
+  - Parameters: `class_name, sam3_prompt, video_uuid` (Required: `class_name, sam3_prompt`)
+- **`z2yy_list_class_prompts`**: Retrieve class labels along with their configured open-vocab text prompts.
+  - Parameters: `video_uuid` (Required: `none`)
 - **`z2yy_save_pose_schema`**: Define or update keypoint names and skeleton connections for a pose estimation class.
-  - Parameters: `class_name, keypoints, skeleton` (Required: `class_name, keypoints`)
-- **`z2yy_get_pose_schemas`**: List all registered pose keypoint schemas across classes.
-  - Parameters: `none` (Required: `none`)
-- **`z2yy_rename_class`**: Rename an existing annotation class label across the workspace, updating the class registry and all existing frame annotations.
-  - Parameters: `old_class_name, new_class_name` (Required: `old_class_name, new_class_name`)
-- **`z2yy_check_class_usage`**: Check how many video frames globally use a specific class label.
-  - Parameters: `class_name` (Required: `class_name`)
+  - Parameters: `class_name, keypoints, skeleton, video_uuid` (Required: `class_name, keypoints`)
+- **`z2yy_get_pose_schemas`**: List registered pose keypoint schemas across classes.
+  - Parameters: `video_uuid` (Required: `none`)
+- **`z2yy_rename_class`**: Rename an existing annotation class label within a project (or workspace if video_uuid is omitted), updating the class registry and existing frame annotations.
+  - Parameters: `old_class_name, new_class_name, video_uuid` (Required: `old_class_name, new_class_name`)
+- **`z2yy_check_class_usage`**: Check how many video frames use a specific class label.
+  - Parameters: `class_name, video_uuid` (Required: `class_name`)
 ### ANNOTATION TOOLS
 - **`z2yy_sam3_text_predict`**: Perform zero-shot open-vocabulary detection & segmentation on a specific video frame using a text prompt. Returns bounding boxes, segmentation masks, and confidence scores.
   - Parameters: `video_uuid, frame_number, text_prompt, confidence` (Required: `video_uuid, frame_number, text_prompt`)
 - **`z2yy_sam_prompt_predict`**: Interactive point-guided or box-guided SAM 2 segmentation on a specific video frame.
   - Parameters: `video_uuid, frame_number, points, point_labels, box` (Required: `video_uuid, frame_number`)
 - **`z2yy_lam_predict`**: Perform LocateAnything multi-modal open-vocabulary object detection on a specific video frame.
-  - Parameters: `video_uuid, frame_number, text_prompt, confidence` (Required: `video_uuid, frame_number, text_prompt`)
+  - Parameters: `video_uuid, frame_number, text_prompt, confidence, point` (Required: `video_uuid, frame_number`)
 - **`z2yy_pose_predict`**: Run GKDT pose estimation on a frame, guided by text description or bounding boxes.
   - Parameters: `video_uuid, frame_number, text_prompt, bbox` (Required: `video_uuid, frame_number`)
 - **`z2yy_batch_apply_class_to_videos`**: AUTONOMOUS MACRO: Automatically runs SAM 3 open-vocabulary detection and segmentation for a given class across entire video(s) in background. Labels all frames matching the class prompt.
@@ -213,26 +214,26 @@ You can communicate with Z2YY through two primary channels:
 ### ANNOTATIONS TOOLS
 - **`z2yy_get_frame_annotations`**: Retrieve all annotations (bounding boxes, polygons, keypoints) on a specific video frame.
   - Parameters: `video_uuid, frame_number` (Required: `video_uuid, frame_number`)
-- **`z2yy_save_frame_annotations`**: Save or overwrite annotations on a specific video frame with structured objects (bboxes, labels, polygons, keypoints).
-  - Parameters: `video_uuid, frame_number, annotations` (Required: `video_uuid, frame_number, annotations`)
+- **`z2yy_save_frame_annotations`**: Save or overwrite annotations on a specific video frame with structured objects (bboxes, labels, polygons, keypoints) and optimistic concurrency control.
+  - Parameters: `video_uuid, frame_number, annotations, expected_version, force` (Required: `video_uuid, frame_number, annotations, expected_version`)
 - **`z2yy_interpolate_bboxes`**: Linearly interpolate bounding box positions for an object between two keyframes across intermediate frames.
-  - Parameters: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name` (Required: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name`)
+  - Parameters: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name, expected_version`)
 - **`z2yy_interpolate_pose_keypoints`**: Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames.
-  - Parameters: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name` (Required: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name`)
+  - Parameters: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name, expected_version`)
 - **`z2yy_interpolate_track_gaps`**: Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.
-  - Parameters: `video_uuid, object_id, start_frame, end_frame` (Required: `video_uuid`)
+  - Parameters: `video_uuid, object_id, start_frame, end_frame, expected_version, expected_versions` (Required: `video_uuid, expected_version`)
 - **`z2yy_simplify_polygon`**: Douglas-Peucker polygon vertex reduction algorithm to optimize high-density polygon annotations while preserving geometric shape.
-  - Parameters: `video_uuid, frame_number, object_id, tolerance` (Required: `video_uuid, frame_number, object_id`)
+  - Parameters: `video_uuid, frame_number, object_id, tolerance, expected_version` (Required: `video_uuid, frame_number, object_id, expected_version`)
 - **`z2yy_convert_annotation_shape`**: Convert between Bounding Box ('bbox') and Polygon ('polygon') geometric representations for an annotation object.
-  - Parameters: `video_uuid, frame_number, object_id, target_shape` (Required: `video_uuid, frame_number, object_id, target_shape`)
+  - Parameters: `video_uuid, frame_number, object_id, target_shape, expected_version` (Required: `video_uuid, frame_number, object_id, target_shape, expected_version`)
 - **`z2yy_add_annotation_object`**: Add or update a single annotation object (bounding box, segmentation polygon, or pose keypoint skeleton) on a specific video frame.
-  - Parameters: `video_uuid, frame_number, type, label, bbox, points, keypoints, object_id` (Required: `video_uuid, frame_number, label`)
+  - Parameters: `video_uuid, frame_number, type, label, bbox, points, holes, keypoints, object_id, expected_version` (Required: `video_uuid, frame_number, label, expected_version`)
 - **`z2yy_delete_annotation_object`**: Remove a specific annotation object by its ID from a video frame.
-  - Parameters: `video_uuid, frame_number, object_id` (Required: `video_uuid, frame_number, object_id`)
+  - Parameters: `video_uuid, frame_number, object_id, expected_version` (Required: `video_uuid, frame_number, object_id, expected_version`)
 - **`z2yy_clear_frame_annotations`**: Clear all annotation objects and classification tags on a specific video frame.
-  - Parameters: `video_uuid, frame_number` (Required: `video_uuid, frame_number`)
+  - Parameters: `video_uuid, frame_number, expected_version` (Required: `video_uuid, frame_number, expected_version`)
 - **`z2yy_set_frame_ambiguous`**: Flag or unflag a video frame as ambiguous (requiring human review or disambiguation).
-  - Parameters: `video_uuid, frame_number, is_ambiguous` (Required: `video_uuid, frame_number`)
+  - Parameters: `video_uuid, frame_number, is_ambiguous, expected_version` (Required: `video_uuid, frame_number, expected_version`)
 - **`z2yy_get_ambiguous_frames`**: List all frame numbers in a video currently flagged as ambiguous.
   - Parameters: `video_uuid` (Required: `video_uuid`)
 ### CLASSIFICATION TOOLS
@@ -241,11 +242,11 @@ You can communicate with Z2YY through two primary channels:
 - **`z2yy_cluster_images`**: Extract visual embeddings and run K-Means clustering across detected objects or frames in a video.
   - Parameters: `video_uuid, k_clusters` (Required: `video_uuid`)
 - **`z2yy_batch_tag_cluster`**: Assign an annotation class label to all frames/objects belonging to a specific visual cluster.
-  - Parameters: `video_uuid, cluster_id, class_name, frame_numbers` (Required: `video_uuid, class_name, frame_numbers`)
+  - Parameters: `video_uuid, cluster_id, class_name, frame_numbers, expected_version, expected_versions` (Required: `video_uuid, class_name, frame_numbers, expected_version`)
 - **`z2yy_set_frame_classifications`**: Set or replace the whole-image classification labels for a specific video frame.
-  - Parameters: `video_uuid, frame_number, classifications` (Required: `video_uuid, frame_number, classifications`)
+  - Parameters: `video_uuid, frame_number, classifications, expected_version` (Required: `video_uuid, frame_number, classifications, expected_version`)
 - **`z2yy_clear_frame_classifications`**: Clear all whole-image classification labels for a specific video frame.
-  - Parameters: `video_uuid, frame_number` (Required: `video_uuid, frame_number`)
+  - Parameters: `video_uuid, frame_number, expected_version` (Required: `video_uuid, frame_number, expected_version`)
 ### TASKS TOOLS
 - **`z2yy_list_tasks`**: List active and pending background tasks across the system.
   - Parameters: `video_uuid` (Required: `none`)
@@ -288,4 +289,3 @@ You can communicate with Z2YY through two primary channels:
   - Parameters: `dataset_uuid` (Required: `dataset_uuid`)
 - **`z2yy_check_dataset_consistency`**: Execute AI consistency check and outlier detection on a dataset using MobileNetV3 semantic centroid and HSV color analysis. Detects mislabeled or anomalous instances. STRICT REQUIREMENT: Only supports Object Detection (det) and Segmentation (seg) datasets; classification and pose tasks are rejected.
   - Parameters: `dataset_uuid, enable_color_check` (Required: `dataset_uuid`)
-

@@ -1,7 +1,9 @@
 import copy
 import json
+import math
 import os
 import logging
+import re
 import shutil
 import threading
 import uuid
@@ -172,21 +174,266 @@ def update_device():
 
 
 def _clamp_float(settings, key, low, high, default):
+    raw = settings.get(key, default)
     try:
-        val = float(settings.get(key, default))
-        if val != val or val in (float('inf'), float('-inf')):
+        if isinstance(raw, bool):
+            raise TypeError('bool is not a number here')
+        val = float(raw)
+        if not math.isfinite(val):
             val = default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         val = default
     settings[key] = max(low, min(high, val))
 
 
 def _clamp_int(settings, key, low, high, default):
+    raw = settings.get(key, default)
     try:
-        val = int(float(settings.get(key, default)))
+        if isinstance(raw, bool):
+            raise TypeError('bool is not a number here')
+        val = int(float(raw))
     except (TypeError, ValueError, OverflowError):
         val = default
     settings[key] = max(low, min(high, val))
+
+
+# Largest integer a JS consumer can round-trip exactly. A bigger int in
+# settings.json parses to Infinity in the browser and stringifies back as
+# null, poisoning every whole-package repost; reject on write, clamp on load.
+MAX_SAFE_INT = 2 ** 53 - 1
+
+_INT_RANGES = {
+    'max_workers': (1, 64), 'torch_num_threads': (0, 256),
+    'batch_tracking_imgsz': (32, 8192), 'batch_tracking_chunk_size': (1, 1000),
+    'max_cache_size': (5, 200), 'clip_kmeans_default_k': (1, 1000),
+    'video_max_resolution': (0, 16384), 'frame_extraction_jpeg_quality': (10, 100),
+    'video_chunk_size': (1, 1024), 'video_jpeg_quality': (1, 100),
+    'video_chunk_cache_mb': (0, 1048576), 'video_disk_cache_mb': (0, 1048576),
+    'video_prefetch_chunks': (0, 64), 'cache_save_interval_seconds': (5, 600),
+    'canvas_line_width': (1, 12), 'canvas_point_radius': (1, 20),
+    'canvas_history_limit': (10, 200), 'qc_kpt_out_of_bounds_px': (0, 500),
+    'export_coord_precision': (0, 12), 'export_safe_workers': (1, 64),
+    'download_timeout_seconds': (1, 86400),
+}
+_FLOAT_RANGES = {
+    'sam_mask_confidence': (0.05, 0.99), 'sam_box_padding': (0.0, 1.0),
+    'batch_tracking_conf': (0.01, 0.99), 'default_preannotation_conf': (0.01, 0.99),
+    'default_confidence': (0.01, 0.99), 'nms_iou_threshold': (0.05, 1.0),
+    'color_veto_threshold': (0.0, 10.0), 'gkdt_kpt_conf_threshold': (0.05, 0.95),
+    'gkdt_bbox_padding': (0.0, 0.50), 'gkdt_soft_argmax_tau': (0.1, 5.0),
+    'canvas_mask_opacity': (0.05, 0.95), 'canvas_zoom_step': (1.02, 1.50),
+    'color_confusion_factor': (0.5, 5.0),
+    'consistency_semantic_threshold': (0.05, 0.95),
+    'consistency_confusion_margin': (0.01, 0.50),
+    'qc_semantic_weight': (0.0, 1.0), 'qc_color_weight': (0.0, 1.0),
+    'qc_cross_class_conf_min': (0.1, 0.95),
+    'default_train_percent': (0.0, 10000.0),
+    'default_eval_percent': (0.0, 10000.0),
+    'default_test_percent': (0.0, 10000.0),
+}
+
+
+# Keys that must never be persisted at the top level / in unknown nesting:
+# prototype-pollution vectors for any JS consumer merging settings into a
+# plain object. Inside class_colors they are legitimate class names (data,
+# not merge keys); the frontend reads/writes that map prototype-safely.
+_DANGEROUS_SETTINGS_KEYS = frozenset({'__proto__', 'constructor', 'prototype'})
+
+
+def _is_dangerous_settings_key(key):
+    return isinstance(key, str) and key.strip() in _DANGEROUS_SETTINGS_KEYS
+
+
+# class_colors values end up as canvas/CSS colours and in an <input
+# type="color"> value; cap length and require a real CSS colour form so a
+# 5000-char junk string cannot persist into settings.json / the page.
+MAX_CLASS_COLOR_LEN = 64
+_NAMED_CLASS_COLORS = frozenset({
+    'black', 'silver', 'gray', 'grey', 'white', 'maroon', 'red', 'purple',
+    'fuchsia', 'green', 'lime', 'olive', 'yellow', 'navy', 'blue', 'teal',
+    'aqua', 'orange', 'pink', 'brown', 'cyan', 'magenta', 'gold', 'violet',
+    'indigo', 'coral', 'salmon', 'khaki', 'beige', 'ivory', 'turquoise',
+    'tan', 'skyblue', 'lavender', 'plum', 'orchid', 'crimson', 'tomato',
+    'steelblue', 'seagreen', 'darkred', 'darkgreen', 'darkblue', 'lightblue',
+    'lightgreen', 'lightgray', 'lightgrey', 'transparent', 'rebeccapurple',
+    'aliceblue','antiquewhite','aquamarine','azure','bisque','blanchedalmond','blueviolet','burlywood','cadetblue','chocolate','cornflowerblue','cornsilk','currentcolor','darkgoldenrod','darkgrey','darkkhaki','darkolivegreen','darkorchid','darksalmon','darkseagreen','darkslateblue','darkslategray','darkslategrey','darkturquoise','darkviolet','dimgrey','dodgerblue','floralwhite','gainsboro','ghostwhite','greenyellow','honeydew','indianred','lavenderblush','lawngreen','lemonchiffon','lightcoral','lightcyan','lightgoldenrodyellow','lightpink','lightsalmon','lightseagreen','lightskyblue','lightslategray','lightslategrey','lightsteelblue','lightyellow','linen','mediumaquamarine','mediumorchid','mediumseagreen','mediumslateblue','mediumspringgreen','mediumturquoise','mediumvioletred','midnightblue','mintcream','mistyrose','moccasin','navajowhite','oldlace','olivedrab','orangered','palegoldenrod','palegreen','paleturquoise','palevioletred','papayawhip','peachpuff','powderblue','rosybrown','saddlebrown','sandybrown','seashell','slateblue','snow','thistle','wheat','whitesmoke','yellowgreen','darkorange', 'forestgreen', 'royalblue', 'hotpink', 'deeppink',
+    'mediumblue', 'springgreen', 'chartreuse', 'goldenrod', 'peru', 'sienna',
+    'slategray', 'slategrey', 'dimgray', 'dimgrey', 'darkgray', 'darkgrey',
+    'firebrick', 'dodgerblue', 'deepskyblue', 'limegreen', 'mediumpurple',
+    'blueviolet', 'darkviolet', 'darkmagenta', 'darkcyan', 'darkkhaki',
+})
+_HEX_COLOR_RE = re.compile(r'#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z')
+_FUNC_COLOR_RE = re.compile(
+    r'(rgb|rgba|hsl|hsla)\(\s*([^()]+?)\s*\)\Z', re.IGNORECASE)
+
+
+def _is_valid_class_color(value):
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v or len(v) > MAX_CLASS_COLOR_LEN:
+        return False
+    if _HEX_COLOR_RE.fullmatch(v):
+        return True
+    if v.lower() in _NAMED_CLASS_COLORS:
+        return True
+    m = _FUNC_COLOR_RE.fullmatch(v)
+    if not m:
+        return False
+    fn = m.group(1).lower()
+    parts = [p for p in re.split(r'[\s,/]+', m.group(2).strip()) if p]
+    if len(parts) not in (3, 4):
+        return False
+    try:
+        if fn in ('rgb', 'rgba'):
+            for p in parts[:3]:
+                if p.endswith('%'):
+                    if not 0 <= float(p[:-1]) <= 100:
+                        return False
+                elif not (p.isdigit() and 0 <= int(p) <= 255):
+                    return False
+        else:  # hsl/hsla: hue degrees, saturation/lightness percents
+            if not 0 <= float(parts[0].removesuffix('deg')) <= 360:
+                return False
+            for p in parts[1:3]:
+                if not p.endswith('%') or not 0 <= float(p[:-1]) <= 100:
+                    return False
+        if len(parts) == 4:
+            alpha = parts[3]
+            if alpha.endswith('%'):
+                return 0 <= float(alpha[:-1]) <= 100
+            return 0 <= float(alpha) <= 1
+    except ValueError:
+        return False
+    return True
+
+
+def _clean_class_colors(value):
+    """(cleaned, changed): keep entries with a non-empty class name and a
+    valid colour, canonicalizing the name like labels."""
+    cleaned = {}
+    changed = False
+    if not isinstance(value, dict):
+        return cleaned, True
+    for k, v in value.items():
+        if isinstance(k, str) and k.strip() and _is_valid_class_color(v):
+            cleaned[k.strip()] = v.strip()
+            if k != k.strip() or v != v.strip():
+                changed = True
+        else:
+            changed = True
+    return cleaned, changed
+
+
+def _settings_value_is_clean(value, depth=0):
+    """True iff value is strict-JSON safe: finite numbers within the JS
+    safe-integer range, no dangerous keys."""
+    if depth > 32:
+        return False
+    if isinstance(value, bool):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, int):
+        return abs(value) <= MAX_SAFE_INT
+    if isinstance(value, dict):
+        return all(
+            isinstance(k, str) and not _is_dangerous_settings_key(k)
+            and _settings_value_is_clean(v, depth + 1)
+            for k, v in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return all(_settings_value_is_clean(v, depth + 1) for v in value)
+    return value is None or isinstance(value, str)
+
+
+def _coerce_known_value(key, value, default):
+    """Repair a known key's value to its default's type. A wrong-typed
+    settings.json (max_workers: "four" / null) used to brick startup at
+    app.py int(); now it falls back to the default (or a lossless coercion
+    for numeric/boolean strings legacy files may carry)."""
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ('true', 'yes', 'on', '1'):
+                return True
+            if low in ('false', 'no', 'off', '0'):
+                return False
+        return default
+    if isinstance(default, int):
+        # max_workers: "auto" is a supported legacy form (app.py resolves it)
+        if key == 'max_workers' and isinstance(value, str) \
+                and value.strip().lower() == 'auto':
+            return 'auto'
+        low, high = _INT_RANGES.get(key, (-MAX_SAFE_INT, MAX_SAFE_INT))
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, int):
+            return max(low, min(high, value))
+        if isinstance(value, float) and math.isfinite(value):
+            return max(low, min(high, int(value)))
+        if isinstance(value, str):
+            try:
+                num = float(value.strip())
+            except ValueError:
+                return default
+            if math.isfinite(num):
+                return max(low, min(high, int(num)))
+        return default
+    if isinstance(default, float):
+        low, high = _FLOAT_RANGES.get(key, (-1e15, 1e15))
+        if isinstance(value, bool):
+            return default
+        if isinstance(value, (int, float)):
+            try:
+                num = float(value)
+            except OverflowError:
+                return default
+            return max(low, min(high, num)) if math.isfinite(num) else default
+        if isinstance(value, str):
+            try:
+                num = float(value.strip())
+            except ValueError:
+                return default
+            return max(low, min(high, num)) if math.isfinite(num) else default
+        return default
+    if isinstance(default, str):
+        return value if isinstance(value, str) else default
+    return copy.deepcopy(default)
+
+
+def _clean_loaded_settings(settings):
+    """Drop/repair anything that would make settings.json / GET /api/settings
+    emit illegal JSON, carry a dangerous top-level key, or brick startup, so
+    a pre-existing bad file self-heals. Unknown scalar custom keys are kept
+    (huge ints clamped to the JS safe range); unknown dict/list/null values
+    are dropped. Known keys are coerced to their default's type/range.
+    class_colors keys are class names: constructor/__proto__/prototype are
+    kept, whitespace-canonicalized like labels."""
+    cleaned = {}
+    for key, value in settings.items():
+        if not isinstance(key, str) or _is_dangerous_settings_key(key):
+            continue
+        if key in DEFAULT_SETTINGS:
+            default = DEFAULT_SETTINGS[key]
+            if isinstance(default, dict):
+                if isinstance(value, dict):
+                    cleaned[key] = _clean_class_colors(value)[0]
+                else:
+                    cleaned[key] = copy.deepcopy(default)
+            else:
+                cleaned[key] = _coerce_known_value(key, value, default)
+        elif isinstance(value, bool) or isinstance(value, str):
+            cleaned[key] = value
+        elif isinstance(value, int):
+            cleaned[key] = max(-MAX_SAFE_INT, min(MAX_SAFE_INT, value))
+        elif isinstance(value, float) and math.isfinite(value):
+            cleaned[key] = value
+    return cleaned
 
 
 def sanitize_settings(settings):
@@ -196,6 +443,7 @@ def sanitize_settings(settings):
     """
     if not isinstance(settings, dict):
         return copy.deepcopy(DEFAULT_SETTINGS)
+    settings = _clean_loaded_settings(settings)
 
     # 1. 递归补全缺失键（深拷贝防止污染 DEFAULT_SETTINGS）
     for k, v in DEFAULT_SETTINGS.items():
@@ -251,13 +499,22 @@ def sanitize_settings(settings):
     _clamp_float(settings, "gkdt_bbox_padding", 0.0, 0.50, 0.20)
     _clamp_float(settings, "gkdt_soft_argmax_tau", 0.1, 5.0, 1.0)
 
+    # Every remaining known numeric key gets its range clamp too (huge
+    # values must not survive sanitize); max_workers "auto" is preserved.
+    for _k, (_lo, _hi) in _INT_RANGES.items():
+        if _k == 'max_workers' and settings.get(_k) == 'auto':
+            continue
+        _clamp_int(settings, _k, _lo, _hi, DEFAULT_SETTINGS[_k])
+    for _k, (_lo, _hi) in _FLOAT_RANGES.items():
+        _clamp_float(settings, _k, _lo, _hi, DEFAULT_SETTINGS[_k])
+
     # 数据切分比例安全归一化
     try:
         train_p = max(0.0, float(settings.get("default_train_percent", 70.0)))
         eval_p = max(0.0, float(settings.get("default_eval_percent", 20.0)))
         test_p = max(0.0, float(settings.get("default_test_percent", 10.0)))
         total_p = train_p + eval_p + test_p
-        if total_p <= 0 or total_p != total_p:
+        if total_p <= 0 or not math.isfinite(total_p):
             settings["default_train_percent"] = 70.0
             settings["default_eval_percent"] = 20.0
             settings["default_test_percent"] = 10.0
@@ -265,12 +522,206 @@ def sanitize_settings(settings):
             settings["default_train_percent"] = round((train_p / total_p) * 100.0, 1)
             settings["default_eval_percent"] = round((eval_p / total_p) * 100.0, 1)
             settings["default_test_percent"] = round(100.0 - settings["default_train_percent"] - settings["default_eval_percent"], 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         settings["default_train_percent"] = 70.0
         settings["default_eval_percent"] = 20.0
         settings["default_test_percent"] = 10.0
 
     return settings
+
+
+def validate_settings_delta(delta):
+    """Return an error message if a settings update payload is malformed, else None.
+
+    Known keys must carry the same JSON type as their default (bool/int/float/
+    str/dict); a wrong-typed value used to be silently clamped/stored while the
+    API reported success. Unknown keys with a scalar value are kept (custom
+    keys are an existing feature), but unknown dict/list/null values are
+    rejected: a nested {"x": 1e999} used to slip past the top-level finite
+    check and persist Infinity into settings.json, making GET /api/settings
+    emit illegal JSON. Dangerous keys (__proto__/constructor/prototype) are
+    rejected at any depth except as class_colors class names, as is the
+    agent-style wrapper key 'settings'. Non-finite numbers and integers
+    beyond the JS safe range are rejected at any depth for every key."""
+    if not isinstance(delta, dict) or not delta:
+        return "Settings payload must be a non-empty JSON object."
+    if "settings" in delta:
+        return "Invalid settings payload: send setting keys directly, not wrapped in 'settings'."
+    for key, value in delta.items():
+        if not isinstance(key, str) or not key.strip():
+            return f"Invalid settings key: {key!r}."
+        if _is_dangerous_settings_key(key):
+            return f"Invalid settings key: {key!r} is not allowed."
+        if key == 'class_colors':
+            # Keys are class names (constructor/__proto__/prototype are
+            # legitimate labels); only the str->str shape is enforced.
+            if not isinstance(value, dict):
+                return f"Invalid value for '{key}': must be an object."
+            if any(not isinstance(k, str) or not k.strip()
+                   or not _is_valid_class_color(v) for k, v in value.items()):
+                return (f"Invalid value for '{key}': class names must be "
+                        f"non-empty strings and colors must be CSS colors "
+                        f"of at most {MAX_CLASS_COLOR_LEN} characters.")
+            continue
+        if not _settings_value_is_clean(value):
+            return (f"Invalid value for '{key}': non-finite numbers, "
+                    f"integers beyond the safe range, and dangerous keys "
+                    f"are not allowed at any depth.")
+        if key not in DEFAULT_SETTINGS:
+            if value is None or isinstance(value, (dict, list, tuple)):
+                return (f"Invalid value for '{key}': unknown settings keys "
+                        f"must carry a scalar (string/number/boolean) value.")
+            continue
+        default = DEFAULT_SETTINGS[key]
+        if isinstance(default, bool):
+            if not isinstance(value, bool):
+                return f"Invalid value for '{key}': must be a boolean."
+        elif isinstance(default, int):
+            # max_workers comes from a <select>: "auto"/"8" strings are the
+            # UI's native form and sanitize coerces them deterministically.
+            if key == 'max_workers' and isinstance(value, str) and (
+                    value.strip().lower() == 'auto'
+                    or (value.strip().lstrip('+-').isdigit() and len(value.strip().lstrip('+-')) <= 15)):
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                return f"Invalid value for '{key}': must be an integer."
+        elif isinstance(default, float):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return f"Invalid value for '{key}': must be a number."
+        elif isinstance(default, str):
+            if not isinstance(value, str):
+                return f"Invalid value for '{key}': must be a string."
+        elif isinstance(default, dict):
+            if not isinstance(value, dict):
+                return f"Invalid value for '{key}': must be an object."
+            if any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
+                return f"Invalid value for '{key}': keys and values must be strings."
+    return None
+
+
+def _try_coerce_known_value(key, value):
+    """Import-time repair of one known key. Returns (ok, value, coerced):
+    a strictly valid value passes untouched; a legacy form with an
+    unambiguous meaning (bool/numeric strings, integral float for an int
+    key, class_colors with some bad entries) is coerced; anything else
+    (null, 'four' for an int, a number for a string key, huge/non-finite)
+    is not ok and the caller drops just that key, keeping the current
+    value instead of resetting it to the factory default."""
+    if key == 'class_colors':
+        if not isinstance(value, dict):
+            return False, None, False
+        cleaned, changed = _clean_class_colors(value)
+        if value and not cleaned:
+            return False, None, False
+        return True, cleaned, changed
+    if validate_settings_delta({key: value}) is None:
+        return True, value, False
+    default = DEFAULT_SETTINGS[key]
+    if isinstance(default, bool):
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and value in (0, 1):
+            return True, bool(value), True
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ('true', 'yes', 'on', '1'):
+                return True, True, True
+            if low in ('false', 'no', 'off', '0'):
+                return True, False, True
+        return False, None, False
+    if isinstance(default, int):
+        num = None
+        if isinstance(value, float) and math.isfinite(value):
+            num = value
+        elif isinstance(value, str):
+            try:
+                num = float(value.strip())
+            except ValueError:
+                num = None
+        if num is not None and math.isfinite(num) \
+                and num == int(num) and abs(num) <= MAX_SAFE_INT:
+            return True, int(num), True
+        return False, None, False
+    if isinstance(default, float):
+        if isinstance(value, str):
+            try:
+                num = float(value.strip())
+            except ValueError:
+                return False, None, False
+            if math.isfinite(num):
+                return True, num, True
+        return False, None, False
+    return False, None, False
+
+
+def migrate_import_settings(data):
+    """Compatibility migration for old settings backups, per key: unknown
+    keys with nested/null/non-finite/huge values and known keys whose value
+    cannot be coerced are dropped and reported; coercible legacy known
+    values are repaired and reported; good keys always apply (one bad key
+    no longer rejects the whole backup). A sole {'settings': {...}}
+    wrapper from old exports is unwrapped.
+    Returns (cleaned, dropped, coerced)."""
+    if isinstance(data, dict) and set(data) == {'settings'} \
+            and isinstance(data['settings'], dict):
+        data = data['settings']
+    cleaned = {}
+    dropped = []
+    coerced = []
+    if not isinstance(data, dict):
+        return cleaned, dropped, coerced
+    for key, value in data.items():
+        if not isinstance(key, str) or not key.strip() \
+                or _is_dangerous_settings_key(key):
+            dropped.append(str(key))
+        elif key in DEFAULT_SETTINGS:
+            ok, repaired, was_coerced = _try_coerce_known_value(key, value)
+            if not ok:
+                dropped.append(key)
+            else:
+                cleaned[key] = repaired
+                if was_coerced:
+                    coerced.append(key)
+        elif value is not None and not isinstance(value, (dict, list, tuple)) \
+                and _settings_value_is_clean(value):
+            cleaned[key] = value
+        else:
+            dropped.append(key)
+    return cleaned, dropped, coerced
+
+
+def import_settings_migrated(data):
+    """Import an old backup via migrate_import_settings.
+    Returns (ok, updated_settings, dropped_keys, coerced_keys, error)."""
+    cleaned, dropped, coerced = migrate_import_settings(data)
+    if not cleaned:
+        return False, {}, dropped, coerced, (
+            'No importable settings keys found'
+            + (f" (dropped incompatible keys: {', '.join(dropped)})." if dropped else '.'))
+    err = validate_settings_delta(cleaned)
+    if err:
+        return False, {}, dropped, coerced, err
+    ok, _old, updated = update_settings(cleaned)
+    if not ok:
+        return False, {}, dropped, coerced, 'Failed to save imported settings.'
+    return True, updated, dropped, coerced, None
+
+
+def strip_null_known_keys(delta):
+    """Per-key null handling for the strict update path: the settings UI
+    sends null for an emptied numeric field (parseFloat('') -> NaN -> JSON
+    null), which used to reject the whole package. Drop just those known
+    keys (current values are kept) and report them; unknown nulls and
+    other wrong types stay strict. Returns (cleaned, dropped_null_keys)."""
+    if not isinstance(delta, dict):
+        return delta, []
+    cleaned = {}
+    dropped = []
+    for key, value in delta.items():
+        if value is None:
+            dropped.append(key)
+        else:
+            cleaned[key] = value
+    return cleaned, dropped
 
 
 def load_settings():
@@ -283,10 +734,19 @@ def load_settings():
         try:
             with open(SETTINGS_FILE, 'r', encoding='utf-8') as f:
                 settings = json.load(f)
-            return sanitize_settings(settings)
+            sanitized = sanitize_settings(settings)
+            # Self-heal a pre-existing bad file (non-finite / dangerous /
+            # unknown nested values, or a non-object payload): rewrite it as
+            # strict JSON so the poison does not survive a restart.
+            if not isinstance(settings, dict) or _clean_loaded_settings(settings) != settings:
+                logging.warning("Settings file contained invalid entries; rewriting healed settings.")
+                save_settings(sanitized, overwrite=True)
+            return sanitized
         except (json.JSONDecodeError, IOError) as e:
             logging.error(f"Failed to load settings file: {e}. Returning default settings.")
-            return copy.deepcopy(DEFAULT_SETTINGS)
+            healed = copy.deepcopy(DEFAULT_SETTINGS)
+            save_settings(healed, overwrite=True)
+            return healed
 
 
 def save_settings(settings_data, overwrite=False):
@@ -309,10 +769,10 @@ def save_settings(settings_data, overwrite=False):
                     pass
             sanitized = sanitize_settings(data_to_write)
             with open(tmp_file, 'w', encoding='utf-8') as f:
-                json.dump(sanitized, f, indent=4, ensure_ascii=False)
+                json.dump(sanitized, f, indent=4, ensure_ascii=False, allow_nan=False)
             os.replace(tmp_file, SETTINGS_FILE)
             return True
-        except IOError as e:
+        except (IOError, ValueError) as e:
             logging.error(f"Failed to save settings file: {e}")
             if os.path.exists(tmp_file):
                 try:
@@ -324,8 +784,9 @@ def save_settings(settings_data, overwrite=False):
 
 def update_settings(delta):
     """Atomically read-merge-sanitize-write a partial settings dict under _settings_lock."""
-    if not isinstance(delta, dict):
-        logging.warning("update_settings rejected non-dict payload.")
+    err = validate_settings_delta(delta)
+    if err:
+        logging.warning(f"update_settings rejected invalid payload: {err}")
         return False, {}, {}
     with _settings_lock:
         tmp_file = f"{SETTINGS_FILE}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
@@ -343,10 +804,10 @@ def update_settings(delta):
             merged.update(delta)
             new_settings = sanitize_settings(merged)
             with open(tmp_file, 'w', encoding='utf-8') as f:
-                json.dump(new_settings, f, indent=4, ensure_ascii=False)
+                json.dump(new_settings, f, indent=4, ensure_ascii=False, allow_nan=False)
             os.replace(tmp_file, SETTINGS_FILE)
             return True, old_settings, new_settings
-        except IOError as e:
+        except (IOError, ValueError) as e:
             logging.error(f"Failed to update settings file: {e}")
             if os.path.exists(tmp_file):
                 try:

@@ -106,7 +106,7 @@ def convert_text_to_rects_and_labels(bboxes_text):
                 continue
 
             rect_str = parts[:4]
-            label = parts[4]
+            label = parts[4].strip() if isinstance(parts[4], str) else parts[4]
             object_id = parts[5] if len(parts) > 5 else None
 
             coords_float = np.array(rect_str, dtype=float)

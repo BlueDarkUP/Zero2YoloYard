@@ -253,16 +253,23 @@ const vm = require('vm');
 const code = fs.readFileSync({json.dumps(core_path)}, 'utf8');
 const elements = {{}};
 function makeEl(id) {{
-  return {{
-    id, style: {{ display: 'none' }}, textContent: '', innerHTML: '',
-    width: 128, height: 96,
+  const el = {{
+    id, style: {{ display: 'none' }}, textContent: '',
+    width: 128, height: 96, children: [],
     parentElement: {{ addEventListener: () => {{}} }},
     getBoundingClientRect: () => ({{ left: 0, top: 0, width: 128, height: 96 }}),
     getContext: () => ({{ clearRect: () => {{}}, save: () => {{}}, restore: () => {{}}, translate: () => {{}}, scale: () => {{}}, drawImage: () => {{}}, beginPath: () => {{}}, rect: () => {{}}, stroke: () => {{}}, fill: () => {{}}, fillText: () => {{}}, measureText: () => ({{ width: 10 }}), setLineDash: () => {{}} }}),
     querySelector: () => null, querySelectorAll: () => [],
-    appendChild: () => {{}},
+    appendChild: (c) => {{ el.children.push(c); if (el.children.length === 1 && el._isSelect) el._value = c.value; return c; }},
     addEventListener: () => {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}
   }};
+  let html = '';
+  Object.defineProperty(el, 'innerHTML', {{ get: () => html, set: (v) => {{ html = v; if (v === '') {{ el.children = []; if (el._isSelect) el._value = ''; }} }} }});
+  if (id === 'conflict-history-select') {{
+    el._isSelect = true; el._value = '';
+    Object.defineProperty(el, 'value', {{ get: () => el._value, set: (v) => {{ el._value = el.children.some(c => c.value === v) ? v : ''; }} }});
+  }} else {{ el.value = ''; }}
+  return el;
 }}
 const sandbox = {{
   console, setTimeout, clearTimeout, Promise, Set, Map, Array, Object, JSON, Math, Error, Number, Boolean, String,
@@ -1479,3 +1486,93 @@ console.log(JSON.stringify({
         finally:
             shutil.rmtree(dota_dir, ignore_errors=True)
             shutil.rmtree(yobb_dir, ignore_errors=True)
+
+    def test_frontend_conflict_select_p10_blocked_replay_and_save_dedup(self):
+        out = self._run_node_core_script("""
+const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
+const ann = id => ({ objects: [{ id, type: 'bbox', label: 'car', bbox: [1,1,2,2] }], classifications: [] });
+let posts = []; let ver = 5;
+sandbox.fetch = async (url, opts) => {
+  const body = JSON.parse(opts.body); posts.push(body); ver += 1;
+  return { ok: true, status: 200, json: async () => ({ success: true, version: ver }) };
+};
+const postIds = () => posts.map(p => JSON.parse(p.annotations_json).objects.map(o => o.id).join(','));
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+const setupConflict = (latestId, histIds) => {
+  const st = core._getFrameState(0);
+  st.loaded = true; st.version = ver; st.status = 'conflict'; core.currentFrame = 0; core._canvasFrame = 0;
+  core.annotations = ann('srv');
+  st.conflictSnapshot = { frameNumber: 0, annotationsJson: JSON.stringify(ann(latestId)), editGen: 3, serverVersion: ver, lastModifiedBy: 'bob',
+    previousMines: histIds.map((id, i) => ({ annotationsJson: JSON.stringify(ann(id)), editGen: i + 1, serverVersion: 3 + i, lastModifiedBy: 'bob' })) };
+  core._updateConflictUI();
+  return st;
+};
+const clickRestore = () => {
+  const sel = sandbox.__elements['conflict-history-select'];
+  return core.restoreConflictEdits(core.currentFrame, (sel && sel.value !== '') ? parseInt(sel.value, 10) : null);
+};
+// Re-render preserves selection; restore POSTs the selected older mine.
+setupConflict('mine2', ['mine1']);
+const sel = sandbox.__elements['conflict-history-select'];
+sel.value = '0';
+core._updateConflictUI();
+const selAfterRerender = sel.value;
+await clickRestore();
+// Next conflict without history: hidden select must not keep stale value.
+setupConflict('mine3', []);
+const selHiddenValue = sel.value;
+await clickRestore();
+const postsAfterSelect = postIds();
+// Invalid historyIndex: toast, zero POST.
+setupConflict('mine2', ['mine1']);
+sandbox.__toasts.length = 0;
+const invalidRes = await core.restoreConflictEdits(0, 99);
+const invalidToast = sandbox.__toasts.some(t => /invalid/i.test(t));
+// P10: new edit synced via saveStateToHistory after failed restore is not swallowed.
+const st = setupConflict('mine', []);
+st.status = 'failed';
+st.dirtySnapshot = { frameNumber: 0, annotationsJson: JSON.stringify(ann('mine')), editGen: st.editGen, expectedVersion: ver, fromConflictResolution: true };
+core.annotations = ann('newEdit');
+core.saveStateToHistory();
+const postsBeforeP10 = posts.length;
+const p10Res = await core.restoreConflictEdits(0);
+const p10Canvas = core.annotations.objects.map(o => o.id);
+// Blocked first-frame edit replays after load; duplicate saves dedup.
+posts = []; ver = 1;
+let releaseGet = null;
+sandbox.fetch = (url, opts) => {
+  if (url.startsWith('/getFrameAnnotations')) {
+    return new Promise(res => { releaseGet = () => res({ ok: true, status: 200, json: async () => ({ success: true, version: 1, annotations: ann('a') }) }); });
+  }
+  const body = JSON.parse(opts.body); posts.push(body); ver += 1;
+  return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true, version: ver }) });
+};
+const core2 = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core2.loadFrame(0); await tick(2);
+core2.annotations = ann('x');
+const blocked = await core2.saveAnnotations(false);
+releaseGet(); await tick(12);
+await core2.saveAnnotations(false); await core2.saveAnnotations(false);
+core2.annotations = ann('y');
+const p1 = core2.saveAnnotations(false); const p2 = core2.saveAnnotations(false);
+await Promise.all([p1, p2]); await tick(4);
+console.log(JSON.stringify({
+  selAfterRerender, selHiddenValue, postsAfterSelect,
+  invalidReason: invalidRes && invalidRes.reason, invalidToast,
+  p10Blocked: Boolean(p10Res && p10Res.blocked), p10Canvas,
+  p10Posts: postsBeforeP10,
+  blockedReason: blocked && blocked.reason,
+  replayPosts: postIds(),
+  replayExpected: posts.length ? posts[0].expected_version : null
+}));
+""")
+        self.assertEqual(out['selAfterRerender'], '0', out)
+        self.assertEqual(out['selHiddenValue'], '', out)
+        self.assertEqual(out['postsAfterSelect'], ['mine1', 'mine3'], out)
+        self.assertEqual(out['invalidReason'], 'invalid_history_index', out)
+        self.assertTrue(out['invalidToast'], out)
+        self.assertTrue(out['p10Blocked'], out)
+        self.assertEqual(out['p10Canvas'], ['newEdit'], out)
+        self.assertEqual(out['blockedReason'], 'frame_not_loaded', out)
+        self.assertEqual(out['replayPosts'], ['x', 'y'], out)
+        self.assertEqual(out['replayExpected'], 1, out)

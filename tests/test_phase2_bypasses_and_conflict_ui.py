@@ -295,7 +295,10 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
 })();
 """
         out = self._run_node(script)
-        self.assertEqual(out['postCount'], 1)
+        # Blocked during reload, then replayed once ext loads (its POST 409s
+        # again in this mock, so the conflict snapshot is recreated and the
+        # canvas reloads ext instead of silently discarding the edit).
+        self.assertEqual(out['postCount'], 2)
         self.assertTrue(bool(out['blocked']))
         self.assertEqual(out['loadedIds'], ['ext_obj'])
         self.assertTrue(out['hasConflict'])

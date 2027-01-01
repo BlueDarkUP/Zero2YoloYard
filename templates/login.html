@@ -274,6 +274,14 @@
                 </button>
             </form>
 
+            
+            <form id="change-password-form" style="display:none" onsubmit="handleChangePasswordSubmit(event)">
+                <div class="auth-alert" id="must-change-note" style="display:block;border-left-color:var(--color-primary-accent);background:rgba(96,165,250,.12);color:var(--text-main)">You must change the default password before continuing.</div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-current-password"><span>Current password</span></label><div class="input-wrapper-custom"><i class="bi bi-lock input-icon-prefix"></i><input type="password" id="change-current-password" class="form-control-custom" required autocomplete="current-password"></div></div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-new-password"><span>New password (at least 6 characters)</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-new-password" class="form-control-custom" required minlength="6" autocomplete="new-password"></div></div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-confirm-password"><span>Confirm new password</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-confirm-password" class="form-control-custom" required minlength="6" autocomplete="new-password"></div></div>
+                <button type="submit" id="btn-change-submit" class="btn-auth-submit"><span id="btn-change-text">Change password and continue</span><i class="bi bi-arrow-right"></i></button>
+            </form>
             <div class="auth-footer-badge">
                 <i class="bi bi-shield-check text-success"></i>
                 <span>ENTERPRISE RBAC &amp; AUDIT TRAIL ACTIVE</span>
@@ -315,10 +323,14 @@
             });
             const data = await resp.json();
 
+            if (data.success && data.must_change_password) {
+                showChangePasswordForm(password);
+                return;
+            }
             if (data.success) {
                 btnText.innerText = 'Redirecting...';
                 const urlParams = new URLSearchParams(window.location.search);
-                const nextUrl = urlParams.get('next') || '/';
+                const _n = urlParams.get('next') || '/'; const nextUrl = (/^\/(?![\\/])/.test(_n) && !/[\\\u0000-\u0020]/.test(_n)) ? _n : '/';
                 window.location.href = nextUrl;
             } else {
                 alertBox.innerText = data.message || 'Authentication failed.';
@@ -333,5 +345,47 @@
             submitBtn.disabled = false;
         }
     }
+
+    function showChangePasswordForm(currentPassword) {
+        document.getElementById('login-form').style.display = 'none';
+        document.getElementById('change-password-form').style.display = 'block';
+        if (currentPassword) document.getElementById('change-current-password').value = currentPassword;
+        document.getElementById('change-new-password').focus();
+    }
+    async function handleChangePasswordSubmit(e) {
+        e.preventDefault();
+        const alertBox = document.getElementById('auth-alert');
+        const btn = document.getElementById('btn-change-submit');
+        const btnText = document.getElementById('btn-change-text');
+        alertBox.style.display = 'none'; btn.disabled = true; btnText.innerText = 'Changing...';
+        try {
+            const resp = await fetch('/api/auth/change_password', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+                old_password: document.getElementById('change-current-password').value,
+                new_password: document.getElementById('change-new-password').value,
+                confirm_password: document.getElementById('change-confirm-password').value})});
+            const data = await resp.json();
+            if (data.success) {
+                const _n = new URLSearchParams(window.location.search).get('next') || '/'; const nextUrl = (/^\/(?![\\/])/.test(_n) && !/[\\\u0000-\u0020]/.test(_n)) ? _n : '/';
+                window.location.href = nextUrl;
+            } else {
+                alertBox.innerText = data.message || 'Password change failed.';
+                alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = 'Change password and continue';
+            }
+        } catch (err) {
+            alertBox.innerText = 'Network error or server unavailable.';
+            alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = 'Change password and continue';
+        }
+    }
+    // Arriving via the must_change_password redirect: if already signed in, go
+    // straight to the change form instead of looping through login again.
+    (async function () {
+        const params = new URLSearchParams(window.location.search);
+        if (!params.get('must_change_password')) return;
+        try {
+            const resp = await fetch('/api/auth/me');
+            const data = await resp.json();
+            if (data.success && data.user && data.user.must_change_password) showChangePasswordForm('');
+        } catch (err) { /* fall back to normal login form */ }
+    })();
 </script>
 {% endblock %}

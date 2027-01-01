@@ -1166,7 +1166,8 @@
         "required": [
           "video_uuid",
           "frame_number",
-          "annotations"
+          "annotations",
+          "expected_version"
         ]
       }
     }
@@ -1214,7 +1215,8 @@
           "end_frame",
           "start_bbox",
           "end_bbox",
-          "class_name"
+          "class_name",
+          "expected_version"
         ]
       }
     }
@@ -1260,7 +1262,8 @@
           "end_frame",
           "start_keypoints",
           "end_keypoints",
-          "class_name"
+          "class_name",
+          "expected_version"
         ]
       }
     }
@@ -1299,7 +1302,8 @@
           }
         },
         "required": [
-          "video_uuid"
+          "video_uuid",
+          "expected_version"
         ]
       }
     }
@@ -1643,7 +1647,8 @@
         "required": [
           "video_uuid",
           "class_name",
-          "frame_numbers"
+          "frame_numbers",
+          "expected_version"
         ]
       }
     }

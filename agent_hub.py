@@ -207,6 +207,47 @@ def require_role(user: Optional[Dict[str, Any]], *allowed_roles: str) -> Dict[st
 
 
 # ==============================================================================
+# BOGUS-TARGET GUARDS (no fake success / empty success for nonexistent targets)
+# ==============================================================================
+
+def _require_video(video_uuid):
+    """Return the stripped uuid of an existing video or raise ValueError."""
+    if not isinstance(video_uuid, str) or not video_uuid.strip():
+        raise ValueError("video_uuid is required and must be a non-empty string.")
+    vu = video_uuid.strip()
+    if not database.get_video_entity(vu):
+        raise ValueError(f"Video '{vu}' not found.")
+    return vu
+
+
+def _optional_video(args, key="video_uuid"):
+    """None when the optional scope is omitted; an explicitly supplied scope
+    must name an existing video (empty string is not a silent global scope)."""
+    if key not in args or args.get(key) is None:
+        return None
+    return _require_video(args.get(key))
+
+
+def _require_frame(video_uuid, frame_number):
+    if isinstance(frame_number, bool) or not isinstance(frame_number, int):
+        raise ValueError("frame_number is required and must be an integer.")
+    if not database.get_frame_row(video_uuid, frame_number):
+        raise ValueError(f"Frame {frame_number} not found for video '{video_uuid}'.")
+    return frame_number
+
+
+def _require_version_info(args):
+    """A no-op write (e.g. track gaps with no gap) must still carry version
+    info; otherwise it is indistinguishable from a fake success."""
+    exp_map = args.get("expected_versions")
+    if isinstance(exp_map, dict) and exp_map:
+        for v in exp_map.values():
+            parse_strict_expected_version(v, required=True)
+        return
+    parse_strict_expected_version(args.get("expected_version"), required=True)
+
+
+# ==============================================================================
 # CATEGORY 0: AUTHENTICATION & MULTI-USER ACCESS
 # ==============================================================================
 
@@ -560,16 +601,32 @@ def handle_get_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_update_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     updates = args.get("settings", {})
-    current = settings_manager.load_settings()
-    current.update(updates)
-    settings_manager.save_settings(current)
+    # Known-key null (emptied UI field) drops per key, rest still applies.
+    updates, dropped_null = settings_manager.strip_null_known_keys(updates)
+    if not updates:
+        raise ValueError(
+            "No valid settings keys provided"
+            + (f" (dropped null key(s): {', '.join(dropped_null)})."
+               if dropped_null else "."))
+    err = settings_manager.validate_settings_delta(updates)
+    if err:
+        raise ValueError(err)
+    ok, _old, _new = settings_manager.update_settings(updates)
+    if not ok:
+        raise ValueError("Failed to save settings.")
     if "mobilenet_model_name" in updates:
         try:
             import ai_models
             ai_models.clear_mobilenet_qc_cache()
         except Exception:
             pass
-    return {"success": True, "updated_keys": list(updates.keys())}
+    result = {"success": True, "updated_keys": list(updates.keys())}
+    if dropped_null:
+        result["dropped_settings_keys"] = dropped_null
+        result["warnings"] = [
+            "Ignored empty (null) value(s), keeping current setting(s) "
+            "for: " + ", ".join(dropped_null) + "."]
+    return result
 
 @register_tool(
     name="z2yy_reset_settings",
@@ -615,8 +672,25 @@ def handle_export_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_import_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     new_settings = args.get("settings", {})
-    success = settings_manager.save_settings(new_settings)
-    return {"success": success, "settings": settings_manager.load_settings()}
+    # Old backups migrate per key: incompatible dropped, legacy coerced.
+    ok, updated, dropped, coerced, err = settings_manager.import_settings_migrated(new_settings)
+    if not ok:
+        raise ValueError(err)
+    result = {"success": True, "settings": updated}
+    warnings = []
+    if dropped:
+        result["dropped_settings_keys"] = dropped
+        warnings.append(
+            "Dropped incompatible settings key(s) from the imported "
+            "backup (current values kept): " + ", ".join(dropped) + ".")
+    if coerced:
+        result["coerced_settings_keys"] = coerced
+        warnings.append(
+            "Coerced legacy settings value(s) from the imported backup "
+            "for key(s): " + ", ".join(coerced) + ".")
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 @register_tool(
@@ -762,7 +836,10 @@ def handle_download_foundation_model(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"model_id": {"type": "string"}, "status": {"type": "string"}}}
 )
 def handle_get_model_download_status(args: Dict[str, Any]) -> Dict[str, Any]:
-    model_id = args.get("model_id")
+    model_id = local_model_manager.resolve_model_id(args.get("model_id"))
+    known = {m["id"] for m in local_model_manager.get_model_registry()}
+    if model_id not in known:
+        raise ValueError(f"Model '{args.get('model_id')}' not found in registry.")
     status = local_model_manager.get_download_status(model_id)
     return {"model_id": model_id, "download_status": status}
 
@@ -1114,7 +1191,7 @@ def handle_import_frames(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"frames": {"type": "array"}, "total_frames": {"type": "integer"}}}
 )
 def handle_get_video_frames(args: Dict[str, Any]) -> Dict[str, Any]:
-    v_uuid = args.get("video_uuid")
+    v_uuid = _require_video(args.get("video_uuid"))
     raw_frames = database.get_video_frames(v_uuid)
     frames_meta = []
     for f in raw_frames:
@@ -1200,7 +1277,7 @@ def handle_clear_video_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"labels": {"type": "array"}}}
 )
 def handle_list_classes(args: Dict[str, Any]) -> Dict[str, Any]:
-    vu = (args.get("video_uuid") or "").strip() or None
+    vu = _optional_video(args)
     labels = database.get_all_class_labels(video_uuid=vu)
     return {"labels": labels}
 
@@ -1299,7 +1376,7 @@ def handle_set_class_prompt(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"classes": {"type": "array"}}}
 )
 def handle_list_class_prompts(args: Dict[str, Any]) -> Dict[str, Any]:
-    vu = (args.get("video_uuid") or "").strip() or None
+    vu = _optional_video(args)
     prompts = database.get_all_class_labels_with_prompts(video_uuid=vu)
     normalized = [
         {"class_name": c["label_name"], "label_name": c["label_name"], "sam3_prompt": c.get("sam3_prompt")}
@@ -1354,7 +1431,7 @@ def handle_save_pose_schema(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"schemas": {"type": "object"}}}
 )
 def handle_get_pose_schemas(args: Dict[str, Any]) -> Dict[str, Any]:
-    vu = (args.get("video_uuid") or "").strip() or None
+    vu = _optional_video(args)
     schemas = database.get_all_class_keypoint_schemas(video_uuid=vu)
     return {"schemas": schemas}
 
@@ -1518,10 +1595,20 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "usage_count": {"type": "integer"}}}
 )
 def handle_check_class_usage(args: Dict[str, Any]) -> Dict[str, Any]:
-    c_name = args.get("class_name", "").strip()
-    vu = (args.get("video_uuid") or "").strip() or None
+    raw_name = args.get("class_name")
+    c_name = raw_name.strip() if isinstance(raw_name, str) else ""
+    vu = _optional_video(args)
     if not c_name:
         raise ValueError("class_name is required.")
+    with database.engine.connect() as _conn:
+        if vu:
+            _reg = {r[0] for r in _conn.execute(
+                database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                {"vu": vu})}
+        else:
+            _reg = {r[0] for r in _conn.execute(database.text("SELECT DISTINCT label_name FROM class_labels"))}
+    if c_name not in _reg:
+        raise ValueError(f"Class '{c_name}' not found.")
     with database.engine.connect() as conn:
         if vu:
             count = conn.execute(
@@ -1940,7 +2027,9 @@ def handle_start_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_retrieve_tracked_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
     t_uuid = args.get("tracker_uuid")
-    session = background_tasks.tracking_sessions.get(t_uuid, {})
+    session = background_tasks.tracking_sessions.get(t_uuid)
+    if not session:
+        raise ValueError(f"Tracking session '{t_uuid}' not found.")
     results = session.get('results', {})
     return {"tracker_uuid": t_uuid, "session": session, "bboxes": results}
 
@@ -1960,7 +2049,8 @@ def handle_retrieve_tracked_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_stop_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
     t_uuid = args.get("tracker_uuid")
-    background_tasks.stop_tracking(t_uuid)
+    if not background_tasks.stop_tracking(t_uuid):
+        raise ValueError(f"Tracking session '{t_uuid}' not found.")
     return {"success": True, "tracker_uuid": t_uuid}
 
 @register_tool(
@@ -1981,12 +2071,18 @@ def handle_stop_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_sam2_track_video(args: Dict[str, Any]) -> Dict[str, Any]:
     import threading
-    v_uuid = args.get("video_uuid")
-    start_f = int(args.get("start_frame"))
-    end_f = int(args.get("end_frame"))
+    v_uuid = _require_video(args.get("video_uuid"))
+    start_f = args.get("start_frame")
+    end_f = args.get("end_frame")
+    if isinstance(start_f, bool) or not isinstance(start_f, int) or isinstance(end_f, bool) or not isinstance(end_f, int):
+        raise ValueError("start_frame and end_frame must be integers.")
+    if start_f < 0 or end_f < start_f:
+        raise ValueError("Invalid frame segment: require 0 <= start_frame <= end_frame.")
+    _require_frame(v_uuid, start_f)
+    _require_frame(v_uuid, end_f)
     bboxes_text = args.get("init_bboxes_text")
-    if not v_uuid or not database.get_video_entity(v_uuid):
-        raise ValueError(f"Video '{v_uuid}' not found.")
+    if not isinstance(bboxes_text, str) or not bboxes_text.strip():
+        raise ValueError("init_bboxes_text is required.")
 
     tracker_uuid = str(uuid.uuid4())
     threading.Thread(
@@ -2017,8 +2113,8 @@ def handle_sam2_track_video(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"annotations": {"type": "object"}}}
 )
 def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
-    v_uuid = args.get("video_uuid")
-    f_num = int(args.get("frame_number"))
+    v_uuid = _require_video(args.get("video_uuid"))
+    f_num = _require_frame(v_uuid, args.get("frame_number"))
     data = database.get_frame_annotations(v_uuid, f_num)
     return {"video_uuid": v_uuid, "frame_number": f_num, "annotations": data or {"objects": []}}
 
@@ -2033,6 +2129,14 @@ def _resolve_agent_expected_version(args: Dict[str, Any], video_uuid: str, frame
         if str(frame_number) in exp_map:
             return parse_strict_expected_version(exp_map[str(frame_number)], required=True)
     return parse_strict_expected_version(args.get("expected_version"), required=True)
+
+
+def _warning_fields(res):
+    """Pick warning fields out of a database result so class
+    auto-registration / blocked registration is never silent."""
+    if not isinstance(res, dict):
+        return {}
+    return {k: res[k] for k in ('warnings', 'newly_registered_classes', 'skipped_unregistered_classes') if res.get(k)}
 
 
 def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent", auto_register_classes=False):
@@ -2072,7 +2176,7 @@ def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="ag
                 "description": "Force overwrite regardless of version conflict (default false)."
             }
         },
-        "required": ["video_uuid", "frame_number", "annotations"]
+        "required": ["video_uuid", "frame_number", "annotations", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "version": {"type": "integer"}}}
 )
@@ -2111,7 +2215,8 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
         "video_uuid": v_uuid,
         "frame_number": f_num,
         "version": res.get("version", 1) if isinstance(res, dict) else 1,
-        "last_modified_by": username
+        "last_modified_by": username,
+        **_warning_fields(res),
     }
 
 
@@ -2131,7 +2236,7 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid", "start_frame", "end_frame", "start_bbox", "end_bbox", "class_name"]
+        "required": ["video_uuid", "start_frame", "end_frame", "start_bbox", "end_bbox", "class_name", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "interpolated_frames": {"type": "integer"}}}
 )
@@ -2171,15 +2276,17 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
         updates.append((v_uuid, curr_f, exp_ver, _mut_bbox))
 
     is_admin = bool(user and user.get("role") == "admin")
+    batch_res = {}
     if updates:
         batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Interpolation failed.")
         interpolated = batch_res.get("updated_count", 0)
     else:
+        _require_version_info(args)
         interpolated = 0
 
-    return {"success": True, "interpolated_frames": interpolated}
+    return {"success": True, "interpolated_frames": interpolated, **_warning_fields(batch_res)}
 
 
 @register_tool(
@@ -2198,7 +2305,7 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid", "start_frame", "end_frame", "start_keypoints", "end_keypoints", "class_name"]
+        "required": ["video_uuid", "start_frame", "end_frame", "start_keypoints", "end_keypoints", "class_name", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2242,12 +2349,15 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
         updates.append((v_uuid, curr_f, exp_ver, _mut_kp))
 
     is_admin = bool(user and user.get("role") == "admin")
+    batch_res = {}
     if updates:
         batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Pose interpolation failed.")
+    else:
+        _require_version_info(args)
 
-    return {"success": True, "interpolated_frames": max(0, total - 1)}
+    return {"success": True, "interpolated_frames": max(0, total - 1), **_warning_fields(batch_res)}
 
 
 @register_tool(
@@ -2264,7 +2374,7 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid"]
+        "required": ["video_uuid", "expected_version"]
     },
     returns={
         "type": "object",
@@ -2277,7 +2387,7 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 )
 def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
-    video_uuid = args.get("video_uuid")
+    video_uuid = _require_video(args.get("video_uuid"))
     object_id = args.get("object_id")
     start_frame = args.get("start_frame")
     end_frame = args.get("end_frame")
@@ -2370,6 +2480,7 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
                 tracks_touched.add(oid)
 
     is_admin = bool(user and user.get("role") == "admin")
+    batch_res = {}
     if updates:
         batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
@@ -2377,6 +2488,7 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
         total_interpolated = batch_res.get("updated_count", 0)
         tracks_interpolated = len(tracks_touched)
     else:
+        _require_version_info(args)
         total_interpolated = 0
         tracks_interpolated = 0
 
@@ -2384,7 +2496,8 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
         "success": True,
         "interpolated_frames_count": total_interpolated,
         "tracks_count": tracks_interpolated,
-        "message": f"Interpolated {total_interpolated} frames across {tracks_interpolated} tracks."
+        "message": f"Interpolated {total_interpolated} frames across {tracks_interpolated} tracks.",
+        **_warning_fields(batch_res),
     }
 
 
@@ -2439,10 +2552,11 @@ def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
     target.points = simplified
     target.polygon = simplified
     target.holes = simplified_holes
-    _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
+    save_res = _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
 
     return {
         "success": True,
+        **_warning_fields(save_res),
         "original_points_count": orig_len,
         "simplified_points_count": len(simplified),
         "reduction_percent": round((1.0 - len(simplified) / max(1, orig_len)) * 100.0, 1),
@@ -2516,12 +2630,13 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raise ValueError("target_shape must be 'bbox' or 'polygon'.")
 
-    _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
+    save_res = _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
 
     return {
         "success": True,
         "object_id": oid,
-        "new_shape": target_shape
+        "new_shape": target_shape,
+        **_warning_fields(save_res)
     }
 
 
@@ -2582,8 +2697,8 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     user = resolve_agent_user(args)
     is_admin = bool(user and user.get("role") == "admin")
     username = user["username"] if user else "agent"
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
-    return {"success": True, "object_id": obj_id, "video_uuid": v_uuid, "frame_number": f_num}
+    save_res = _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
+    return {"success": True, "object_id": obj_id, "video_uuid": v_uuid, "frame_number": f_num, **_warning_fields(save_res)}
 
 
 @register_tool(
@@ -2620,8 +2735,8 @@ def handle_delete_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     deleted = len(ann_dict["objects"]) < initial_len
     if not deleted:
         raise ValueError(f"Object '{obj_id}' not found in frame {f_num}.")
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=exp_ver)
-    return {"success": True, "deleted": True, "object_id": obj_id}
+    save_res = _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=exp_ver)
+    return {"success": True, "deleted": True, "object_id": obj_id, **_warning_fields(save_res)}
 
 
 @register_tool(
@@ -2670,8 +2785,8 @@ def handle_set_frame_ambiguous(args: Dict[str, Any]) -> Dict[str, Any]:
 
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["is_ambiguous"] = is_amb
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
-    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "is_ambiguous": is_amb}
+    save_res = _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
+    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "is_ambiguous": is_amb, **_warning_fields(save_res)}
 
 
 @register_tool(
@@ -2688,7 +2803,7 @@ def handle_set_frame_ambiguous(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"ambiguous_frames": {"type": "array"}, "count": {"type": "integer"}}}
 )
 def handle_get_ambiguous_frames(args: Dict[str, Any]) -> Dict[str, Any]:
-    v_uuid = args.get("video_uuid")
+    v_uuid = _require_video(args.get("video_uuid"))
     frames = database.get_video_frames(v_uuid)
     ambiguous = []
     for f in frames:
@@ -2761,8 +2876,8 @@ def handle_clip_zero_shot(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"clusters": {"type": "object"}}}
 )
 def handle_cluster_images(args: Dict[str, Any]) -> Dict[str, Any]:
+    v_uuid = _require_video(args.get("video_uuid"))
     import clip_model
-    v_uuid = args.get("video_uuid")
     k = int(args.get("k_clusters", 8))
     clusters = clip_model.cluster_video_objects(v_uuid, k)
     return {"video_uuid": v_uuid, "clusters": clusters}
@@ -2782,7 +2897,7 @@ def handle_cluster_images(args: Dict[str, Any]) -> Dict[str, Any]:
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for target frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid", "class_name", "frame_numbers"]
+        "required": ["video_uuid", "class_name", "frame_numbers", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2815,10 +2930,10 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
 
         updates.append((v_uuid, fn_int, exp_ver, _mut_bt))
 
-    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, always_report_skipped=True)
     if not batch_res.get("success"):
         raise ValueError(batch_res.get("message") or "Batch tag failed.")
-    return {"success": True, "tagged_count": batch_res.get("updated_count", 0), "class_name": cls}
+    return {"success": True, "tagged_count": batch_res.get("updated_count", 0), "class_name": cls, **_warning_fields(batch_res)}
 
 @register_tool(
     name="z2yy_set_frame_classifications",
@@ -2846,8 +2961,8 @@ def handle_set_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
     username = user["username"] if user else "agent"
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["classifications"] = list(dict.fromkeys(classes))
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
-    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "classifications": ann_dict["classifications"]}
+    save_res = _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
+    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "classifications": ann_dict["classifications"], **_warning_fields(save_res)}
 
 
 @register_tool(
@@ -2870,8 +2985,8 @@ def handle_clear_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
     f_num = int(args.get("frame_number"))
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["classifications"] = []
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
-    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num}
+    save_res = _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
+    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, **_warning_fields(save_res)}
 
 
 
@@ -2892,7 +3007,7 @@ def handle_clear_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"tasks": {"type": "array"}}}
 )
 def handle_list_tasks(args: Dict[str, Any]) -> Dict[str, Any]:
-    v_uuid = args.get("video_uuid")
+    v_uuid = _optional_video(args)
     if v_uuid:
         tasks = database.get_tasks_for_video(v_uuid)
     else:
@@ -2939,7 +3054,7 @@ def handle_get_task_status(args: Dict[str, Any]) -> Dict[str, Any]:
             "message": video_ent.get("status_message") if video_ent else None,
         }
 
-    return {"task_uuid": t_uuid, "status": "UNKNOWN_OR_COMPLETED"}
+    raise ValueError(f"Task '{t_uuid}' not found.")
 
 
 @register_tool(
@@ -3104,6 +3219,8 @@ def handle_get_task_review_history(args: Dict[str, Any]) -> Dict[str, Any]:
     task_uuid = args.get("task_uuid")
     limit = int(args.get("limit", 50))
     history = database.get_review_logs(task_uuid=task_uuid, limit=limit)
+    if task_uuid and not history and not database.get_task_entity(task_uuid):
+        raise ValueError(f"Task '{task_uuid}' not found.")
     return {
         "history": history,
         "count": len(history)
@@ -3206,6 +3323,9 @@ def handle_create_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("description is required.")
     if not video_uuids:
         raise ValueError("video_uuids list cannot be empty.")
+    deduped_video_uuids = list(dict.fromkeys(video_uuids))
+    duplicate_count = len(video_uuids) - len(deduped_video_uuids)
+    video_uuids = deduped_video_uuids
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
@@ -3221,7 +3341,7 @@ def handle_create_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
         name=f"AgentDataset-{dataset_uuid[:6]}"
     ).start()
 
-    return {
+    resp = {
         "success": True,
         "dataset_uuid": dataset_uuid,
         "description": desc,
@@ -3229,6 +3349,10 @@ def handle_create_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
         "status": "PROCESSING",
         "message": "Dataset compilation queued in background. Check status via z2yy_get_dataset_info."
     }
+    if duplicate_count:
+        resp["warnings"] = [f"Removed {duplicate_count} duplicate video_uuid(s) from the dataset selection."]
+        resp["duplicate_video_uuids_removed"] = duplicate_count
+    return resp
 
 
 @register_tool(
@@ -3368,7 +3492,7 @@ def handle_download_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
     returns={"type": "object", "properties": {"matching_datasets": {"type": "array"}}}
 )
 def handle_datasets_containing_video(args: Dict[str, Any]) -> Dict[str, Any]:
-    v_uuid = args.get("video_uuid")
+    v_uuid = _require_video(args.get("video_uuid"))
     matching = []
     for ds in database.get_dataset_list():
         try:
@@ -3952,6 +4076,7 @@ Your objective is to ingest raw video streams, configure classes and natural lan
 > 1. **Zero Internet Download Waste**: Do not re-download models if local weights exist.
 > 2. **Dataset Analysis Scope**: Dataset distribution analysis (z2yy_get_dataset_analysis) and AI consistency checks (z2yy_check_dataset_consistency) are strictly dedicated to Object Detection (det) and Segmentation (seg) workflows. Classification and pose tasks are rejected.
 > 3. **Executable Compatibility**: All operations must function identically whether running via Python (`python app.py`) or packaged standalone executable (`Zero2YoloYard.exe`).
+> 4. **Optimistic Concurrency (`expected_version`)**: Every annotation write tool requires `expected_version` (the current frame version, a strict integer >= 1). Read it first via `z2yy_get_frame_annotations` / frame version endpoints; multi-frame tools also accept `expected_versions` (per-frame map) to override individual frames, but `expected_version` must still be supplied. Missing/stale versions are rejected (400/409) with zero writes — never retry blindly with a guessed version.
 
 ---
 

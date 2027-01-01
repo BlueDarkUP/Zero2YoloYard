@@ -48,6 +48,29 @@ class FolderClassificationExporter(BaseExporter):
         export_opts = options.get("export_options") or {}
         include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
         skipped_missing = 0
+        skipped_unlabeled = 0
+        multilabel_truncated = 0
+        multilabel_skipped = 0
+        duplicate_overwrites = 0
+        written_paths = set()
+        renamed_classes = set()
+        unknown_classes = set()
+        known_classes = set(class_list or [])
+
+        def _copy(src, dst):
+            nonlocal duplicate_overwrites
+            if dst in written_paths:
+                duplicate_overwrites += 1
+            written_paths.add(dst)
+            shutil.copy(src, dst)
+
+        def _target_cls(tag):
+            sanitized = _sanitize_class_name(tag)
+            if sanitized != tag:
+                renamed_classes.add(f"{tag} -> {sanitized}")
+            if known_classes and tag not in known_classes:
+                unknown_classes.add(tag)
+            return sanitized
 
         for split_name, split_frames in splits:
             split_dir = os.path.join(export_dir, split_name)
@@ -69,36 +92,39 @@ class FolderClassificationExporter(BaseExporter):
 
                 if not tags:
                     if include_unlabeled:
-                        shutil.copy(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
+                        _copy(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
                     else:
+                        skipped_unlabeled += 1
                         continue
                 elif len(tags) == 1:
-                    target_cls = _sanitize_class_name(tags[0])
+                    target_cls = _target_cls(tags[0])
                     target_dir = os.path.join(split_dir, target_cls)
                     os.makedirs(target_dir, exist_ok=True)
-                    shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                    _copy(src_img_path, os.path.join(target_dir, base_name))
                 else:
                     # Multi-label (>1 tags)
                     if multilabel_strategy == "first":
-                        target_cls = _sanitize_class_name(tags[0])
+                        multilabel_truncated += 1
+                        target_cls = _target_cls(tags[0])
                         target_dir = os.path.join(split_dir, target_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                        _copy(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
-                        composite_cls = "+".join(_sanitize_class_name(t) for t in sorted_tags)
+                        composite_cls = "+".join(_target_cls(t) for t in sorted_tags)
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                        _copy(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "skip":
                         # Skip image with multiple labels entirely
+                        multilabel_skipped += 1
                         continue
                     elif multilabel_strategy == "duplicate":
                         # Legacy behavior: copy into each label directory
-                        for target_cls in tags:
-                            target_dir = os.path.join(split_dir, _sanitize_class_name(target_cls))
+                        for tag in tags:
+                            target_dir = os.path.join(split_dir, _target_cls(tag))
                             os.makedirs(target_dir, exist_ok=True)
-                            shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                            _copy(src_img_path, os.path.join(target_dir, base_name))
 
         # Only remove completely empty split directories; keep all class subdirs inside
         # non-empty splits so class-to-index mapping stays aligned across train/val/test.
@@ -112,4 +138,34 @@ class FolderClassificationExporter(BaseExporter):
         if skipped_missing > 0:
             self.last_warnings.append(
                 f"Skipped {skipped_missing} frame(s) with missing image files during folder_classification export."
+            )
+        if skipped_unlabeled > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_unlabeled} unlabeled frame(s) during folder_classification export "
+                "(include_unlabeled is off)."
+            )
+        if multilabel_truncated > 0:
+            self.last_warnings.append(
+                f"{multilabel_truncated} multi-label frame(s) exported under only their first label "
+                "during folder_classification export (multilabel_strategy='first'); other labels were dropped."
+            )
+        if multilabel_skipped > 0:
+            self.last_warnings.append(
+                f"Skipped {multilabel_skipped} multi-label frame(s) during folder_classification export "
+                "(multilabel_strategy='skip')."
+            )
+        if duplicate_overwrites > 0:
+            self.last_warnings.append(
+                f"{duplicate_overwrites} duplicate frame(s) overwrote an earlier exported file "
+                "during folder_classification export."
+            )
+        if renamed_classes:
+            self.last_warnings.append(
+                "Class name(s) sanitized for folder names during folder_classification export: "
+                + ", ".join(sorted(renamed_classes)) + "."
+            )
+        if unknown_classes:
+            self.last_warnings.append(
+                "Class label(s) not in the export class list were exported to their own folder(s) "
+                "during folder_classification export: " + ", ".join(sorted(unknown_classes)) + "."
             )

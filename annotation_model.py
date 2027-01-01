@@ -20,6 +20,18 @@ def parse_strict_expected_version(raw: Any, required: bool = True) -> Optional[i
     return raw
 
 
+def is_valid_class_label(label: Any) -> bool:
+    """A class label must be a non-blank string and not a non-finite numeric
+    literal ('1e999', '-1e999', 'nan', 'inf', 'Infinity', ...). Such labels
+    silently become inf/NaN when parsed downstream (exports, bboxes_text)."""
+    if not isinstance(label, str) or not label.strip():
+        return False
+    try:
+        return math.isfinite(float(label.strip()))
+    except ValueError:
+        return True
+
+
 def _reject_non_finite(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant not allowed: {token}")
 
@@ -435,7 +447,10 @@ class AnnotationObject:
                  track_id: Optional[Any] = None):
         self.id = id
         self.type = normalize_object_type(type)
-        self.label = label
+        # Canonicalize: ' car ' and 'car' are the same class (add_class_label
+        # strips, classifications sanitize strips). Storing the whitespace
+        # variant made exporters' exact class_map match silently drop it.
+        self.label = label.strip() if isinstance(label, str) else label
         self._bool_coord_error: Optional[str] = None
         if bbox is not None and any(isinstance(v, bool) for v in (bbox if isinstance(bbox, (list, tuple)) else [])):
             self._bool_coord_error = "Boolean is not allowed as a numeric coordinate at $.bbox."
@@ -630,6 +645,8 @@ class AnnotationObject:
                 errors.append("obb requires 4 corners")
         if not str(self.label or "").strip():
             errors.append("label is required")
+        elif not is_valid_class_label(self.label):
+            errors.append(f"invalid label {self.label!r}: non-finite numeric labels are not allowed")
         return errors
 
     def to_dict(self) -> Dict[str, Any]:
@@ -817,6 +834,10 @@ class AnnotationData:
 
     def validate(self) -> List[Dict[str, Any]]:
         result = []
+        for cls in self.classifications or []:
+            if not is_valid_class_label(cls):
+                result.append({"index": -1, "id": None,
+                               "errors": [f"invalid classification label {cls!r}: non-finite numeric labels are not allowed"]})
         for idx, obj in enumerate(self.objects):
             errors = obj.validate()
             if errors:
@@ -927,11 +948,11 @@ class AnnotationData:
     def get_unique_labels(self) -> set[str]:
         labels = set()
         for obj in self.objects:
-            if obj.label:
-                labels.add(obj.label)
+            if obj.label and str(obj.label).strip():
+                labels.add(str(obj.label).strip())
         for cls in self.classifications:
-            if cls:
-                labels.add(cls)
+            if cls and str(cls).strip():
+                labels.add(str(cls).strip())
         return labels
 
     def get_attribute_keys(self) -> set[str]:

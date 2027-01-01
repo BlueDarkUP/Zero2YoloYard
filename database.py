@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 import time
 import uuid
 import functools
@@ -889,6 +890,255 @@ def _format_bbox_line(obj):
     return f"{x1},{y1},{x2},{y2},{label},{obj_id}" if obj_id else f"{x1},{y1},{x2},{y2},{label}"
 
 
+def _norm_label_set(labels):
+    """Strip-normalize a label collection: ' cat ' and 'cat' are the same
+    class everywhere (add_class_label strips), so registration / skip-scan
+    comparisons must not treat a whitespace variant as a different label."""
+    return {str(x).strip() for x in (labels or []) if str(x).strip()}
+
+
+def _decode_json_string_token(raw_token):
+    """Decode a JSON string body (unicode/quote/backslash escapes)."""
+    import json as _json
+    try:
+        return _json.loads('"' + raw_token + '"')
+    except Exception:
+        return raw_token.replace('\\"', '"').replace('\\\\', '\\')
+
+
+def _escaped_key_pattern(word):
+    """Regex for a JSON key whose letters may be unicode-escaped."""
+    return ''.join(
+        '(?:%s|\\\\u%04x)' % (ch, ord(ch)) for ch in word)
+
+
+def _labels_from_corrupt_annotations(raw, _bare_list=True):
+    """Best-effort label extraction from an unparseable annotations_json /
+    tags payload. A truncated/escaped planted payload must not make its
+    label invisible to the interpolation skip scan (laundering via
+    corruption): unicode-escaped keys/values, escaped quotes inside the
+    label, damaged classifications/tags lists, and bare damaged tags
+    lists are all decoded strictly."""
+    import re as _re
+    labels = set()
+    if not raw:
+        return labels
+    text_raw = str(raw)
+    token = r'"((?:\\.|[^"\\])*)"'
+    def _quote_is_escaped(pos):
+        # A \"label\": fragment inside a JSON string value (e.g. an object
+        # note) is free text, not a structured field; only an unescaped
+        # key quote counts. Odd run of backslashes => escaped quote.
+        n = 0
+        i = pos - 1
+        while i >= 0 and text_raw[i] == '\\':
+            n += 1
+            i -= 1
+        return n % 2 == 1
+
+    for m in _re.finditer(
+            r'"' + _escaped_key_pattern('label') + r'"\s*:\s*' + token,
+            text_raw, _re.IGNORECASE):
+        if _quote_is_escaped(m.start()):
+            continue
+        val = _decode_json_string_token(m.group(1)).strip()
+        if val:
+            labels.add(val)
+    for m in _re.finditer(r"'label'\s*:\s*'([^']+)'", text_raw):
+        if m.group(1).strip():
+            labels.add(m.group(1).strip())
+    for key in ('classifications', 'tags'):
+        for m in _re.finditer(
+                r'"' + _escaped_key_pattern(key) + r'"\s*:\s*\[([^\]]*)',
+                text_raw, _re.IGNORECASE):
+            if _quote_is_escaped(m.start()):
+                continue
+            segment = m.group(1)
+            for s in _re.finditer(token, segment):
+                val = _decode_json_string_token(s.group(1)).strip()
+                if val:
+                    labels.add(val)
+            for s in _re.finditer(r"'([^']+)'", segment):
+                if s.group(1).strip():
+                    labels.add(s.group(1).strip())
+    stripped = text_raw.strip()
+    if _bare_list and stripped.startswith('['):
+        for s in _re.finditer(token, stripped):
+            val = _decode_json_string_token(s.group(1)).strip()
+            if val:
+                labels.add(val)
+        for s in _re.finditer(r"'([^']+)'", stripped):
+            if s.group(1).strip():
+                labels.add(s.group(1).strip())
+    elif _bare_list and _re.fullmatch(r"[^\s\[\]{},:\"']+", stripped or ''):
+        labels.add(stripped)
+    return labels
+
+
+_FREE_TEXT_KEYS = frozenset({
+    'note', 'notes', 'comment', 'comments', 'text', 'description',
+    'remark', 'remarks', 'caption',
+})
+_STRUCTURED_LABEL_KEYS = frozenset({
+    'label', 'classifications', 'classification', 'tags', 'tag', 'objects',
+})
+
+
+def _labels_from_parsed_annotations(node, depth=0, _structured=False):
+    """Recursively collect labels from structured label/classifications/
+    tags/objects fields of parsed JSON of any shape (objects as
+    dict/string, classifications as string, nested structures). Free
+    text is never scanned: a label mentioned in an object note (plain
+    text or an embedded '{"label": ...}' fragment) is not an existing
+    label, so it neither blocks nor launders a later registration."""
+    labels = set()
+    if depth > 32:
+        return labels
+    if isinstance(node, dict):
+        for key, value in node.items():
+            lk = key.strip().lower() if isinstance(key, str) else ''
+            if lk in _FREE_TEXT_KEYS:
+                continue
+            if lk == 'label' and isinstance(value, str) and value.strip():
+                labels.add(value.strip())
+            elif lk in ('classifications', 'classification', 'tags', 'tag'):
+                if isinstance(value, str) and value.strip():
+                    labels.add(value.strip())
+                    labels.update(_labels_from_corrupt_annotations(
+                        value, _bare_list=False))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, str) and item.strip():
+                            labels.add(item.strip())
+            elif lk == 'objects' and isinstance(value, str) and value.strip():
+                found = _labels_from_corrupt_annotations(
+                    value, _bare_list=False)
+                labels.update(found)
+                if not found and ' ' not in value.strip():
+                    labels.add(value.strip())
+            labels.update(_labels_from_parsed_annotations(
+                value, depth + 1, lk in _STRUCTURED_LABEL_KEYS))
+    elif isinstance(node, list):
+        for item in node:
+            labels.update(_labels_from_parsed_annotations(
+                item, depth + 1, _structured))
+    elif isinstance(node, str) and _structured:
+        low = node.lower()
+        if 'label' in low or 'classifications' in low or '"tags"' in low:
+            labels.update(_labels_from_corrupt_annotations(
+                node, _bare_list=False))
+    return labels
+
+
+def _labels_from_annotations_raw(raw):
+    """Labels in a stored annotations_json, including corrupt payloads and
+    valid-JSON-but-wrong-shape payloads (objects non-list etc.):
+    AnnotationData.from_json swallows errors and returns empty, so walk
+    the parsed structure strictly and fall back to text extraction."""
+    import json as _json
+    from annotation_model import AnnotationData
+    try:
+        parsed = _json.loads(str(raw))
+    except Exception:
+        return _labels_from_corrupt_annotations(raw)
+    labels = _labels_from_parsed_annotations(parsed)
+    try:
+        labels.update(AnnotationData.from_json(str(raw)).get_unique_labels())
+    except Exception:
+        pass
+    return {str(x).strip() for x in labels if str(x).strip()}
+
+
+# ---- warning noise dedupe ----------------------------------------------
+# A skipped-unregistered warning is reported once per (user, video, frame,
+# label); repeats by the same user on the same frame are noise (unrelated
+# ops re-reporting the same ghost). A different user still gets warned,
+# and registration/removal clears the entry so a re-plant warns again.
+_warned_skipped_lock = threading.Lock()
+_warned_skipped = set()
+
+
+def _filter_unwarned_skipped(user, video_uuid, frame_number, labels):
+    """Labels not yet warned about for this user/frame (does not mark)."""
+    with _warned_skipped_lock:
+        return [lbl for lbl in labels
+                if (user, video_uuid, frame_number, lbl) not in _warned_skipped]
+
+
+def _mark_skipped_warned(user, video_uuid, frame_number, labels):
+    with _warned_skipped_lock:
+        if len(_warned_skipped) > 10000:
+            _warned_skipped.clear()
+        for lbl in labels:
+            _warned_skipped.add((user, video_uuid, frame_number, lbl))
+
+
+def _forget_skipped_warnings(video_uuid, labels=None, frame_number=None):
+    with _warned_skipped_lock:
+        _warned_skipped.difference_update({
+            entry for entry in _warned_skipped
+            if entry[1] == video_uuid
+            and (labels is None or entry[3] in labels)
+            and (frame_number is None or entry[2] == frame_number)
+        })
+
+
+def _label_counts(ann_data):
+    """Occurrences per label (objects + classifications), strip-normalized.
+    Appending another object with an already-warned ghost label is a new
+    introduction and must warn again; an identical re-save must not."""
+    counts = {}
+    for obj in getattr(ann_data, 'objects', None) or []:
+        lbl = str(getattr(obj, 'label', '') or '').strip()
+        if lbl:
+            counts[lbl] = counts.get(lbl, 0) + 1
+    for lbl in getattr(ann_data, 'classifications', None) or []:
+        lbl = str(lbl or '').strip()
+        if lbl:
+            counts[lbl] = counts.get(lbl, 0) + 1
+    return counts
+
+
+def _skipped_to_warn(user, video_uuid, frame_number, skipped,
+                     pre_counts=None, new_counts=None, always=False):
+    if always:
+        return list(skipped)
+    unwarned = set(_filter_unwarned_skipped(
+        user, video_uuid, frame_number, skipped))
+    pre_counts = pre_counts or {}
+    new_counts = new_counts or {}
+    return [lbl for lbl in skipped
+            if lbl in unwarned
+            or new_counts.get(lbl, 0) > pre_counts.get(lbl, 0)]
+
+
+def _class_registration_warning_fields(newly_registered, skipped_unregistered=()):
+    """Response fields so class auto-registration / blocked registration is
+    never silent: explicit admin introduction creates the class (warn, it may
+    be a typo); interpolation of an endpoint-only unregistered class does not
+    register it (warn, exports will drop it until it is registered)."""
+    fields = {}
+    warnings = []
+    newly = sorted({str(x) for x in (newly_registered or []) if str(x).strip()})
+    skipped = sorted({str(x) for x in (skipped_unregistered or []) if str(x).strip()})
+    if newly:
+        fields['newly_registered_classes'] = newly
+        warnings.append(
+            "Auto-registered new class label(s): " + ", ".join(newly) +
+            ". If this was a typo, rename or delete the class."
+        )
+    if skipped:
+        fields['skipped_unregistered_classes'] = skipped
+        warnings.append(
+            "Class label(s) not registered (this operation did not register "
+            "them): " + ", ".join(skipped) +
+            ". Register the class explicitly or exports will drop it."
+        )
+    if warnings:
+        fields['warnings'] = warnings
+    return fields
+
+
 @db_retry()
 def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None, auto_register_classes=False):
     # Validate JSON shape strictly before touching the database
@@ -952,6 +1202,9 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
     synced_bboxes_text = "\n".join(bbox_lines)
 
     now_ms = int(time.time() * 1000)
+    _warn_pending = []
+    _newly_registered_done = []
+    _removed_labels = set()
     with engine.begin() as conn:
         frame = conn.execute(
             text('SELECT frame_id, version, last_modified_by, updated_at_ms, annotations_json, bboxes_text, tags FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
@@ -1023,26 +1276,32 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
             )
 
         pre_labels = set()
+        pre_counts = {}
         prev_aj = (frame._mapping.get('annotations_json') or '').strip()
         if prev_aj:
+            pre_labels.update(_labels_from_annotations_raw(prev_aj))
             try:
-                pre_labels.update(AnnotationData.from_json(prev_aj).get_unique_labels())
+                pre_counts = _label_counts(AnnotationData.from_json(prev_aj))
             except Exception:
-                pass
+                pre_counts = {}
         prev_bt = (frame._mapping.get('bboxes_text') or '').strip()
         if prev_bt:
             pre_labels.update(extract_labels(prev_bt))
 
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
-        unique_labels = ann_data.get_unique_labels()
+        pre_labels = _norm_label_set(pre_labels)
+        unique_labels = _norm_label_set(ann_data.get_unique_labels())
+        newly_registered = []
+        skipped_unregistered = []
         if unique_labels:
             reg_rows = conn.execute(
                 text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
                 {"vu": video_uuid}
             ).fetchall()
-            reg_set = {r[0] for r in reg_rows}
+            reg_set = _norm_label_set(r[0] for r in reg_rows)
             if auto_register_classes:
                 newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                newly_registered = [lbl for lbl in newly_introduced if lbl not in reg_set]
                 for label in newly_introduced:
                     conn.execute(
                         text(
@@ -1051,6 +1310,18 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
                     )
                     reg_set.add(label)
             allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+            # Warn for every role: a non-admin save of an unregistered label
+            # is not registered and exports drop it; that must not be silent.
+            # Dedupe repeats for the same user/frame/label (noise).
+            _skipped_all = [lbl for lbl in unique_labels if lbl not in reg_set]
+            # Dedupe identical re-saves, but appending another object with
+            # the same ghost label warns again (count increased).
+            skipped_unregistered = _skipped_to_warn(
+                user or 'system', video_uuid, frame_number, _skipped_all,
+                pre_counts, _label_counts(ann_data))
+            _warn_pending = list(skipped_unregistered)
+            _newly_registered_done = list(newly_registered)
+            _removed_labels = pre_labels - unique_labels
             if allowed_labels:
                 labels_to_insert = [{"fid": frame_id, "ln": label} for label in allowed_labels]
                 conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
@@ -1059,11 +1330,19 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
 
-        return {
+        _result = {
             "success": True,
             "version": new_version,
-            "last_modified_by": user or 'system'
+            "last_modified_by": user or 'system',
+            **_class_registration_warning_fields(newly_registered, skipped_unregistered),
         }
+    _mark_skipped_warned(user or 'system', video_uuid, frame_number, _warn_pending)
+    if _newly_registered_done:
+        _forget_skipped_warnings(video_uuid, labels=set(_newly_registered_done))
+    if _removed_labels:
+        _forget_skipped_warnings(video_uuid, labels=_removed_labels,
+                                 frame_number=frame_number)
+    return _result
 
 
 class _AtomicBatchAbort(Exception):
@@ -1072,7 +1351,7 @@ class _AtomicBatchAbort(Exception):
 
 
 @db_retry()
-def apply_atomic_frame_updates(updates, user='system', auto_register_classes=False, skip_existing_unregistered_in_video=False):
+def apply_atomic_frame_updates(updates, user='system', auto_register_classes=False, skip_existing_unregistered_in_video=False, always_report_skipped=False):
     """
     Atomically read-modify-write multiple frames in a single DB transaction with
     optimistic concurrency control (expected_version).
@@ -1088,6 +1367,10 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
     updated_count = 0
     versions = {}
     affected_videos = set()
+    newly_registered_all = set()
+    skipped_unregistered_all = set()
+    _warn_pending = []  # (video_uuid, frame_number, label) marked on success
+    _removed_by_frame = []
 
     # Group mutators by (video_uuid, frame_number) so multi-object/multi-track edits on
     # the same frame inside one batch never self-conflict with their own CAS bump.
@@ -1166,7 +1449,27 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                         except Exception:
                             pass
 
-                pre_labels = set(ann_data.get_unique_labels())
+                pre_labels = _norm_label_set(ann_data.get_unique_labels())
+                if raw_aj:
+                    pre_labels.update(_norm_label_set(
+                        _labels_from_annotations_raw(raw_aj)))
+                if m.get('bboxes_text') and str(m['bboxes_text']).strip():
+                    pre_labels.update(_norm_label_set(
+                        extract_labels(str(m['bboxes_text']))))
+                _raw_tags = (m.get('tags') or '').strip()
+                if _raw_tags and _raw_tags != '[]':
+                    try:
+                        _tl = _json.loads(_raw_tags)
+                        if isinstance(_tl, list):
+                            pre_labels.update(_norm_label_set(
+                                str(x) for x in _tl if isinstance(x, str)))
+                        else:
+                            pre_labels.update(_norm_label_set(
+                                _labels_from_corrupt_annotations(_raw_tags)))
+                    except Exception:
+                        pre_labels.update(_norm_label_set(
+                            _labels_from_corrupt_annotations(_raw_tags)))
+                pre_counts = _label_counts(ann_data)
                 new_ann = ann_data
                 any_changed = False
                 for mutator_fn in mutators:
@@ -1176,6 +1479,22 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                         any_changed = True
                 if not any_changed:
                     versions[(vu, fn)] = int(curr_ver)
+                    # No-op (e.g. batchTag on an already-tagged frame) must
+                    # still report unregistered labels already on the frame.
+                    if pre_labels:
+                        _reg_rows = conn.execute(
+                            text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                            {"vu": vu}).fetchall()
+                        _reg_set = _norm_label_set(r[0] for r in _reg_rows)
+                        # batchTag (always_report_skipped) reports the
+                        # ghost for every role, even if this user was
+                        # already warned when the ghost was introduced.
+                        _skipped = _skipped_to_warn(
+                            user or 'system', vu, fn,
+                            [lbl for lbl in pre_labels if lbl not in _reg_set],
+                            always=always_report_skipped)
+                        skipped_unregistered_all.update(_skipped)
+                        _warn_pending.extend((vu, fn, lbl) for lbl in _skipped)
                     continue
 
                 val_errors = new_ann.validate()
@@ -1244,13 +1563,13 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                     )
 
                 conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": fid})
-                unique_labels = new_ann.get_unique_labels()
+                unique_labels = _norm_label_set(new_ann.get_unique_labels())
                 if unique_labels:
                     reg_rows = conn.execute(
                         text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
                         {"vu": vu}
                     ).fetchall()
-                    reg_set = {r[0] for r in reg_rows}
+                    reg_set = _norm_label_set(r[0] for r in reg_rows)
                     if auto_register_classes:
                         newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
                         if skip_existing_unregistered_in_video and newly_introduced:
@@ -1264,10 +1583,9 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                             other_labels = set()
                             for o_aj, o_bt, o_tg in other_rows:
                                 if o_aj and str(o_aj).strip():
-                                    try:
-                                        other_labels.update(AnnotationData.from_json(str(o_aj)).get_unique_labels())
-                                    except Exception:
-                                        pass
+                                    # Corrupt planted payload: its labels
+                                    # still count as existing-unregistered.
+                                    other_labels.update(_labels_from_annotations_raw(str(o_aj)))
                                 if o_bt and str(o_bt).strip():
                                     other_labels.update(extract_labels(str(o_bt)))
                                 if o_tg and str(o_tg).strip() and str(o_tg).strip() != '[]':
@@ -1276,8 +1594,13 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                                         if isinstance(tl, list):
                                             other_labels.update(str(x) for x in tl if isinstance(x, str) and x.strip())
                                     except Exception:
-                                        pass
-                            newly_introduced = [lbl for lbl in newly_introduced if lbl in reg_set or lbl not in other_labels]
+                                        other_labels.update(_labels_from_corrupt_annotations(str(o_tg)))
+                            other_labels = _norm_label_set(other_labels)
+                            kept = [lbl for lbl in newly_introduced if lbl in reg_set or lbl not in other_labels]
+                            newly_introduced = kept
+                        newly_registered_all.update(
+                            lbl for lbl in newly_introduced if lbl not in reg_set
+                        )
                         for label in newly_introduced:
                             conn.execute(
                                 text(
@@ -1288,6 +1611,18 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                             )
                             reg_set.add(label)
                     allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+                    # Warn for every role (see save_frame_annotations),
+                    # deduped per user/frame/label.
+                    _skipped = _skipped_to_warn(
+                        user or 'system', vu, fn,
+                        [lbl for lbl in unique_labels if lbl not in reg_set],
+                        pre_counts, _label_counts(new_ann),
+                        always=always_report_skipped)
+                    skipped_unregistered_all.update(_skipped)
+                    _warn_pending.extend((vu, fn, lbl) for lbl in _skipped)
+                    _removed = pre_labels - unique_labels
+                    if _removed:
+                        _removed_by_frame.append((vu, fn, _removed))
                     if allowed_labels:
                         conn.execute(
                             text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'),
@@ -1307,11 +1642,19 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
     except _AtomicBatchAbort as abort_exc:
         return abort_exc.payload
 
+    for _vu, _fn, _lbl in _warn_pending:
+        _mark_skipped_warned(user or 'system', _vu, _fn, [_lbl])
+    if newly_registered_all:
+        for _vu in affected_videos:
+            _forget_skipped_warnings(_vu, labels=set(newly_registered_all))
+    for _vu, _fn, _removed in _removed_by_frame:
+        _forget_skipped_warnings(_vu, labels=_removed, frame_number=_fn)
     return {
         "success": True,
         "updated_count": updated_count,
         "versions": versions,
         "last_modified_by": user or 'system',
+        **_class_registration_warning_fields(newly_registered_all, skipped_unregistered_all),
     }
 
 
@@ -1375,6 +1718,28 @@ def get_video_keypoint_schema(video_uuid):
 @db_retry()
 @db_retry()
 def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=None, user=None, auto_register_classes=False):
+    from annotation_model import is_valid_class_label
+    for _lbl in extract_labels(bboxes_text or ''):
+        if not is_valid_class_label(_lbl):
+            return {"success": False, "message": f"Invalid class label {_lbl!r}: non-finite numeric labels are not allowed."}
+    # Canonicalize the stored label field (' car ' -> 'car') so bboxes_text
+    # matches the registered class exactly, like annotations_json.
+    if bboxes_text:
+        _lines = []
+        for _line in str(bboxes_text).split('\n'):
+            _parts = _line.split(',')
+            if len(_parts) >= 5:
+                try:
+                    [float(_c) for _c in _parts[:4]]
+                    _parts[4] = _parts[4].strip()
+                    _line = ','.join(_parts)
+                except ValueError:
+                    pass
+            _lines.append(_line)
+        bboxes_text = '\n'.join(_lines)
+    _warn_pending = []
+    _newly_registered_done = []
+    _removed_labels = set()
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
@@ -1410,7 +1775,8 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
         else:
             ann_data = AnnotationData()
 
-        pre_labels = set(ann_data.get_unique_labels())
+        pre_labels = _norm_label_set(ann_data.get_unique_labels())
+        pre_counts = _label_counts(ann_data)
         prev_bt = (frame._mapping.get('bboxes_text') or '').strip()
         if prev_bt:
             pre_labels.update(extract_labels(prev_bt))
@@ -1459,17 +1825,21 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
             )
 
         conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
-        unique_labels = set(extract_labels(bboxes_text or ''))
-        unique_labels.update(ann_data.get_unique_labels())
+        unique_labels = _norm_label_set(extract_labels(bboxes_text or ''))
+        unique_labels.update(_norm_label_set(ann_data.get_unique_labels()))
+        pre_labels = _norm_label_set(pre_labels)
 
+        newly_registered = []
+        skipped_unregistered = []
         if unique_labels:
             reg_rows = conn.execute(
                 text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
                 {"vu": video_uuid}
             ).fetchall()
-            reg_set = {r[0] for r in reg_rows}
+            reg_set = _norm_label_set(r[0] for r in reg_rows)
             if auto_register_classes:
                 newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                newly_registered = [lbl for lbl in newly_introduced if lbl not in reg_set]
                 for label in newly_introduced:
                     conn.execute(
                         text(
@@ -1478,6 +1848,14 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                     )
                     reg_set.add(label)
             allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
+            # Warn for every role, deduped per user/frame/label.
+            _skipped_all = [lbl for lbl in unique_labels if lbl not in reg_set]
+            skipped_unregistered = _skipped_to_warn(
+                user or 'system', video_uuid, frame_number, _skipped_all,
+                pre_counts, _label_counts(ann_data))
+            _warn_pending = list(skipped_unregistered)
+            _newly_registered_done = list(newly_registered)
+            _removed_labels = pre_labels - unique_labels
             if allowed_labels:
                 labels_to_insert = [{"fid": frame_id, "ln": label} for label in allowed_labels]
                 conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
@@ -1487,7 +1865,15 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
 
-        return {"success": True, "version": int(curr_ver) + 1, "labeled_count": new_labeled_count}
+        _result = {"success": True, "version": int(curr_ver) + 1, "labeled_count": new_labeled_count,
+                **_class_registration_warning_fields(newly_registered, skipped_unregistered)}
+    _mark_skipped_warned(user or 'system', video_uuid, frame_number, _warn_pending)
+    if _newly_registered_done:
+        _forget_skipped_warnings(video_uuid, labels=set(_newly_registered_done))
+    if _removed_labels:
+        _forget_skipped_warnings(video_uuid, labels=_removed_labels,
+                                 frame_number=frame_number)
+    return _result
 
 
 
@@ -2130,6 +2516,10 @@ def delete_user(user_id):
 
 
 def add_class_label(label_name, video_uuid=None):
+    from annotation_model import is_valid_class_label
+    if not is_valid_class_label(label_name):
+        raise ValueError(f"Invalid class label {label_name!r}: non-finite numeric labels are not allowed.")
+    label_name = label_name.strip()
     vu = (video_uuid or '').strip()
     with engine.begin() as conn:
         conn.execute(
@@ -2138,6 +2528,7 @@ def add_class_label(label_name, video_uuid=None):
                 'ON CONFLICT(video_uuid, label_name) DO NOTHING'),
             {"vu": vu, "ln": label_name, "c": int(time.time() * 1000)}
         )
+    _forget_skipped_warnings(vu, labels={label_name})
 
 
 def get_all_class_labels(video_uuid=None):
@@ -2194,6 +2585,9 @@ def get_class_sam3_prompt(label_name, video_uuid=None):
 
 
 def set_class_sam3_prompt(label_name, sam3_prompt, video_uuid=None):
+    from annotation_model import is_valid_class_label
+    if not is_valid_class_label(label_name):
+        raise ValueError(f"Invalid class label {label_name!r}: non-finite numeric labels are not allowed.")
     vu = (video_uuid or '').strip()
     cleaned = (sam3_prompt or '').strip() or None
     now_ms = int(time.time() * 1000)
@@ -2263,6 +2657,9 @@ def normalize_pose_schema(schema_input):
     return data
 
 def set_class_keypoint_schema(label_name, schema_json, video_uuid=None):
+    from annotation_model import is_valid_class_label
+    if not is_valid_class_label(label_name):
+        raise ValueError(f"Invalid class label {label_name!r}: non-finite numeric labels are not allowed.")
     vu = (video_uuid or '').strip()
     normalized = normalize_pose_schema(schema_json)
     if isinstance(normalized, (dict, list)):
@@ -2372,6 +2769,10 @@ def delete_class_tag(tag_name):
 
 def create_dataset_entry(description, video_uuids, create_time, eval_percent=20.0, test_percent=10.0, export_format='yolo_v8_detect', export_options=None, augmentation_options=None):
     dataset_uuid = str(uuid.uuid4())
+    if isinstance(video_uuids, (list, tuple)):
+        # De-duplicate (preserve order): a repeated video would otherwise
+        # export every frame twice / leak across splits.
+        video_uuids = list(dict.fromkeys(video_uuids))
     video_uuids_json = json.dumps(video_uuids)
     if export_options is None:
         export_options = {}
@@ -2868,7 +3269,9 @@ def get_frame_pointcloud_path(video_uuid, frame_number):
 
 def set_class_attribute_schema(label_name, schema, video_uuid=None):
     import json as _json
-    from annotation_model import normalize_attribute_schema
+    from annotation_model import is_valid_class_label, normalize_attribute_schema
+    if not is_valid_class_label(label_name):
+        raise ValueError(f"Invalid class label {label_name!r}: non-finite numeric labels are not allowed.")
     vu = (video_uuid or '').strip()
     normalized = normalize_attribute_schema(schema)
     payload = _json.dumps(normalized, ensure_ascii=False)
@@ -3087,4 +3490,4 @@ def list_import_jobs(limit=100):
         result = conn.execute(text("SELECT * FROM import_jobs ORDER BY create_time_ms DESC LIMIT :l"),
                               {"l": int(limit)})
         return _to_dict(result)
-
+

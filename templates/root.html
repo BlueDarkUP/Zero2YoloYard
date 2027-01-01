@@ -3231,7 +3231,7 @@
                     }
                     const classColors = (currentSettings && currentSettings.class_colors) ? currentSettings.class_colors : {};
                     data.labels.forEach(label => {
-                        const color = classColors[label] || '#3b82f6';
+                        const color = (Object.prototype.hasOwnProperty.call(classColors, label) && classColors[label]) || '#3b82f6';
                         const item = `
                         <div class="d-flex align-items-center bg-surface border px-2 py-1 mr-2 mb-2" style="border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
                             <input type="color" class="border-0 p-0 mr-2" value="${color}" data-class-name="${label}"
@@ -3370,7 +3370,7 @@
                 data: JSON.stringify(datasetData),
                 success: function(response) {
                     if (response.success) {
-                        showSuccess('COMPILATION_STARTED');
+                        showSuccess('COMPILATION_STARTED' + ((response.warnings && response.warnings.length) ? ' — ' + response.warnings.join(' ') : ''));
                         $('#createDatasetModal').modal('hide');
                         refreshDatasets(true);
                     } else { showError(response.message); }
@@ -3422,7 +3422,7 @@
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> SAVING...');
 
             const selectedSamOption = $('#setting-sam-model').find('option:selected');
-            const classColors = {};
+            const classColors = Object.create(null);
             $('#class-color-manager input[type="color"]').each(function() {
                 classColors[$(this).data('class-name')] = $(this).val();
             });

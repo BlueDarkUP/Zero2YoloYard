@@ -39,8 +39,16 @@ import video_index
 from annotation_model import (
     AnnotationData, AnnotationObject, normalize_attribute_schema,
     DEFAULT_ATTRIBUTE_SCHEMA, ellipse_to_polygon, polyline_length,
-    parse_strict_expected_version,
+    parse_strict_expected_version, is_valid_class_label,
 )
+
+
+def _warning_fields(res):
+    """Pick warning fields out of a database result for the JSON response,
+    so class auto-registration / blocked registration is never silent."""
+    if not isinstance(res, dict):
+        return {}
+    return {k: res[k] for k in ('warnings', 'newly_registered_classes', 'skipped_unregistered_classes') if res.get(k)}
 
 
 def _resolve_frame_expected_version(data: dict, video_uuid: str, frame_number: int, item: dict = None) -> int:
@@ -58,6 +66,20 @@ def _resolve_frame_expected_version(data: dict, video_uuid: str, frame_number: i
     if raw is None:
         raw = data.get('version')
     return parse_strict_expected_version(raw, required=True)
+
+
+def _require_version_info(data: dict) -> None:
+    """A no-op RMW call (no gap / no intermediate frames) must still carry
+    version info, otherwise it is indistinguishable from a fake success."""
+    exp_map = data.get('expected_versions')
+    if isinstance(exp_map, dict) and exp_map:
+        for v in exp_map.values():
+            parse_strict_expected_version(v, required=True)
+        return
+    raw = data.get('expected_version')
+    if raw is None:
+        raw = data.get('version')
+    parse_strict_expected_version(raw, required=True)
 from bbox_writer import validate_bboxes_text, convert_text_to_rects_and_labels, extract_labels
 from dataset_health import evaluate_dataset_health
 from concurrent.futures import ThreadPoolExecutor
@@ -576,13 +598,23 @@ def complete_setup():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    data, dropped_null = settings_manager.strip_null_known_keys(data)
+    _err = settings_manager.validate_settings_delta({**data, 'initial_setup_done': True})
+    if _err:
+        return jsonify({'success': False, 'message': _err}), 400
     ok, _old, _new = settings_manager.update_settings({**data, 'initial_setup_done': True})
 
     if ok:
         settings_manager.update_device()
         logging.info("配置完成，正在后台唤醒 AI 模型引擎...")
         threading.Thread(target=ai_models.startup_ai_models, name="Delayed-AI-Startup").start()
-        return jsonify({"success": True})
+        resp = {"success": True}
+        if dropped_null:
+            resp['dropped_settings_keys'] = dropped_null
+            resp['warnings'] = [
+                'Ignored empty (null) value(s), keeping current setting(s) '
+                'for: ' + ', '.join(dropped_null) + '.']
+        return jsonify(resp)
     else:
         return jsonify({"success": False, "message": "Failed to save settings."}), 500
 
@@ -1161,7 +1193,8 @@ def store_video_frame_bboxes_text():
     return jsonify({
         'success': True,
         'version': res.get('version', 1) if isinstance(res, dict) else 1,
-        'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None
+        'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None,
+        **_warning_fields(res),
     })
 
 
@@ -1259,7 +1292,8 @@ def save_frame_annotations():
     return jsonify({
         'success': True,
         'version': new_version,
-        'last_modified_by': username
+        'last_modified_by': username,
+        **_warning_fields(res),
     })
 
 
@@ -1419,8 +1453,10 @@ def api_auth_login():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
-    username = (data.get('username') or '').strip()
-    password = data.get('password') or ''
+    if not isinstance(data.get('username'), str) or not isinstance(data.get('password'), str):
+        return jsonify({'success': False, 'message': 'Username and password must be strings.'}), 400
+    username = data['username'].strip()
+    password = data['password']
 
     user = database.authenticate_user(username, password)
     if not user:
@@ -1463,16 +1499,23 @@ def api_auth_me():
 @app.route('/api/auth/change_password', methods=['POST'])
 @login_required
 def api_auth_change_password():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     old_password = data.get('old_password') or data.get('current_password') or ''
     new_password = data.get('new_password') or ''
     confirm_password = data.get('confirm_password')
 
+    if not isinstance(old_password, str) or not isinstance(new_password, str) or (confirm_password is not None and not isinstance(confirm_password, str)):
+        return jsonify({'success': False, 'message': 'Passwords must be strings.'}), 400
     if not old_password:
         return jsonify({'success': False, 'message': 'Current password is required.'}), 400
 
     if not new_password or not new_password.strip() or len(new_password) < 6:
         return jsonify({'success': False, 'message': 'New password must be at least 6 characters long.'}), 400
+
+    if new_password == old_password or new_password in ('admin123', 'reviewer123', 'annotator123'):
+        return jsonify({'success': False, 'message': 'New password must differ from the current/default password.'}), 400
 
     if confirm_password is not None and new_password != confirm_password:
         return jsonify({'success': False, 'message': 'New passwords do not match.'}), 400
@@ -1501,8 +1544,10 @@ def api_create_user():
         if (request.get_data(cache=True) or b'').strip():
             return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
         data = {}
-    username = (data.get('username') or '').strip()
-    password = data.get('password') or ''
+    if not isinstance(data.get('username'), str) or not isinstance(data.get('password'), str):
+        return jsonify({'success': False, 'message': 'Username and password must be strings.'}), 400
+    username = data['username'].strip()
+    password = data['password']
     display_name = data.get('display_name')
     role = data.get('role', 'annotator')
     email = data.get('email', '')
@@ -1621,6 +1666,8 @@ def api_review_task_decision(task_uuid):
 @app.route('/api/tasks/<task_uuid>/history', methods=['GET'])
 @app.route('/api/tasks/<task_uuid>/review_history', methods=['GET'])
 def api_task_history(task_uuid):
+    if not database.get_task_entity(task_uuid):
+        return jsonify({'success': False, 'message': 'Task not found.'}), 404
     logs = database.get_review_logs(task_uuid=task_uuid)
     return jsonify({'success': True, 'history': logs})
 
@@ -1910,7 +1957,8 @@ def api_annotations_z_order():
     return jsonify({'success': True,
                     'version': res.get('version', exp_ver + 1) if isinstance(res, dict) else exp_ver + 1,
                     'objects': [o.to_dict() for o in ann.objects],
-                    'annotations_json': ann.to_json()})
+                    'annotations_json': ann.to_json(),
+                    **_warning_fields(res)})
 
 
 
@@ -1948,6 +1996,10 @@ def interpolate_bboxes():
 
         total_steps = end_frame_num - start_frame_num
         if total_steps <= 1:
+            try:
+                _require_version_info(data)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
             return jsonify({'success': True, 'message': 'No frames to interpolate.'})
         from annotation_model import AnnotationObject
         user = get_current_user()
@@ -1983,7 +2035,7 @@ def interpolate_bboxes():
             code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
 
-        return jsonify({'success': True, 'message': f'Interpolated {total_steps - 1} frames successfully.'})
+        return jsonify({'success': True, 'message': f'Interpolated {total_steps - 1} frames successfully.', **_warning_fields(batch_res)})
 
     except Exception as e:
         logging.error(f"Interpolation failed: {e}", exc_info=True)
@@ -2020,6 +2072,10 @@ def interpolate_pose_keypoints():
 
         total_steps = end_frame_num - start_frame_num
         if total_steps <= 1:
+            try:
+                _require_version_info(data)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
             return jsonify({'success': True, 'message': 'No intermediate frames require interpolation'})
 
         start_ann_dict = database.get_frame_annotations(video_uuid, start_frame_num)
@@ -2133,7 +2189,8 @@ def interpolate_pose_keypoints():
 
         return jsonify({
             'success': True,
-            'message': f'Successfully interpolated keypoints for {len(pairs)} pose object(s) across {interpolated_count} frame(s) between frame {start_frame_num} and {end_frame_num}!'
+            'message': f'Successfully interpolated keypoints for {len(pairs)} pose object(s) across {interpolated_count} frame(s) between frame {start_frame_num} and {end_frame_num}!',
+            **_warning_fields(batch_res),
         })
 
     except Exception as e:
@@ -2285,6 +2342,10 @@ def interpolate_track_gaps():
                     tracks_touched.add(oid)
 
         if not updates:
+            try:
+                _require_version_info(data)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
             return jsonify({
                 'success': True,
                 'message': 'Interpolated 0 frame(s) across 0 track(s).',
@@ -2306,7 +2367,8 @@ def interpolate_track_gaps():
             'success': True,
             'message': f'Interpolated {total_interpolated} frame(s) across {tracks_interpolated} track(s).',
             'interpolated_frames_count': total_interpolated,
-            'tracks_count': tracks_interpolated
+            'tracks_count': tracks_interpolated,
+            **_warning_fields(batch_res),
         })
 
     except Exception as e:
@@ -2392,7 +2454,8 @@ def api_simplify_polygon():
             'reduction_percent': round((1.0 - len(simplified) / max(1, orig_len)) * 100.0, 1),
             'points': simplified,
             'holes': getattr(target_obj, 'holes', []),
-            'object_id': object_id
+            'object_id': object_id,
+            **_warning_fields(res)
         })
 
     except Exception as e:
@@ -2502,7 +2565,8 @@ def api_convert_annotation_shape():
             'success': True,
             'version': conv_res.get('version', conv_exp_ver + 1) if isinstance(conv_res, dict) else conv_exp_ver + 1,
             'message': f'Successfully converted object {object_id} to {target_shape}.',
-            'object': target_obj.to_dict()
+            'object': target_obj.to_dict(),
+            **_warning_fields(conv_res)
         })
 
     except Exception as e:
@@ -2521,6 +2585,8 @@ def add_class():
     if not isinstance(raw_label, str) or not raw_label.strip():
         return jsonify({'success': False, 'message': 'Label name cannot be empty.'}), 400
     label_name = raw_label.strip()
+    if not is_valid_class_label(label_name):
+        return jsonify({'success': False, 'message': f"Invalid class label '{label_name}': non-finite numeric labels are not allowed."}), 400
     video_uuid = data.get('video_uuid')
     if isinstance(video_uuid, str) and not video_uuid.strip():
         return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
@@ -2564,8 +2630,23 @@ def check_class_usage():
         data = {}
     label_name = data.get('label_name')
     video_uuid = data.get('video_uuid')
-    if not label_name:
-        return jsonify({'success': False, 'usage_count': 0})
+    if not isinstance(label_name, str) or not label_name.strip():
+        return jsonify({'success': False, 'message': 'label_name is required.', 'usage_count': 0}), 400
+    label_name = label_name.strip()
+    if video_uuid is not None and (not isinstance(video_uuid, str) or not video_uuid.strip()):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.', 'usage_count': 0}), 400
+    if video_uuid and not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.', 'usage_count': 0}), 404
+    with database.engine.connect() as _conn:
+        from sqlalchemy import text as _sa_text
+        if video_uuid:
+            _reg = {r[0] for r in _conn.execute(
+                _sa_text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                {"vu": video_uuid})}
+        else:
+            _reg = {r[0] for r in _conn.execute(_sa_text("SELECT DISTINCT label_name FROM class_labels"))}
+    if label_name not in _reg:
+        return jsonify({'success': False, 'message': f"Class '{label_name}' not found.", 'usage_count': 0}), 404
 
     try:
         from sqlalchemy import text as sa_text
@@ -2588,7 +2669,7 @@ def check_class_usage():
         return jsonify({'success': True, 'usage_count': count or 0})
     except Exception as e:
         logging.error(f"Failed to check class usage: {e}")
-        return jsonify({'success': False, 'usage_count': 0})
+        return jsonify({'success': False, 'usage_count': 0}), 500
 
 @app.route('/api/settings', methods=['GET'])
 def get_settings():
@@ -2601,6 +2682,16 @@ def save_settings():
     new_settings = request.get_json(silent=True)
     if not isinstance(new_settings, dict) or not new_settings:
         return jsonify({'success': False, 'message': 'No valid settings object provided.'}), 400
+    # An emptied numeric field arrives as null for that one key; drop just
+    # it (keeping its current value) instead of rejecting the whole save.
+    new_settings, dropped_null = settings_manager.strip_null_known_keys(new_settings)
+    if not new_settings:
+        return jsonify({'success': False,
+                        'message': 'No valid settings object provided.',
+                        'dropped_settings_keys': dropped_null}), 400
+    _err = settings_manager.validate_settings_delta(new_settings)
+    if _err:
+        return jsonify({'success': False, 'message': _err}), 400
 
     ok, old_settings, _updated = settings_manager.update_settings(new_settings)
     if ok:
@@ -2634,11 +2725,17 @@ def save_settings():
             settings_manager.update_device()
             ai_models.clear_retrieval_engine_cache()
 
-        return jsonify({
+        resp = {
             'success': True,
             'message': 'Settings saved successfully!',
             'restart_required': restart_required
-        })
+        }
+        if dropped_null:
+            resp['dropped_settings_keys'] = dropped_null
+            resp['warnings'] = [
+                'Ignored empty (null) value(s), keeping current setting(s) '
+                'for: ' + ', '.join(dropped_null) + '.']
+        return jsonify(resp)
     else:
         return jsonify({'success': False, 'message': 'Failed to save settings to file.'}), 500
 
@@ -2660,7 +2757,7 @@ def reset_settings_route():
 @app.route('/api/settings/export', methods=['GET'])
 def export_settings_route():
     settings = settings_manager.load_settings()
-    response = flask.make_response(json.dumps(settings, indent=4, ensure_ascii=False))
+    response = flask.make_response(json.dumps(settings, indent=4, ensure_ascii=False, allow_nan=False))
     response.headers['Content-Type'] = 'application/json'
     response.headers['Content-Disposition'] = 'attachment; filename=zero2yolo_settings.json'
     return response
@@ -2676,12 +2773,30 @@ def import_settings_route():
             data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify({'success': False, 'message': 'Invalid settings JSON format.'}), 400
-
-        ok, _old, updated = settings_manager.update_settings(data)
-        if ok:
-            settings_manager.update_device()
-            return jsonify({'success': True, 'message': 'Settings imported successfully!', 'settings': updated})
-        return jsonify({'success': False, 'message': 'Failed to save imported settings.'}), 500
+        # Old backups migrate per key: incompatible values are dropped,
+        # coercible legacy values repaired, good keys always apply.
+        ok, updated, dropped, coerced, _err = settings_manager.import_settings_migrated(data)
+        if not ok:
+            return jsonify({'success': False, 'message': _err,
+                            'dropped_settings_keys': dropped,
+                            'coerced_settings_keys': coerced}), 400
+        settings_manager.update_device()
+        resp = {'success': True, 'message': 'Settings imported successfully!',
+                'settings': updated}
+        warnings = []
+        if dropped:
+            resp['dropped_settings_keys'] = dropped
+            warnings.append(
+                'Dropped incompatible settings key(s) from the imported '
+                'backup (current values kept): ' + ', '.join(dropped) + '.')
+        if coerced:
+            resp['coerced_settings_keys'] = coerced
+            warnings.append(
+                'Coerced legacy settings value(s) from the imported '
+                'backup for key(s): ' + ', '.join(coerced) + '.')
+        if warnings:
+            resp['warnings'] = warnings
+        return jsonify(resp)
     except Exception as e:
         return jsonify({'success': False, 'message': f'Import failed: {str(e)}'}), 400
 
@@ -3579,7 +3694,9 @@ def batch_tag_cluster_images_route():
 
         updates.append((vu, fn_int, exp_ver, _mut_tag))
 
-    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+    # batchTag is a label operation: report ghost labels on touched frames
+    # for every role, even on a no-op for a user already warned once.
+    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, always_report_skipped=True)
     if not batch_res.get('success'):
         code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
         return jsonify(batch_res), code
@@ -3589,7 +3706,8 @@ def batch_tag_cluster_images_route():
         'success': True,
         'updated_count': updated_count,
         'tag_name': tag_name,
-        'message': f"Successfully tagged {updated_count} images as '{tag_name}'."
+        'message': f"Successfully tagged {updated_count} images as '{tag_name}'.",
+        **_warning_fields(batch_res),
     })
 
 
@@ -3649,7 +3767,8 @@ def flag_ambiguous_cluster_route():
         'success': True,
         'updated_count': updated_count,
         'is_ambiguous': is_ambiguous,
-        'message': f"Successfully {'flagged' if is_ambiguous else 'unflagged'} {updated_count} images as ambiguous."
+        'message': f"Successfully {'flagged' if is_ambiguous else 'unflagged'} {updated_count} images as ambiguous.",
+        **_warning_fields(batch_res)
     })
 
 
@@ -3703,14 +3822,6 @@ def datasets_containing_video_route(video_uuid):
 
 @app.route('/startSam2Tracking', methods=['POST'])
 def start_sam2_tracking():
-    try:
-        from ultralytics_sam_tasks import get_sam_model
-        if not get_sam_model():
-            return jsonify(
-                {'success': False, 'message': 'SAM model is disabled in system settings to save resources.'}), 501
-    except ImportError:
-        return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
-
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         if (request.get_data(cache=True) or b'').strip():
@@ -3726,11 +3837,24 @@ def start_sam2_tracking():
     if not database.get_video_entity(video_uuid):
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
+    if isinstance(raw_start, bool) or isinstance(raw_end, bool):
+        return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
     try:
         start_frame = int(raw_start)
         end_frame = int(raw_end)
     except (ValueError, TypeError):
         return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
+    if start_frame < 0 or end_frame < start_frame:
+        return jsonify({'success': False, 'message': 'Invalid frame segment: require 0 <= start_frame <= end_frame.'}), 400
+    if not database.get_frame_row(video_uuid, start_frame) or not database.get_frame_row(video_uuid, end_frame):
+        return jsonify({'success': False, 'message': 'Start or end frame not found.'}), 404
+    try:
+        from ultralytics_sam_tasks import get_sam_model
+        if not get_sam_model():
+            return jsonify(
+                {'success': False, 'message': 'SAM model is disabled in system settings to save resources.'}), 501
+    except ImportError:
+        return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
     if background_tasks.active_tasks.get(video_uuid):
         return jsonify(
@@ -3749,14 +3873,6 @@ def start_sam2_tracking():
 
 @app.route('/startSam2BatchTracking', methods=['POST'])
 def start_sam2_batch_tracking():
-    try:
-        from ultralytics_sam_tasks import get_sam_model
-        if not get_sam_model():
-            return jsonify(
-                {'success': False, 'message': 'SAM model is disabled in system settings to save resources.'}), 501
-    except ImportError:
-        return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
-
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         if (request.get_data(cache=True) or b'').strip():
@@ -3772,11 +3888,24 @@ def start_sam2_batch_tracking():
     if not database.get_video_entity(video_uuid):
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
+    if isinstance(raw_start, bool) or isinstance(raw_end, bool):
+        return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
     try:
         start_frame = int(raw_start)
         end_frame = int(raw_end)
     except (ValueError, TypeError):
         return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
+    if start_frame < 0 or end_frame < start_frame:
+        return jsonify({'success': False, 'message': 'Invalid frame segment: require 0 <= start_frame <= end_frame.'}), 400
+    if not database.get_frame_row(video_uuid, start_frame) or not database.get_frame_row(video_uuid, end_frame):
+        return jsonify({'success': False, 'message': 'Start or end frame not found.'}), 404
+    try:
+        from ultralytics_sam_tasks import get_sam_model
+        if not get_sam_model():
+            return jsonify(
+                {'success': False, 'message': 'SAM model is disabled in system settings to save resources.'}), 501
+    except ImportError:
+        return jsonify({'success': False, 'message': 'SAM features are not installed on server.'}), 501
 
     if background_tasks.active_tasks.get(video_uuid):
         return jsonify(
@@ -3897,7 +4026,7 @@ def retrieve_tracked_bboxes():
             'success': True, 'tracker_failed': session['status'] in ['FAILED', 'TIMED OUT'],
             'frame_number': session.get('current_frame'), 'bboxes_text': session.get('bboxes_text'),
         })
-    return jsonify({'success': False, 'tracker_failed': True})
+    return jsonify({'success': False, 'tracker_failed': True, 'message': 'Tracking session not found.'}), 404
 
 
 @app.route('/continueTracking', methods=['POST'])
@@ -3933,7 +4062,7 @@ def continue_tracking():
     session['last_client_update'] = time.time()
     session['bboxes_text'] = data.get('bboxes_text')
     session['current_frame'] = ct_fn + 1
-    return jsonify({'success': True})
+    return jsonify({'success': True, **_warning_fields(ct_res)})
 
 
 @app.route('/stopTracking', methods=['POST'])
@@ -3981,6 +4110,9 @@ def create_dataset():
         return jsonify({'success': False, 'message': message}), 400
     if not isinstance(video_uuids, list) or len(video_uuids) == 0 or any(not isinstance(v, str) or not v.strip() for v in video_uuids):
         return jsonify({'success': False, 'message': 'Please select at least one valid video.'}), 400
+    deduped_video_uuids = list(dict.fromkeys(video_uuids))
+    duplicate_count = len(video_uuids) - len(deduped_video_uuids)
+    video_uuids = deduped_video_uuids
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f'Video {vu} not found.'}), 404
@@ -3992,7 +4124,11 @@ def create_dataset():
         dataset_uuid, video_uuids, eval_percent, test_percent, export_format, augmentation_options, export_options
     ), name=f"Dataset-{dataset_uuid[:6]}").start()
 
-    return jsonify({'success': True, 'dataset_uuid': dataset_uuid})
+    resp = {'success': True, 'dataset_uuid': dataset_uuid}
+    if duplicate_count:
+        resp['warnings'] = [f"Removed {duplicate_count} duplicate video_uuid(s) from the dataset selection."]
+        resp['duplicate_video_uuids_removed'] = duplicate_count
+    return jsonify(resp)
 
 
 @app.route('/regenerateDataset', methods=['POST'])

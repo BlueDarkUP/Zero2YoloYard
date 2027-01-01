@@ -1406,7 +1406,7 @@
                             }),
                             success: function(res) {
                                 if (res.success) {
-                                    window.showToast(`Tagged ${res.updated_count} images as [${tagName}]!`);
+                                    window.showToast(`Tagged ${res.updated_count} images as [${tagName}]!${(res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''}`, 6000);
                                     card.find('.cluster-img-item').addClass('border-success');
                                     if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
                                 } else {
@@ -2152,7 +2152,7 @@
         }
 
         function stringToColor(str) {
-            if (customClassColors && customClassColors[str]) return customClassColors[str];
+            if (customClassColors && Object.prototype.hasOwnProperty.call(customClassColors, str) && customClassColors[str]) return customClassColors[str];
             let hash = 0;
             for (let i = 0; i < str.length; i++) hash = str.charCodeAt(i) + ((hash << 5) - hash);
             return `hsl(${(hash % 360 + 360) % 360}, 35%, 65%)`;
@@ -3689,7 +3689,7 @@
                                 start_frame: interpolationState.startFrameData, end_frame: endFrameData,
                                 expected_versions: (verRes && verRes.versions) || {}
                             }),
-                            success: function(res) { if (res.success) { showToast(res.message, 4000); window.cachedFrames = null; } else { window.sysAlert("Error: " + res.message, 'error'); } },
+                            success: function(res) { if (res.success) { showToast(res.message + ((res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''), 6000); window.cachedFrames = null; } else { window.sysAlert("Error: " + res.message, 'error'); } },
                             error: function() { window.sysAlert("Interpolation error.", 'error'); },
                             complete: function() {
                                 const nextFrame = Math.min(parseInt(interpolationState.startFrameData.frame_number), parseInt(endFrameData.frame_number)) + 1;
@@ -4380,7 +4380,7 @@
             const data = await resp.json();
             if (data.success) {
                 if (typeof window.showToast === 'function') {
-                    window.showToast(`🚀 ${data.message}`, 3000);
+                    window.showToast(`🚀 ${data.message}${(data.warnings && data.warnings.length) ? ' ⚠️ ' + data.warnings.join(' ') : ''}`, 6000);
                 } else {
                     alert(data.message);
                 }
