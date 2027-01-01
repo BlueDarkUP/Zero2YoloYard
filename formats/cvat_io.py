@@ -620,6 +620,24 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
     return elem
 
 
+def _unique_frame_ids(frames_data: List[Dict[str, Any]],
+                      multi_video: bool) -> Tuple[List[int], bool]:
+    """Image ids for one export: frame numbers, uniquified by sequence.
+
+    Duplicate frame numbers would emit duplicate CVAT image ids (and
+    shape/tag frame references pointing at both).  When any duplicate
+    exists (or frames span multiple videos), every id becomes its
+    sequence index instead; otherwise ids keep the frame numbers.
+    Returns (ids, had_duplicates).
+    """
+    numbers = [int(f.get("frame_number", i))
+               for i, f in enumerate(frames_data)]
+    had_duplicates = len(set(numbers)) != len(numbers)
+    if multi_video or had_duplicates:
+        return list(range(len(frames_data))), had_duplicates
+    return numbers, False
+
+
 class CvatXmlExporter(BaseFormatExporter):
     key = "cvat_xml"
     display_name = "CVAT for Images / Video 1.1 (XML)"
@@ -642,16 +660,30 @@ class CvatXmlExporter(BaseFormatExporter):
         images_dir = os.path.join(export_dir, "images")
         if save_media:
             os.makedirs(images_dir, exist_ok=True)
+        from .base import is_multi_video
+        multi = is_multi_video(frames_data)
+        frame_ids, had_dup_frames = _unique_frame_ids(frames_data, multi)
+        if had_dup_frames and not video_mode:
+            self.last_warnings.append(
+                "Duplicate frame numbers in export; CVAT image ids were "
+                "uniquified by sequence index instead of frame number.")
+        effective_frame_count = _frame_count(frames_data)
+        if not video_mode and had_dup_frames:
+            # Ids became sequence indices 0..n-1; count matches them.
+            effective_frame_count = len(frames_data)
+        elif not video_mode and frame_ids:
+            effective_frame_count = max(effective_frame_count,
+                                        max(frame_ids) + 1)
         root = ET.Element("annotations")
         ET.SubElement(root, "version").text = "1.1"
         meta = ET.SubElement(root, "meta")
         task = ET.SubElement(meta, "task")
         ET.SubElement(task, "id").text = "0"
         ET.SubElement(task, "name").text = options.get("name") or "z2yy_export"
-        ET.SubElement(task, "size").text = str(max(1, _frame_count(frames_data)))
+        ET.SubElement(task, "size").text = str(max(1, effective_frame_count))
         ET.SubElement(task, "mode").text = "interpolation" if video_mode else "annotation"
         ET.SubElement(task, "start_frame").text = "0"
-        ET.SubElement(task, "stop_frame").text = str(max(0, _frame_count(frames_data) - 1))
+        ET.SubElement(task, "stop_frame").text = str(max(0, effective_frame_count - 1))
         ET.SubElement(task, "frame_filter").text = ""
         labels_elem = ET.SubElement(task, "labels")
         for label in class_list:
@@ -711,8 +743,6 @@ class CvatXmlExporter(BaseFormatExporter):
                     else:
                         self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
         else:
-            from .base import is_multi_video
-            multi = is_multi_video(frames_data)
             allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
@@ -726,7 +756,7 @@ class CvatXmlExporter(BaseFormatExporter):
                     image_path=image_path, save_media=save_media,
                     options=options, use_source_stem=True)
                 image_elem = ET.SubElement(root, "image", {
-                    "id": str(idx if multi else frame_number), "name": name,
+                    "id": str(frame_ids[idx]), "name": name,
                     "width": str(width or 0), "height": str(height or 0),
                 })
                 if save_media and image_path and os.path.exists(image_path):
@@ -770,10 +800,24 @@ class CvatJsonExporter(BaseFormatExporter):
         images_dir = os.path.join(export_dir, "images")
         if save_media and not video_mode:
             os.makedirs(images_dir, exist_ok=True)
+        from .base import is_multi_video
+        multi = is_multi_video(frames_data)
+        frame_ids, had_dup_frames = _unique_frame_ids(frames_data, multi)
+        if had_dup_frames and not video_mode:
+            self.last_warnings.append(
+                "Duplicate frame numbers in export; CVAT image ids were "
+                "uniquified by sequence index instead of frame number.")
+        effective_frame_count = _frame_count(frames_data)
+        if not video_mode and had_dup_frames:
+            # Ids became sequence indices 0..n-1; count matches them.
+            effective_frame_count = len(frames_data)
+        elif not video_mode and frame_ids:
+            effective_frame_count = max(effective_frame_count,
+                                        max(frame_ids) + 1)
         payload: Dict[str, Any] = {
             "version": "1.1",
             "name": options.get("name") or "z2yy_export",
-            "frame_count": _frame_count(frames_data),
+            "frame_count": effective_frame_count,
             "mode": "interpolation" if video_mode else "annotation",
             "labels": [
                 {"name": str(label), "attributes": schemas.get(label, []) or []}
@@ -806,12 +850,10 @@ class CvatJsonExporter(BaseFormatExporter):
                         self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
             payload["tracks"] = list(tracks.values())
         else:
-            from .base import is_multi_video
-            multi = is_multi_video(frames_data)
             allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
-                out_frame_id = idx if multi else frame_number
+                out_frame_id = frame_ids[idx]
                 image_path = _frame_path(frame_info)
                 width = int(frame_info.get("width") or 0)
                 height = int(frame_info.get("height") or 0)

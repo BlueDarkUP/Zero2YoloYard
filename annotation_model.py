@@ -58,55 +58,76 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
     if not isinstance(obj, dict):
         return
 
-    def _check_val(val: Any, p: str) -> None:
-        if isinstance(val, bool):
-            raise ValueError(f"Boolean is not allowed as a numeric coordinate at {p}.")
-        if isinstance(val, str):
-            low = val.strip().lower()
-            if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
-                raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-            try:
-                fval = float(val)
-                if not math.isfinite(fval):
+    def _check_val(root: Any, root_path: str) -> None:
+        # Iterative: deeply nested holes/geometry must not blow the stack.
+        stack = [(root, root_path)]
+        seen_containers = set()
+        while stack:
+            val, p = stack.pop()
+            if isinstance(val, bool):
+                raise ValueError(f"Boolean is not allowed as a numeric coordinate at {p}.")
+            if isinstance(val, str):
+                low = val.strip().lower()
+                if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
                     raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-            except ValueError as ve:
-                if "Non-finite" in str(ve):
-                    raise
-            return
-        if isinstance(val, (list, tuple)):
-            for idx, item in enumerate(val):
-                _check_val(item, f"{p}[{idx}]")
-        elif isinstance(val, dict):
-            for k, v in val.items():
-                if k in ("cx", "cy", "rx", "ry", "x", "y", "w", "h", "v", "rotation", "rotation_y", "angle_deg", "score"):
-                    _check_val(v, f"{p}.{k}")
-                elif k in ("points", "corners", "corners_2d", "points2d", "center", "location", "dimensions", "scale", "size"):
-                    _check_val(v, f"{p}.{k}")
+                try:
+                    fval = float(val)
+                    if not math.isfinite(fval):
+                        raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+                except ValueError as ve:
+                    if "Non-finite" in str(ve):
+                        raise
+                continue
+            if isinstance(val, (list, tuple, dict)):
+                if id(val) in seen_containers:
+                    continue
+                seen_containers.add(id(val))
+            if isinstance(val, (list, tuple)):
+                for idx in range(len(val) - 1, -1, -1):
+                    stack.append((val[idx], f"{p}[{idx}]"))
+            elif isinstance(val, dict):
+                children = [
+                    (v, f"{p}.{k}") for k, v in val.items()
+                    if k in ("cx", "cy", "rx", "ry", "x", "y", "w", "h", "v",
+                             "rotation", "rotation_y", "angle_deg", "score",
+                             "points", "corners", "corners_2d", "points2d",
+                             "center", "location", "dimensions", "scale",
+                             "size")]
+                stack.extend(reversed(children))
 
     for field in ("bbox", "points", "polygon", "holes", "angle_deg", "rotation", "score", "ellipse", "cuboid", "obb", "keypoints"):
         if field in obj:
             _check_val(obj[field], f"{path}.{field}")
 
-    def _check_attr_strings(val: Any, p: str) -> None:
-        if isinstance(val, float) and not math.isfinite(val):
-            raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {p}.")
-        if isinstance(val, str):
-            low = val.strip().lower()
-            if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
-                raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-            try:
-                fval = float(low)
-                if not math.isfinite(fval):
+    def _check_attr_strings(root: Any, root_path: str) -> None:
+        stack = [(root, root_path)]
+        seen_containers = set()
+        while stack:
+            val, p = stack.pop()
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {p}.")
+            if isinstance(val, str):
+                low = val.strip().lower()
+                if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
                     raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-            except ValueError as ve:
-                if "Non-finite" in str(ve):
-                    raise
-        elif isinstance(val, dict):
-            for k, v in val.items():
-                _check_attr_strings(v, f"{p}.{k}")
-        elif isinstance(val, (list, tuple)):
-            for idx, item in enumerate(val):
-                _check_attr_strings(item, f"{p}[{idx}]")
+                try:
+                    fval = float(low)
+                    if not math.isfinite(fval):
+                        raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+                except ValueError as ve:
+                    if "Non-finite" in str(ve):
+                        raise
+                continue
+            if isinstance(val, (list, tuple, dict)):
+                if id(val) in seen_containers:
+                    continue
+                seen_containers.add(id(val))
+            if isinstance(val, dict):
+                stack.extend(reversed(
+                    [(v, f"{p}.{k}") for k, v in val.items()]))
+            elif isinstance(val, (list, tuple)):
+                for idx in range(len(val) - 1, -1, -1):
+                    stack.append((val[idx], f"{p}[{idx}]"))
 
     if "attributes" in obj and obj["attributes"] is not None:
         _check_attr_strings(obj["attributes"], f"{path}.attributes")
@@ -115,20 +136,29 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
 
 
 def assert_finite_numbers(obj: Any, path: str = "$") -> None:
-    """Recursively verify that no float in obj is NaN or infinite."""
-    if isinstance(obj, bool):
-        return
-    if isinstance(obj, float):
-        if not math.isfinite(obj):
-            raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {path}.")
-        return
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            assert_finite_numbers(v, f"{path}.{k}")
-        return
-    if isinstance(obj, (list, tuple)):
-        for idx, item in enumerate(obj):
-            assert_finite_numbers(item, f"{path}[{idx}]")
+    """Verify that no float in obj is NaN or infinite (iteratively, so
+    deeply nested structures such as holes cannot blow the stack)."""
+    stack = [(obj, path)]
+    seen_containers = set()
+    while stack:
+        val, p = stack.pop()
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, float):
+            if not math.isfinite(val):
+                raise ValueError(
+                    f"Non-finite float (NaN/Infinity) is not allowed at {p}.")
+            continue
+        if isinstance(val, (list, tuple, dict)):
+            if id(val) in seen_containers:
+                continue
+            seen_containers.add(id(val))
+        if isinstance(val, dict):
+            stack.extend(reversed(
+                [(v, f"{p}.{k}") for k, v in val.items()]))
+        elif isinstance(val, (list, tuple)):
+            for idx in range(len(val) - 1, -1, -1):
+                stack.append((val[idx], f"{p}[{idx}]"))
 
 COCO_POSE_17_SCHEMA = {
     "name": "COCO-Pose-17",
@@ -387,6 +417,55 @@ def _normalize_cuboid_dims(dims: Any) -> Optional[List[float]]:
     return values
 
 
+def _parse_cuboid_center(raw: Any) -> Optional[List[float]]:
+    """Parse a cuboid center/location to [x, y, z] floats, or None.
+
+    Accepts a 3-sequence or an {x, y, z} dict.  Missing keys, short
+    sequences, None/bool/non-numeric/non-finite values are malformed
+    (None) so callers can report/skip instead of crashing.
+    """
+    if isinstance(raw, dict):
+        if not all(k in raw for k in ("x", "y", "z")):
+            return None
+        raw = [raw["x"], raw["y"], raw["z"]]
+    if not isinstance(raw, (list, tuple)) or len(raw) < 3:
+        return None
+    values = []
+    for value in raw[:3]:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        values.append(number)
+    return values
+
+
+def cuboid_center(cuboid: Optional[Dict[str, Any]]) -> Optional[List[float]]:
+    """Canonical cuboid center [x, y, z] from center/location, or None."""
+    if not isinstance(cuboid, dict):
+        return None
+    raw = cuboid.get("center")
+    if raw is None:
+        raw = cuboid.get("location")
+    return _parse_cuboid_center(raw)
+
+
+def cuboid_dimensions(cuboid: Optional[Dict[str, Any]]) -> Optional[List[float]]:
+    """Canonical cuboid dimensions [l, w, h] from dimensions/scale/size."""
+    if not isinstance(cuboid, dict):
+        return None
+    for key in ("dimensions", "scale", "size"):
+        if cuboid.get(key) is not None:
+            dims = _normalize_cuboid_dims(cuboid[key])
+            if dims is not None:
+                return dims
+    return None
+
+
 def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     """Return the 8 projected 2D corners of a cuboid.
 
@@ -396,45 +475,55 @@ def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     """
     if not cuboid:
         return []
+    def _point2d(p):
+        raw = None
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            raw = (p[0], p[1])
+        elif isinstance(p, dict) and "x" in p and "y" in p:
+            raw = (p["x"], p["y"])
+        if raw is None or any(v is None or isinstance(v, bool) for v in raw):
+            return None
+        try:
+            return [float(raw[0]), float(raw[1])]
+        except (TypeError, ValueError):
+            return None
+
     if isinstance(cuboid, (list, tuple)) and len(cuboid) >= 8:
-        pts = []
-        for p in cuboid[:8]:
-            if isinstance(p, (list, tuple)) and len(p) >= 2:
-                pts.append([float(p[0]), float(p[1])])
-        if len(pts) == 8:
+        pts = [_point2d(p) for p in cuboid[:8]]
+        if all(p is not None for p in pts):
             return pts
 
     pts = cuboid.get("points") or cuboid.get("corners_2d") or cuboid.get("points2d")
     if isinstance(pts, (list, tuple)) and len(pts) >= 8:
-        out = []
-        for p in pts[:8]:
-            if isinstance(p, (list, tuple)) and len(p) >= 2:
-                out.append([float(p[0]), float(p[1])])
-            elif isinstance(p, dict) and "x" in p and "y" in p:
-                out.append([float(p["x"]), float(p["y"])])
-        if len(out) == 8:
+        out = [_point2d(p) for p in pts[:8]]
+        if all(p is not None for p in out):
             return out
 
-    # Try KITTI-style 3D -> 2D projection.
-    center = cuboid.get("center") or cuboid.get("location")
-    if isinstance(center, dict):
-        center = [center.get("x"), center.get("y"), center.get("z")]
-        if any(v is None or isinstance(v, bool) for v in center):
-            center = None
-    dims = _normalize_cuboid_dims(
-        cuboid.get("dimensions") or cuboid.get("scale") or cuboid.get("size"))
+    # Try KITTI-style 3D -> 2D projection.  A malformed center (dict
+    # missing a key, short list, None/non-numeric value) yields no
+    # corners instead of crashing; validate() reports it.
+    center = cuboid_center(cuboid)
+    dims = cuboid_dimensions(cuboid)
     # Unknown (all-non-positive, KITTI convention) or mixed-sign dims have
     # no meaningful projection; returning degenerate corners would make
     # validation reject an otherwise legitimate unknown-size cuboid.
     if dims is not None and not all(math.isfinite(v) and v > 0 for v in dims):
         dims = None
-    if center and dims and len(center) >= 3:
-        x, y, z = (float(center[0]), float(center[1]), float(center[2]))
+    if center and dims:
+        x, y, z = center
         l, w, h = (float(dims[0]), float(dims[1]), float(dims[2]))
-        ry = float(cuboid.get("rotation_y", cuboid.get("rotation", 0.0)) or 0.0)
-        cam = cuboid.get("calib") or cuboid.get("camera") or {}
-        fx = float(cam.get("fx", 721.5377)); fy = float(cam.get("fy", 721.5377))
-        cx0 = float(cam.get("cx", 609.5593)); cy0 = float(cam.get("cy", 172.854))
+        try:
+            ry = float(cuboid.get("rotation_y",
+                                  cuboid.get("rotation", 0.0)) or 0.0)
+            cam = cuboid.get("calib") or cuboid.get("camera") or {}
+            if not isinstance(cam, dict):
+                cam = {}
+            fx = float(cam.get("fx", 721.5377)); fy = float(cam.get("fy", 721.5377))
+            cx0 = float(cam.get("cx", 609.5593)); cy0 = float(cam.get("cy", 172.854))
+        except (TypeError, ValueError):
+            return []
+        if not all(math.isfinite(v) for v in (ry, fx, fy, cx0, cy0)):
+            return []
         if z <= 0.05:
             return []
         cos_r, sin_r = math.cos(ry), math.sin(ry)
@@ -694,21 +783,31 @@ def _ring_effective_area2(ring: List[Tuple[float, float]]) -> float:
     a plain shoelace sum; splitting at repeated vertices and summing
     |area| per lobe judges the shape the user actually drew.
     """
-    first_seen: Dict[Tuple[float, float], int] = {}
-    for index, point in enumerate(ring):
-        if point in first_seen:
-            start = first_seen[point]
-            lobe = ring[start:index]
-            rest = ring[index:] + ring[:start]
-            return (_ring_effective_area2(lobe)
-                    + _ring_effective_area2(rest))
-        first_seen[point] = index
-    area2 = 0.0
-    for i in range(len(ring)):
-        x1, y1 = ring[i]
-        x2, y2 = ring[(i + 1) % len(ring)]
-        area2 += x1 * y2 - x2 * y1
-    return abs(area2)
+    # Iterative lobe splitting: a ring pinched at many repeated
+    # vertices would otherwise recurse once per lobe and blow the stack.
+    total = 0.0
+    stack = [ring]
+    while stack:
+        current = stack.pop()
+        first_seen: Dict[Tuple[float, float], int] = {}
+        split = None
+        for index, point in enumerate(current):
+            if point in first_seen:
+                split = (first_seen[point], index)
+                break
+            first_seen[point] = index
+        if split is not None:
+            start, index = split
+            stack.append(current[start:index])
+            stack.append(current[index:] + current[:start])
+            continue
+        area2 = 0.0
+        for i in range(len(current)):
+            x1, y1 = current[i]
+            x2, y2 = current[(i + 1) % len(current)]
+            area2 += x1 * y2 - x2 * y1
+        total += abs(area2)
+    return total
 
 
 def _is_number_like(value: Any) -> bool:
@@ -728,11 +827,15 @@ def _is_number_like(value: Any) -> bool:
 def _is_point_like(value: Any) -> bool:
     if isinstance(value, dict):
         return "x" in value and "y" in value
-    # An all-numeric sequence longer than 2 is a flat ring, not a point.
-    return (isinstance(value, (list, tuple)) and len(value) >= 2
-            and _is_number_like(value[0]) and _is_number_like(value[1])
-            and not (len(value) > 2
-                     and all(_is_number_like(v) for v in value)))
+    if not (isinstance(value, (list, tuple)) and len(value) >= 2
+            and _is_number_like(value[0]) and _is_number_like(value[1])):
+        return False
+    if len(value) <= 3:
+        # [x, y] or a 3-coordinate point [x, y, z] (z dropped for the
+        # 2D ring).  A 3-number flat ring would be malformed anyway.
+        return True
+    # A longer all-numeric sequence is a flat ring, not a point.
+    return not all(_is_number_like(v) for v in value)
 
 
 def _canonical_point(point: Any) -> Any:
@@ -752,11 +855,19 @@ def _canonical_point(point: Any) -> Any:
 
 def _canonical_ring(ring: Any) -> Any:
     """Canonicalize one ring (flat / point list / dict form) if possible."""
-    if isinstance(ring, dict):
+    # Iteratively unwrap nested dict forms: deep nesting must not
+    # recurse (and a self-referential dict must not loop forever).
+    seen_ids = set()
+    while isinstance(ring, dict):
+        if id(ring) in seen_ids:
+            return ring
+        seen_ids.add(id(ring))
         for key in ("points", "ring", "polygon", "exterior"):
             if key in ring:
-                return _canonical_ring(ring[key])
-        return ring
+                ring = ring[key]
+                break
+        else:
+            return ring
     if isinstance(ring, (list, tuple)):
         if ring and all(_is_number_like(v) for v in ring):
             if len(ring) % 2:
@@ -781,13 +892,24 @@ def normalize_holes(holes: Any) -> Any:
     """
     if holes is None:
         return []
-    if isinstance(holes, dict):
+    # Iteratively unwrap nested dict wrappers ({"holes": {"holes": ...}})
+    # so deep nesting cannot blow the stack; bail out on a cycle.
+    seen_ids = set()
+    while isinstance(holes, dict):
+        if id(holes) in seen_ids:
+            return holes
+        seen_ids.add(id(holes))
         for key in ("interior", "holes", "rings"):
             if key in holes:
-                return normalize_holes(holes[key])
-        if any(k in holes for k in ("points", "ring", "polygon", "exterior")):
-            return [_canonical_ring(holes)]
-        return holes
+                holes = holes[key]
+                break
+        else:
+            if any(k in holes
+                   for k in ("points", "ring", "polygon", "exterior")):
+                return [_canonical_ring(holes)]
+            return holes
+    if holes is None:
+        return []
     if isinstance(holes, (list, tuple)):
         if not holes:
             return []
@@ -914,30 +1036,55 @@ class AnnotationObject:
         if self.cuboid is not None:
             # Accept dict-form center/dimensions and 2-element dims,
             # canonicalizing to lists; malformed values stay as-is so
-            # validate() can report them.
+            # validate() can report them (construction must not crash
+            # on a missing dict key, short list, or None coordinate).
             for _k in ("center", "location"):
                 if isinstance(self.cuboid.get(_k), dict):
                     _c = self.cuboid[_k]
-                    if all(k in _c for k in ("x", "y", "z")):
+                    if all(k in _c and _c[k] is not None
+                           for k in ("x", "y", "z")):
                         self.cuboid[_k] = [_c["x"], _c["y"], _c["z"]]
             for _k in ("dimensions", "scale", "size"):
                 if _k in self.cuboid and self.cuboid[_k] is not None:
                     _dims = _normalize_cuboid_dims(self.cuboid[_k])
                     if _dims is not None:
                         self.cuboid[_k] = _dims
+            # Canonicalize alias fields so consumers that only read
+            # center/dimensions (KITTI export) do not silently lose a
+            # cuboid given as location/scale/size.  Aliases are kept.
+            if self.cuboid.get("center") is None \
+                    and self.cuboid.get("location") is not None:
+                _loc = self.cuboid["location"]
+                self.cuboid["center"] = list(_loc) \
+                    if isinstance(_loc, (list, tuple)) else _loc
+            if self.cuboid.get("dimensions") is None:
+                for _k in ("scale", "size"):
+                    if self.cuboid.get(_k) is not None:
+                        _dims = _normalize_cuboid_dims(self.cuboid[_k])
+                        if _dims is not None:
+                            self.cuboid["dimensions"] = _dims
+                            break
             for _k in ("center", "location", "dimensions", "scale", "size", "rotation"):
                 if isinstance(self.cuboid.get(_k), (list, tuple)):
                     _coerced = []
                     for _v in self.cuboid[_k]:
                         if isinstance(_v, bool):
                             self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.cuboid.{_k}."
-                        _coerced.append(float(_v))
+                            _coerced.append(float(_v))
+                            continue
+                        try:
+                            _coerced.append(float(_v))
+                        except (TypeError, ValueError):
+                            _coerced.append(_v)  # validate() reports it
                     self.cuboid[_k] = _coerced
             if self.cuboid.get("rotation_y") is not None:
                 if isinstance(self.cuboid["rotation_y"], bool):
                     self._bool_coord_error = "Boolean is not allowed as a numeric coordinate at $.cuboid.rotation_y."
                 else:
-                    self.cuboid["rotation_y"] = float(self.cuboid["rotation_y"])
+                    try:
+                        self.cuboid["rotation_y"] = float(self.cuboid["rotation_y"])
+                    except (TypeError, ValueError):
+                        pass  # validate()/exporters guard non-numeric ry
         self.point_cloud = dict(point_cloud) if isinstance(point_cloud, dict) else None
 
         if angle_deg is not None:
@@ -990,19 +1137,15 @@ class AnnotationObject:
                 ys = [pt[1] for pt in corners]
                 if xs and ys:
                     return [min(xs), min(ys), max(xs), max(ys)]
-            if self.cuboid and self.cuboid.get("location"):
-                loc = self.cuboid["location"]
-                if isinstance(loc, dict):
-                    loc = [loc.get("x"), loc.get("y"), loc.get("z")]
-                dims = _normalize_cuboid_dims(
-                    self.cuboid.get("dimensions") or self.cuboid.get("scale")
-                    or self.cuboid.get("size"))
-                if len(loc) >= 2 and loc[0] is not None and loc[1] is not None \
-                        and dims and all(v > 0 for v in dims):
-                    return [float(loc[0]) - dims[0] / 2,
-                            float(loc[1]) - dims[2] / 2,
-                            float(loc[0]) + dims[0] / 2,
-                            float(loc[1]) + dims[2] / 2]
+            if self.cuboid:
+                loc = cuboid_center(self.cuboid)
+                dims = cuboid_dimensions(self.cuboid)
+                if loc and dims and all(
+                        math.isfinite(v) and v > 0 for v in dims):
+                    return [loc[0] - dims[0] / 2,
+                            loc[1] - dims[2] / 2,
+                            loc[0] + dims[0] / 2,
+                            loc[1] + dims[2] / 2]
         if self.points:
             xs = [pt[0] for pt in self.points]
             ys = [pt[1] for pt in self.points]
@@ -1064,10 +1207,23 @@ class AnnotationObject:
             if not self.points or len(self.points) < 1:
                 errors.append("points requires at least 1 point")
         elif t == "cuboid":
-            if not self.points or len(self.points) < 8:
-                if not (self.cuboid and (self.cuboid.get("location") or self.cuboid.get("center"))):
-                    errors.append("cuboid requires 8 projected points or 3D location/dimensions")
-            if self.points and len(self.points) >= 8:
+            cuboid = self.cuboid if isinstance(self.cuboid, dict) else {}
+            # Center integrity: a present center/location must be a
+            # complete [x, y, z] / {x, y, z} of finite numbers.  A dict
+            # missing a key, a short list, or a None value is an error
+            # here, not a crash in construction or export.
+            center_present = any(cuboid.get(k) is not None
+                                 for k in ("center", "location"))
+            for _k in ("center", "location"):
+                if cuboid.get(_k) is not None \
+                        and _parse_cuboid_center(cuboid[_k]) is None:
+                    errors.append(
+                        f"cuboid {_k} must be three finite numbers "
+                        f"([x, y, z] or {{x, y, z}})")
+            has_points = bool(self.points and len(self.points) >= 8)
+            if not has_points and not center_present:
+                errors.append("cuboid requires 8 projected points or 3D location/dimensions")
+            if has_points:
                 ring = _parse_ring(self.points[:8])
                 if ring is None:
                     errors.append("cuboid points must be finite numeric coordinates")
@@ -1077,11 +1233,12 @@ class AnnotationObject:
                     # when the cuboid as a whole encloses area.
                     errors.append("cuboid must have positive area")
             dims = None
-            if isinstance(self.cuboid, dict):
-                dims = (self.cuboid.get("dimensions") or self.cuboid.get("scale")
-                        or self.cuboid.get("size"))
+            for _k in ("dimensions", "scale", "size"):
+                if cuboid.get(_k):
+                    dims = cuboid[_k]
+                    break
+            normalized = _normalize_cuboid_dims(dims) if dims else None
             if dims:
-                normalized = _normalize_cuboid_dims(dims)
                 if normalized is None or not all(
                         math.isfinite(v) for v in normalized):
                     errors.append(
@@ -1094,6 +1251,21 @@ class AnnotationObject:
                     errors.append(
                         "cuboid dimensions must be all positive, or all "
                         "zero/negative for unknown size")
+            # Unknown/missing dimensions are only exportable when a
+            # bbox or the 8 projected points carry the geometry;
+            # otherwise exporters would silently drop the object.
+            unknown_dims = normalized is None or all(
+                v <= 0 for v in normalized)
+            usable_bbox = bool(
+                self.bbox and len(self.bbox) == 4
+                and is_finite_bbox(self.bbox)
+                and float(self.bbox[2]) > float(self.bbox[0])
+                and float(self.bbox[3]) > float(self.bbox[1]))
+            if unknown_dims and not usable_bbox and not has_points \
+                    and center_present:
+                errors.append(
+                    "cuboid with unknown dimensions requires a bbox or "
+                    "8 projected points")
         elif t == "obb":
             if not self.points or len(self.points) < 4:
                 errors.append("obb requires 4 corners")

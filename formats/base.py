@@ -192,6 +192,9 @@ def _settings_export_ext() -> str:
                   else DEFAULT_EXPORT_IMAGE_FORMAT)
 
 
+_RESOLVED_EXT_CACHE_KEY = "_z2yy_resolved_export_ext"
+
+
 def resolve_export_ext(options: Optional[Dict[str, Any]] = None) -> str:
     """Return the configured export image extension ('.jpg'/'.png'/'.webp').
 
@@ -199,11 +202,27 @@ def resolve_export_ext(options: Optional[Dict[str, Any]] = None) -> str:
     saved setting is read lazily from settings_manager, falling back to
     '.jpg' if settings are unavailable.  Self-contained so the fallback
     path honors settings too instead of silently defaulting to jpg.
+
+    The result is cached on the options dict itself: one export passes
+    the same options object for every frame (and to the warning helper),
+    so settings are read once per export and changing the saved setting
+    mid-export cannot mix extensions within one output.  A fresh export
+    builds fresh options (**options), so the cache does not leak across
+    exports; changing the explicit format value invalidates it.
     """
-    _raw, ext = explicit_export_image_format(options)
-    if ext:
-        return ext
-    return _settings_export_ext()
+    raw, ext = explicit_export_image_format(options)
+    if isinstance(options, dict):
+        cached = options.get(_RESOLVED_EXT_CACHE_KEY)
+        if isinstance(cached, tuple) and len(cached) == 2 \
+                and cached[0] == raw:
+            return cached[1]
+    resolved = ext or _settings_export_ext()
+    if isinstance(options, dict):
+        try:
+            options[_RESOLVED_EXT_CACHE_KEY] = (raw, resolved)
+        except TypeError:
+            pass
+    return resolved
 
 
 def _append_warning(exporter: Any, message: str) -> None:
@@ -264,10 +283,13 @@ def warn_locked_image_format(exporter: Any, options: Optional[Dict[str, Any]],
 
 def warn_datumaro_image_format(exporter: Any, options: Optional[Dict[str, Any]],
                                format_key: str, media_copied: int = 0) -> None:
-    """Warn when a Datumaro format cannot honor an explicit image format.
+    """Warn that a Datumaro format may not honor an explicit image format.
 
-    Only an explicit non-default format (or an unsupported one) with real
-    media copied warns; the default/explicit-jpg case is noise.
+    Datumaro decides per format what image encoding it writes, and even
+    an explicit .jpg (the default elsewhere) may be ignored by formats
+    that write e.g. PNG.  Without a reliable per-format table, any
+    explicit format with real media copied warns once, in uncertain
+    terms, instead of silently assuming jpg was honored.
     """
     if not media_copied:
         return
@@ -278,15 +300,17 @@ def warn_datumaro_image_format(exporter: Any, options: Optional[Dict[str, Any]],
         _append_warning(
             exporter,
             f"Unsupported export image format {raw!r} was ignored; format "
-            f"'{format_key}' is provided by Datumaro and keeps the image "
-            f"format Datumaro writes for this format "
+            f"'{format_key}' is provided by Datumaro and may not write "
+            f"images in the requested format; images keep whatever format "
+            f"Datumaro writes for this format "
             f"(supported: jpg, png, webp).")
-    elif ext != "." + DEFAULT_EXPORT_IMAGE_FORMAT:
+    else:
         _append_warning(
             exporter,
-            f"Format '{format_key}' is provided by Datumaro and does not "
+            f"Format '{format_key}' is provided by Datumaro and may not "
             f"honor the explicitly requested export image format ({ext}); "
-            f"images keep the format Datumaro writes for this format.")
+            f"images may keep whatever format Datumaro writes for this "
+            f"format instead.")
 
 
 class UniqueNameAllocator:
@@ -300,18 +324,47 @@ class UniqueNameAllocator:
     """
 
     def __init__(self) -> None:
-        self._used = set()
+        self._used = set()        # casefolded filenames handed out
+        self._used_stems = set()  # casefolded stems handed out
+        # Next suffix to try per (kind, stem, ext) key.  The counter only
+        # moves forward, so claiming the same stem N times is O(N) total
+        # (amortized O(1) per claim) instead of rescanning _1.._N each
+        # time.  A failed probe means that name was already handed out,
+        # so total probes stay linear even when natural names like
+        # "a_1.jpg" were claimed independently.
+        self._counters: Dict[Tuple[str, str, str], int] = {}
 
-    def claim(self, stem: str, ext: str) -> Tuple[str, str]:
+    def _claim(self, stem: str, ext: str, unique_stem: bool) -> Tuple[str, str]:
         stem = str(stem) or "frame"
         ext = str(ext or "")
-        candidate = stem
-        suffix = 0
-        while (candidate + ext).casefold() in self._used:
+        key = ("stem" if unique_stem else "name",
+               stem.casefold(), "" if unique_stem else ext.casefold())
+        suffix = self._counters.get(key, 0)
+        while True:
+            candidate = stem if suffix == 0 else f"{stem}_{suffix}"
+            filename_key = (candidate + ext).casefold()
+            if filename_key not in self._used and not (
+                    unique_stem
+                    and candidate.casefold() in self._used_stems):
+                break
             suffix += 1
-            candidate = f"{stem}_{suffix}"
-        self._used.add((candidate + ext).casefold())
+        self._counters[key] = suffix + 1
+        self._used.add(filename_key)
+        self._used_stems.add(candidate.casefold())
         return candidate, candidate + ext
+
+    def claim(self, stem: str, ext: str) -> Tuple[str, str]:
+        """Claim a unique filename; same stem with another ext is allowed."""
+        return self._claim(stem, ext, unique_stem=False)
+
+    def claim_stem(self, stem: str, ext: str) -> Tuple[str, str]:
+        """Claim a unique stem (case-insensitive), whatever the extension.
+
+        For formats pairing files by stem (Supervisely img/<stem>.<ext>
+        with ann/<stem>.json): a.jpg + a.png must not share stem "a" or
+        the second ann/a.json overwrites the first.
+        """
+        return self._claim(stem, ext, unique_stem=True)
 
 
 def frame_image_name(allocator: UniqueNameAllocator,
@@ -322,6 +375,7 @@ def frame_image_name(allocator: UniqueNameAllocator,
                      options: Optional[Dict[str, Any]] = None,
                      locked_ext: Optional[str] = None,
                      use_source_stem: bool = False,
+                     unique_stem: bool = False,
                      pad: int = 6, prefix: str = "frame_") -> Tuple[str, str]:
     """Return the unique (stem, filename) reference for one frame's image.
 
@@ -331,11 +385,17 @@ def frame_image_name(allocator: UniqueNameAllocator,
     extension verbatim — renaming it to the export extension would point
     at a file the user does not have.  Locked formats keep their spec
     stem/extension pairing regardless (their reference is the stem).
+
+    unique_stem additionally makes the stem itself unique (case-
+    insensitive) across extensions, for stem-paired formats such as
+    Supervisely where ann/<stem>.json must not collide for a.jpg/a.png
+    even when save_media=False keeps both source extensions.
     """
+    claim = allocator.claim_stem if unique_stem else allocator.claim
     if not save_media and locked_ext is None and image_path:
         stem, ext = os.path.splitext(os.path.basename(str(image_path)))
         if stem:
-            return allocator.claim(stem, ext)
+            return claim(stem, ext)
     if multi_video:
         stem = unique_frame_stem(frame_info, idx, multi_video=True,
                                  pad=pad, prefix=prefix)
@@ -345,7 +405,7 @@ def frame_image_name(allocator: UniqueNameAllocator,
     else:
         stem = unique_frame_stem(frame_info, idx, pad=pad, prefix=prefix)
     ext = locked_ext or resolve_export_ext(options)
-    return allocator.claim(stem, ext)
+    return claim(stem, ext)
 
 
 def copy_image_as(src: str, dst: str) -> None:
@@ -356,37 +416,63 @@ def copy_image_as(src: str, dst: str) -> None:
     goes to a temp file in the destination directory and is atomically
     replaced into place, so a failed transcode never deletes or truncates
     a pre-existing dst, and src == dst is a no-op instead of deleting
-    the source.
+    the source.  The same file under a *different* extension (hardlink /
+    symlink) is still transcoded, so dst bytes match its extension; the
+    atomic replace breaks the link instead of modifying src.  A
+    transcoded dst keeps a pre-existing dst's permissions, or gets
+    0o666 & ~umask when newly created.
     """
     src_abs = os.path.abspath(src)
     dst_abs = os.path.abspath(dst)
     if src_abs == dst_abs:
         return
+    src_ext = os.path.splitext(src)[1].lower()
+    dst_ext = os.path.splitext(dst)[1].lower()
+    same_format = src_ext == dst_ext or (
+        src_ext in (".jpg", ".jpeg") and dst_ext in (".jpg", ".jpeg"))
+    dst_mode = None
     if os.path.exists(dst_abs):
         try:
-            if os.path.samefile(src_abs, dst_abs):
+            if same_format and os.path.samefile(src_abs, dst_abs):
                 return
         except OSError:
             pass
+        try:
+            import stat
+            dst_mode = stat.S_IMODE(os.stat(dst_abs).st_mode)
+        except OSError:
+            dst_mode = None
     dst_dir = os.path.dirname(dst_abs)
     os.makedirs(dst_dir, exist_ok=True)
-    src_ext = os.path.splitext(src)[1].lower()
-    dst_ext = os.path.splitext(dst)[1].lower()
-    import tempfile
-    fd, tmp = tempfile.mkstemp(dir=dst_dir, prefix=".z2yy-export-",
-                               suffix=dst_ext or ".tmp")
-    os.close(fd)
+    # Create the temp file with mode 0o666 so the kernel applies the
+    # process umask (mkstemp would force 0o600, and reading the umask
+    # back via os.umask is not thread-safe).
+    import uuid
+    tmp = None
+    for _ in range(100):
+        candidate = os.path.join(
+            dst_dir, f".z2yy-export-{uuid.uuid4().hex}{dst_ext or '.tmp'}")
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                         0o666)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        tmp = candidate
+        break
+    if tmp is None:
+        raise OSError(f"Failed to create temp file in {dst_dir}")
     try:
-        if src_ext == dst_ext or (src_ext in (".jpg", ".jpeg")
-                                  and dst_ext in (".jpg", ".jpeg")):
+        if same_format:
             import shutil
             shutil.copy2(src_abs, tmp)
         else:
             _transcode_image(src_abs, tmp, dst_ext)
-            try:
-                os.chmod(tmp, 0o644)
-            except OSError:
-                pass
+            if dst_mode is not None:
+                try:
+                    os.chmod(tmp, dst_mode)
+                except OSError:
+                    pass
         os.replace(tmp, dst_abs)
     except BaseException:
         try:
@@ -397,16 +483,37 @@ def copy_image_as(src: str, dst: str) -> None:
 
 
 def _transcode_image(src: str, dst: str, dst_ext: str) -> None:
-    """Transcode src into dst (whose extension selects the format)."""
+    """Transcode src into dst (whose extension selects the format).
+
+    EXIF orientation is baked into the pixels (the tag is not carried
+    over), JPEG/WebP use quality 95/90, and 16-bit grayscale is kept
+    as I;16 for PNG/TIFF instead of being clipped to 8 bits; formats
+    that cannot hold 16 bits get a properly scaled (value/257) 8-bit
+    image rather than PIL's clipping convert("L").
+    """
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
         with Image.open(src) as img:
             img.load()
-            if dst_ext in (".jpg", ".jpeg", ".bmp"):
+            img = ImageOps.exif_transpose(img)
+            save_kwargs: Dict[str, Any] = {}
+            if dst_ext in (".jpg", ".jpeg"):
+                save_kwargs["quality"] = 95
+            elif dst_ext == ".webp":
+                save_kwargs["quality"] = 90
+            is_16bit = img.mode.startswith("I;16") or img.mode == "I"
+            if is_16bit and dst_ext in (".png", ".tif", ".tiff"):
+                if img.mode == "I;16L":
+                    img = img.convert("I;16")
+                # I;16 / I save to PNG/TIFF at full depth: keep as-is.
+            elif is_16bit:
+                img = img.convert("I").point(
+                    lambda v: v / 257).convert("L")
+            elif dst_ext in (".jpg", ".jpeg", ".bmp"):
                 if img.mode not in ("RGB", "L"):
                     img = img.convert("RGB")
             elif dst_ext in (".png", ".webp", ".tif", ".tiff"):
-                # CMYK/YCbCr/LAB/P/I;16 etc. cannot be stored as PNG/WebP
+                # CMYK/YCbCr/LAB/P etc. cannot be stored as PNG/WebP
                 # directly; normalize, preserving alpha when present.
                 if img.mode == "P":
                     img = img.convert(
@@ -416,7 +523,7 @@ def _transcode_image(src: str, dst: str, dst_ext: str) -> None:
                 elif img.mode not in ("RGB", "RGBA", "L"):
                     img = img.convert(
                         "RGBA" if "A" in img.getbands() else "RGB")
-            img.save(dst)
+            img.save(dst, **save_kwargs)
         return
     except Exception as pillow_exc:
         # Pillow could not read/write it; cv2 covers a few formats Pillow
@@ -427,7 +534,12 @@ def _transcode_image(src: str, dst: str, dst_ext: str) -> None:
             image = cv2.imread(src, cv2.IMREAD_UNCHANGED)
             if image is None:
                 raise OSError(f"Failed to read source image: {src}")
-            if not cv2.imwrite(dst, image):
+            params = []
+            if dst_ext in (".jpg", ".jpeg"):
+                params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
+            elif dst_ext == ".webp":
+                params = [int(cv2.IMWRITE_WEBP_QUALITY), 90]
+            if not cv2.imwrite(dst, image, params):
                 raise OSError(f"Failed to write exported image: {dst}")
         except Exception:
             raise pillow_exc

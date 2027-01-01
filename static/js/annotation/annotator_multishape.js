@@ -18,6 +18,10 @@ class MultiShapeAnnotator {
         this.hoverPoint = null;
         this.hoveredObjectId = null;
         this.hoveredHandle = null; // { id, key, index }
+        this._bboxCache = new WeakMap(); // obj -> { bbox, signature... }
+        this._sortedCache = null;
+        this._bboxNearCandidates = [];
+        this._bboxNearCandidate = null;
 
         window.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
@@ -115,14 +119,63 @@ class MultiShapeAnnotator {
         return Object.assign(obj, geometry || {});
     }
 
+    ringSignedArea(points) {
+        let sum = 0;
+        for (let i = 0; i < points.length; i++) {
+            const a = points[i], b = points[(i + 1) % points.length];
+            sum += a[0] * b[1] - b[0] * a[1];
+        }
+        return sum / 2;
+    }
+
     finishCurrent(force = false) {
         const cls = this.requireClass();
         if (!cls) return;
         if (this.polygonPoints.length >= 3) {
-            const obj = this.newObject('polygon', cls, { points: this.polygonPoints.map(p => [p[0], p[1]]), polygon: this.polygonPoints.map(p => [p[0], p[1]]) });
+            // Degenerate ring (collinear / duplicate-collapsed): reject
+            // and keep editing instead of committing a zero-area polygon.
+            const distinct = [];
+            for (const p of this.polygonPoints) {
+                const last = distinct[distinct.length - 1];
+                if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-6) distinct.push(p);
+            }
+            while (distinct.length > 1 &&
+                   Math.hypot(distinct[0][0] - distinct[distinct.length - 1][0],
+                              distinct[0][1] - distinct[distinct.length - 1][1]) <= 1e-6) {
+                distinct.pop();
+            }
+            if (distinct.length < 3 || Math.abs(this.ringSignedArea(distinct)) <= 0.01) {
+                // Prune duplicates so continued editing can actually fix
+                // the ring instead of re-rejecting on the same points.
+                this.polygonPoints = distinct.map(p => [p[0], p[1]]);
+                this.toast('Polygon rejected: points are collinear or degenerate (zero area). Keep editing or press Esc to cancel.', 3000);
+                this.core.render();
+                return;
+            }
+            const obj = this.newObject('polygon', cls, { points: distinct.map(p => [p[0], p[1]]), polygon: distinct.map(p => [p[0], p[1]]) });
             this.commit(obj);
             this.polygonPoints = [];
         } else if (this.polylinePoints.length >= 2) {
+            let hasDuplicate = false, totalLength = 0;
+            for (let i = 1; i < this.polylinePoints.length; i++) {
+                const d = Math.hypot(this.polylinePoints[i][0] - this.polylinePoints[i - 1][0],
+                                     this.polylinePoints[i][1] - this.polylinePoints[i - 1][1]);
+                if (d <= 1e-6) hasDuplicate = true;
+                totalLength += d;
+            }
+            if (hasDuplicate || totalLength <= 1e-6) {
+                // Prune the duplicates so the kept editing session is not
+                // trapped re-rejecting on the same buffer forever.
+                const pruned = [];
+                for (const p of this.polylinePoints) {
+                    const last = pruned[pruned.length - 1];
+                    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-6) pruned.push([p[0], p[1]]);
+                }
+                this.polylinePoints = pruned;
+                this.toast('Polyline rejected: duplicate consecutive points removed. Keep editing, then finish again, or press Esc to cancel.', 3000);
+                this.core.render();
+                return;
+            }
             const obj = this.newObject('polyline', cls, { points: this.polylinePoints.map(p => [p[0], p[1]]) });
             this.commit(obj);
             this.polylinePoints = [];
@@ -163,6 +216,7 @@ class MultiShapeAnnotator {
                 const snap = JSON.parse(JSON.stringify(this.drag.snapshot));
                 Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
                 Object.assign(obj, snap);
+                this.invalidateBBoxCache(obj);
             }
         }
         this.polygonPoints = [];
@@ -177,14 +231,30 @@ class MultiShapeAnnotator {
         this.hoveredObjectId = null;
         this.hoveredHandle = null;
         this.hoverPoint = null;
+        this._bboxNearCandidates = [];
+        this._bboxNearCandidate = null;
+        if (this.core && this.core.canvas) {
+            this.core.canvas.style.cursor = this.tool === 'select' ? 'default' : 'crosshair';
+        }
         if (this.core) this.core.render();
     }
 
+    clearHover() {
+        this.hoveredObjectId = null;
+        this.hoveredHandle = null;
+    }
+
+    // The real outer ring: when points/polygon mirrors disagree in
+    // length, the longer ring wins — a short stale mirror must not
+    // shadow the real ring. Equal length: `polygon` is canonical.
     polygonRing(obj) {
         if (!obj) return null;
-        if (Array.isArray(obj.points) && obj.points.length >= 3) return obj.points;
-        if (Array.isArray(obj.polygon) && obj.polygon.length >= 3) return obj.polygon;
-        return null;
+        const pts = Array.isArray(obj.points) ? obj.points : null;
+        const poly = Array.isArray(obj.polygon) ? obj.polygon : null;
+        let ring = null;
+        if (pts && poly) ring = pts.length > poly.length ? pts : poly;
+        else ring = poly || pts;
+        return (ring && ring.length >= 3) ? ring : null;
     }
 
     deleteSelected() {
@@ -198,7 +268,92 @@ class MultiShapeAnnotator {
         }
     }
 
+    invalidateBBoxCache(obj) {
+        if (obj) this._bboxCache.delete(obj);
+    }
+
+    // Cached objectBBox: hover hit-testing must not rescan every vertex
+    // of every object per mousemove. Keyed by object identity (WeakMap)
+    // and validated against the geometry references/lengths (plus the
+    // scalar ellipse/bbox values), so replaced arrays — frame load,
+    // undo, translate, import — miss naturally. In-place vertex edits
+    // go through resizeObject/translateObject/cancel rollback, which
+    // invalidate explicitly.
     objectBBox(obj) {
+        if (!obj) return null;
+        const cached = this._bboxCache.get(obj);
+        if (cached &&
+            cached.type === obj.type &&
+            cached.points === obj.points &&
+            cached.pointsLen === (Array.isArray(obj.points) ? obj.points.length : -1) &&
+            cached.polygon === obj.polygon &&
+            cached.polygonLen === (Array.isArray(obj.polygon) ? obj.polygon.length : -1) &&
+            cached.bboxRef === obj.bbox &&
+            cached.bboxVals === (Array.isArray(obj.bbox) ? obj.bbox.join(',') : '') &&
+            cached.ellipse === obj.ellipse &&
+            cached.ellipseVals === (obj.ellipse
+                ? [obj.ellipse.cx, obj.ellipse.cy, obj.ellipse.rx, obj.ellipse.ry, obj.ellipse.rotation || 0].join(',')
+                : '') &&
+            cached.keypoints === obj.keypoints &&
+            cached.keypointsLen === (Array.isArray(obj.keypoints) ? obj.keypoints.length : -1)) {
+            return cached.bbox;
+        }
+        const bbox = this.computeObjectBBox(obj);
+        this._bboxCache.set(obj, {
+            bbox,
+            type: obj.type,
+            points: obj.points,
+            pointsLen: Array.isArray(obj.points) ? obj.points.length : -1,
+            polygon: obj.polygon,
+            polygonLen: Array.isArray(obj.polygon) ? obj.polygon.length : -1,
+            bboxRef: obj.bbox,
+            bboxVals: Array.isArray(obj.bbox) ? obj.bbox.join(',') : '',
+            ellipse: obj.ellipse,
+            ellipseVals: obj.ellipse
+                ? [obj.ellipse.cx, obj.ellipse.cy, obj.ellipse.rx, obj.ellipse.ry, obj.ellipse.rotation || 0].join(',')
+                : '',
+            keypoints: obj.keypoints,
+            keypointsLen: Array.isArray(obj.keypoints) ? obj.keypoints.length : -1
+        });
+        return bbox;
+    }
+
+    // Topmost-first objects, cached across mousemoves (see detection
+    // annotator): validated by array/element identity + z_order.
+    sortedDescCached() {
+        const objects = this.core.annotations.objects || [];
+        const cache = this._sortedCache;
+        if (cache && cache.src === objects && cache.refs.length === objects.length &&
+            cache.refs.every((o, i) => o === objects[i] && cache.zs[i] === objects[i].z_order)) {
+            return cache.desc;
+        }
+        const desc = this.core.getSortedObjects().slice().reverse();
+        this._sortedCache = {
+            src: objects,
+            refs: objects.slice(),
+            zs: objects.map(o => o.z_order),
+            desc
+        };
+        return desc;
+    }
+
+    // Round a resized axis without breaking the size floor or inflating
+    // past the original size when clamped at that floor (see detection).
+    roundResizeAxis(lo, hi, minSize, origSize, movingLo) {
+        const rlo = Math.round(lo), rhi = Math.round(hi);
+        const width = hi - lo, rWidth = rhi - rlo;
+        if (width <= minSize + 1e-9 && (rWidth < minSize || rWidth > origSize)) {
+            return [lo, hi];
+        }
+        if (rWidth < minSize) {
+            return movingLo
+                ? [rhi - Math.ceil(minSize), rhi]
+                : [rlo, rlo + Math.ceil(minSize)];
+        }
+        return [rlo, rhi];
+    }
+
+    computeObjectBBox(obj) {
         // Fast min/max loop: no intermediate arrays / spread, so hover
         // coarse-filtering stays cheap on many-vertex objects.
         const bboxOfPoints = (pts) => {
@@ -248,20 +403,26 @@ class MultiShapeAnnotator {
     }
 
     hitTest(pt) {
-        const objects = this.core.getSortedObjects().slice().reverse();
-        // Topmost object whose bbox is within handle radius: hover reuses
-        // this instead of rescanning every object's bbox a second time.
+        const objects = this.sortedDescCached();
+        // Every object whose bbox is within handle radius, topmost first:
+        // hover probes handles among exactly these (plus the selected
+        // object), mirroring mousedown. The bbox scan always completes
+        // (cached bboxes make it cheap); the expensive precise test runs
+        // only until the topmost body hit is found.
         this._bboxNearCandidate = null;
+        this._bboxNearCandidates = [];
         const handlePad = this.px(10);
+        const pad = this.px(3);
+        let hit = null;
         for (const obj of objects) {
             const bbox = this.objectBBox(obj);
             if (!bbox) continue;
-            if (!this._bboxNearCandidate &&
-                pt.x >= bbox[0] - handlePad && pt.x <= bbox[2] + handlePad &&
+            if (pt.x >= bbox[0] - handlePad && pt.x <= bbox[2] + handlePad &&
                 pt.y >= bbox[1] - handlePad && pt.y <= bbox[3] + handlePad) {
-                this._bboxNearCandidate = obj;
+                if (!this._bboxNearCandidate) this._bboxNearCandidate = obj;
+                this._bboxNearCandidates.push(obj);
             }
-            const pad = this.px(3);
+            if (hit) continue;
             const inBBox = pt.x >= bbox[0] - pad && pt.x <= bbox[2] + pad && pt.y >= bbox[1] - pad && pt.y <= bbox[3] + pad;
             if (!inBBox) continue;
             if (obj.type === 'polygon') {
@@ -270,12 +431,12 @@ class MultiShapeAnnotator {
                 if (!this.pointInPolygon(pt, ring)) continue;
                 const inHole = (obj.holes || []).some(hole =>
                     hole && hole.length >= 3 && this.pointInPolygon(pt, hole));
-                if (!inHole) return obj;
+                if (!inHole) hit = obj;
             } else if (obj.type === 'polyline' && obj.points && obj.points.length >= 2) {
-                if (this.distanceToPolyline(pt, obj.points) <= this.px(7)) return obj;
+                if (this.distanceToPolyline(pt, obj.points) <= this.px(7)) hit = obj;
             } else if (obj.type === 'points' && obj.points && obj.points.length) {
                 for (const p of obj.points) {
-                    if (Math.hypot(pt.x - p[0], pt.y - p[1]) <= this.px(10)) return obj;
+                    if (Math.hypot(pt.x - p[0], pt.y - p[1]) <= this.px(10)) { hit = obj; break; }
                 }
             } else if (obj.type === 'ellipse' && obj.ellipse) {
                 const el = obj.ellipse;
@@ -284,7 +445,7 @@ class MultiShapeAnnotator {
                 const dx = pt.x - (+el.cx), dy = pt.y - (+el.cy);
                 const lx = dx * Math.cos(t) + dy * Math.sin(t);
                 const ly = -dx * Math.sin(t) + dy * Math.cos(t);
-                if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) return obj;
+                if ((lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1) hit = obj;
             } else if (obj.type === 'cuboid' && obj.points && obj.points.length >= 8) {
                 // All 6 faces (front/back/top/bottom/left/right), so the
                 // visible side/top faces are clickable, not just front/back.
@@ -295,19 +456,19 @@ class MultiShapeAnnotator {
                     [p[0], p[3], p[7], p[4]], [p[1], p[2], p[6], p[5]]
                 ];
                 for (const face of faces) {
-                    if (this.pointInPolygon(pt, face)) return obj;
+                    if (this.pointInPolygon(pt, face)) { hit = obj; break; }
                 }
             } else if (obj.type === 'obb' && obj.points && obj.points.length >= 4) {
-                if (this.pointInPolygon(pt, obj.points)) return obj;
+                if (this.pointInPolygon(pt, obj.points)) hit = obj;
             } else if (obj.type === 'keypoint' && obj.keypoints && obj.keypoints.length) {
                 for (const k of obj.keypoints) {
-                    if (Math.hypot(pt.x - k.x, pt.y - k.y) <= this.px(10)) return obj;
+                    if (Math.hypot(pt.x - k.x, pt.y - k.y) <= this.px(10)) { hit = obj; break; }
                 }
             } else if (obj.type === 'bbox' || obj.type === 'cuboid') {
-                return obj;
+                hit = obj;
             }
         }
-        return null;
+        return hit;
     }
 
     pointInPolygon(pt, poly) {
@@ -420,16 +581,17 @@ class MultiShapeAnnotator {
         // building a handle object per vertex on every mousemove is what
         // made hover expensive on many-vertex polygons.
         const scanPoints = (pts, keyPrefix, cursor, extra) => {
-            let best = null, bestD2 = r2;
+            let bestIndex = -1, bestD2 = r2;
             for (let i = 0; i < pts.length; i++) {
                 const dx = pt.x - pts[i][0], dy = pt.y - pts[i][1];
                 const d2 = dx * dx + dy * dy;
-                if (d2 <= bestD2) {
-                    bestD2 = d2;
-                    best = Object.assign({ key: `${keyPrefix}${i}`, index: i, x: pts[i][0], y: pts[i][1], cursor }, extra || {});
-                }
+                if (d2 <= bestD2) { bestD2 = d2; bestIndex = i; }
             }
-            return best;
+            if (bestIndex < 0) return null;
+            return Object.assign({
+                key: `${keyPrefix}${bestIndex}`, index: bestIndex,
+                x: pts[bestIndex][0], y: pts[bestIndex][1], cursor
+            }, extra || {});
         };
         if (obj.type === 'polygon' && this.polygonRing(obj)) {
             let best = scanPoints(this.polygonRing(obj), 'vertex_', 'crosshair');
@@ -480,35 +642,110 @@ class MultiShapeAnnotator {
     // inside the outer ring without touching it, no clash with other holes.
     // Image bounds are not required: a hole inside an out-of-image outer
     // ring is still valid. `excludeHoleIndex` skips the ring being edited.
-    validateHoleRing(rawPoints, target, excludeHoleIndex) {
+    segmentsCross(a, b, c, d) {
+        const orient = (p, q, r) => {
+            const v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+            return Math.abs(v) < 1e-9 ? 0 : (v > 0 ? 1 : -1);
+        };
+        const onSeg = (p, q, r) =>
+            q[0] >= Math.min(p[0], r[0]) - 1e-9 && q[0] <= Math.max(p[0], r[0]) + 1e-9 &&
+            q[1] >= Math.min(p[1], r[1]) - 1e-9 && q[1] <= Math.max(p[1], r[1]) + 1e-9;
+        const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+        if (o1 !== o2 && o3 !== o4) return true;
+        return (o1 === 0 && onSeg(a, c, b)) || (o2 === 0 && onSeg(a, d, b)) ||
+               (o3 === 0 && onSeg(c, a, d)) || (o4 === 0 && onSeg(c, b, d));
+    }
+
+    // Validate an outer ring after a vertex drag: finite distinct
+    // vertices, area above epsilon, no self-intersection (touching a
+    // non-adjacent edge counts), no fold-back spike, and every hole
+    // still legal against the new outline. Runs on mouseup only; edge
+    // bbox prechecks keep the O(n^2) pair scan cheap on large rings.
+    validateOuterRing(obj) {
         const fail = (reason) => ({ ok: false, reason });
+        const ring = this.polygonRing(obj);
+        if (!ring) return fail('Polygon needs at least 3 points.');
+        for (const p of ring) {
+            if (!Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) {
+                return fail('Polygon points must be finite coordinates.');
+            }
+        }
+        if (Math.abs(this.ringSignedArea(ring)) <= 0.01) {
+            return fail('Polygon area is too small (degenerate outline).');
+        }
+        const n = ring.length;
+        const edges = [];
+        for (let i = 0; i < n; i++) {
+            const a = ring[i], b = ring[(i + 1) % n];
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-6) {
+                return fail('Polygon has duplicate consecutive points.');
+            }
+            edges.push({
+                a, b,
+                minX: Math.min(a[0], b[0]), maxX: Math.max(a[0], b[0]),
+                minY: Math.min(a[1], b[1]), maxY: Math.max(a[1], b[1])
+            });
+        }
+        for (let i = 0; i < n; i++) {
+            const prev = ring[(i + n - 1) % n], cur = ring[i], next = ring[(i + 1) % n];
+            const v1x = prev[0] - cur[0], v1y = prev[1] - cur[1];
+            const v2x = next[0] - cur[0], v2y = next[1] - cur[1];
+            const cross = v1x * v2y - v1y * v2x;
+            const dot = v1x * v2x + v1y * v2y;
+            if (Math.abs(cross) <= 1e-9 && dot > 0) {
+                return fail('Polygon outline folds back on itself.');
+            }
+        }
+        for (let i = 0; i < n; i++) {
+            for (let j = i + 1; j < n; j++) {
+                const adjacent = (j === i + 1) || (i === 0 && j === n - 1);
+                if (adjacent) continue;
+                const e1 = edges[i], e2 = edges[j];
+                if (e1.maxX < e2.minX || e2.maxX < e1.minX ||
+                    e1.maxY < e2.minY || e2.maxY < e1.minY) continue;
+                if (this.segmentsCross(e1.a, e1.b, e2.a, e2.b)) {
+                    return fail('Polygon outline must not self-intersect.');
+                }
+            }
+        }
+        const holes = obj.holes || [];
+        for (let h = 0; h < holes.length; h++) {
+            if (!holes[h] || holes[h].length < 3) continue;
+            const result = this.validateHoleRing(holes[h], obj, h);
+            if (!result.ok) return fail(`Hole no longer fits inside the polygon: ${result.reason}`);
+        }
+        return { ok: true, reason: '' };
+    }
+
+    validateHoleRing(rawPoints, target, excludeHoleIndex) {
+        const fail = (reason) => ({ ok: false, reason, points: [] });
         if (!target || !this.polygonRing(target)) return fail('Select a polygon annotation first to add an interior hole.');
         const outer = this.polygonRing(target);
-        const points = (rawPoints || []).map(p => [Number(p[0]), Number(p[1])]);
-        if (points.length < 3 || points.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) {
-            return fail('A hole needs at least 3 finite points.');
+        // Same dedupe semantics as the segmentation annotator's
+        // validateHole: consecutive and closing duplicates within 1e-6
+        // are removed before every other check, and the cleaned ring
+        // is returned as `points`.
+        const points = [];
+        for (const p of (rawPoints || [])) {
+            const pt = [Number(p[0]), Number(p[1])];
+            if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+                return fail('Hole points must be finite coordinates.');
+            }
+            const last = points[points.length - 1];
+            if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 1e-6) points.push(pt);
         }
-        let area2 = 0;
-        for (let i = 0; i < points.length; i++) {
-            const a = points[i], b = points[(i + 1) % points.length];
-            area2 += a[0] * b[1] - b[0] * a[1];
+        while (points.length > 1 &&
+               Math.hypot(points[0][0] - points[points.length - 1][0],
+                          points[0][1] - points[points.length - 1][1]) <= 1e-6) {
+            points.pop();
         }
-        if (Math.abs(area2) / 2 <= 0.01) return fail('Hole area is too small (degenerate outline).');
+        if (points.length < 3) return fail('A hole needs at least 3 distinct points.');
+        if (Math.abs(this.ringSignedArea(points)) <= 0.01) {
+            return fail('Hole area is too small (degenerate outline).');
+        }
         const edgesOf = (ring) => ring.map((p, i) => [p, ring[(i + 1) % ring.length]]);
         const segDist = (p, a, b) => this.distanceToSegment({ x: p[0], y: p[1] }, a, b);
-        const segsCross = (a, b, c, d) => {
-            const orient = (p, q, r) => {
-                const v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-                return Math.abs(v) < 1e-9 ? 0 : (v > 0 ? 1 : -1);
-            };
-            const onSeg = (p, q, r) =>
-                q[0] >= Math.min(p[0], r[0]) - 1e-9 && q[0] <= Math.max(p[0], r[0]) + 1e-9 &&
-                q[1] >= Math.min(p[1], r[1]) - 1e-9 && q[1] <= Math.max(p[1], r[1]) + 1e-9;
-            const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
-            if (o1 !== o2 && o3 !== o4) return true;
-            return (o1 === 0 && onSeg(a, c, b)) || (o2 === 0 && onSeg(a, d, b)) ||
-                   (o3 === 0 && onSeg(c, a, d)) || (o4 === 0 && onSeg(c, b, d));
-        };
+        const segsCross = (a, b, c, d) => this.segmentsCross(a, b, c, d);
         const holeEdges = edgesOf(points);
         for (let i = 0; i < holeEdges.length; i++) {
             for (let j = i + 1; j < holeEdges.length; j++) {
@@ -551,22 +788,49 @@ class MultiShapeAnnotator {
                 return fail('Hole must not contain or be contained by an existing hole.');
             }
         }
-        return { ok: true, reason: '' };
+        return { ok: true, reason: '', points };
     }
 
     // Cursor from tool + what's under the pointer (used after mouseup so
     // it does not stay stuck on the drag cursor / 'default').
+    // Handle-grab candidates, shared by mousedown / hover / refresh so
+    // the cursor always matches what a click would grab: the selected
+    // object plus (select tool only) every bbox-near object, topmost
+    // first. Bbox coarse-filtering (cached) keeps this cheap.
+    handleCandidates(selObj, nearList) {
+        const candidates = [];
+        if (selObj) candidates.push(selObj);
+        if (this.tool === 'select') {
+            for (const obj of nearList || []) {
+                if (!selObj || obj.id !== selObj.id) candidates.push(obj);
+            }
+        }
+        return candidates;
+    }
+
+    collectBboxNear(pt) {
+        const pad = this.px(10);
+        const near = [];
+        for (const obj of this.sortedDescCached()) {
+            const bb = this.objectBBox(obj);
+            if (bb && pt.x >= bb[0] - pad && pt.x <= bb[2] + pad &&
+                pt.y >= bb[1] - pad && pt.y <= bb[3] + pad) {
+                near.push(obj);
+            }
+        }
+        return near;
+    }
+
     refreshCursor(pt) {
         if (!this.core.canvas || !pt) return;
         const selObj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
-        const candidates = [];
-        if (selObj) candidates.push(selObj);
         let hit = null;
+        let near = [];
         if (this.tool === 'select') {
             hit = this.hitTest(pt);
-            if (hit && hit !== selObj) candidates.push(hit);
+            near = this._bboxNearCandidates;
         }
-        const found = this.findHandleAmong(pt, candidates);
+        const found = this.findHandleAmong(pt, this.handleCandidates(selObj, near));
         if (found && found.handle.cursor) {
             this.core.canvas.style.cursor = found.handle.cursor;
         } else if (this.tool === 'select') {
@@ -588,18 +852,8 @@ class MultiShapeAnnotator {
         const selObj = this.core.getSelectedObject();
         let handleHit = null;
         if (this.tool === 'select') {
-            const pad = this.px(10);
-            const candidates = [];
-            if (selObj) candidates.push(selObj);
-            for (const obj of this.core.getSortedObjects()) {
-                if (selObj && obj.id === selObj.id) continue;
-                const bb = this.objectBBox(obj);
-                if (bb && pt.x >= bb[0] - pad && pt.x <= bb[2] + pad &&
-                    pt.y >= bb[1] - pad && pt.y <= bb[3] + pad) {
-                    candidates.push(obj);
-                }
-            }
-            handleHit = this.findHandleAmong(pt, candidates);
+            handleHit = this.findHandleAmong(
+                pt, this.handleCandidates(selObj, this.collectBboxNear(pt)));
         } else if (selObj) {
             const h = this.getHandleAt(pt, selObj);
             if (h) handleHit = { handle: h, owner: selObj };
@@ -694,8 +948,22 @@ class MultiShapeAnnotator {
         if (this.drag) {
             const dx = pt.x - this.drag.start.x;
             const dy = pt.y - this.drag.start.y;
-            if (Math.hypot(dx, dy) > 0.5) this.drag.moved = true;
             const obj = this.core.annotations.objects.find(o => o.id === this.drag.id);
+            if (Math.hypot(dx, dy) <= 0.5) {
+                // Within the moved threshold geometry must not change
+                // (resize/translate rounding alone would shift fractional
+                // coords on a plain click). Restore the snapshot if an
+                // earlier move already applied.
+                if (this.drag.moved && obj && this.drag.snapshot) {
+                    const snap = JSON.parse(JSON.stringify(this.drag.snapshot));
+                    Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
+                    Object.assign(obj, snap);
+                    this.invalidateBBoxCache(obj);
+                    this.core.render();
+                }
+                return;
+            }
+            this.drag.moved = true;
             if (obj) {
                 if (this.drag.mode === 'resize') {
                     this.resizeObject(obj, this.drag.snapshot, this.drag.handle, pt);
@@ -715,23 +983,16 @@ class MultiShapeAnnotator {
             this.polylinePoints.length || this.pointsBuffer.length);
         if (!drawing) {
             // Hover object + handle tracking; render only on change.
-            // Handles are checked only for the selected object and the
-            // hover candidate (body hit, else topmost object whose bbox is
-            // within handle radius) — never every object's handles.
+            // Handle candidates mirror mousedown exactly: selected plus
+            // (select tool) every bbox-near object collected by hitTest's
+            // cached-bbox coarse scan — so the cursor never promises a
+            // grab the click would not make, or vice versa.
             const prevObjectId = this.hoveredObjectId;
             const prevHandle = this.hoveredHandle;
             const hit = this.hitTest(pt);
             this.hoveredObjectId = hit ? hit.id : null;
             const selObj = this.core.getSelectedObject();
-            const candidates = [];
-            if (selObj) candidates.push(selObj);
-            if (this.tool === 'select') {
-                if (hit && (!selObj || hit.id !== selObj.id)) candidates.push(hit);
-                if (!hit && this._bboxNearCandidate &&
-                    (!selObj || this._bboxNearCandidate.id !== selObj.id)) {
-                    candidates.push(this._bboxNearCandidate);
-                }
-            }
+            const candidates = this.handleCandidates(selObj, this._bboxNearCandidates);
             const found = this.findHandleAmong(pt, candidates);
             const hoverHandle = found ? found.handle : null;
             this.hoveredHandle = found
@@ -783,21 +1044,32 @@ class MultiShapeAnnotator {
             const drag = this.drag;
             this.drag = null;
             let rolledBack = false;
-            // A dragged hole vertex must leave a legal hole; otherwise the
+            // A dragged hole vertex must leave a legal hole, and a dragged
+            // outer-ring vertex must leave a legal outline (no
+            // self-intersection, area above epsilon, holes still fitting)
+            // — checked even when the polygon has no holes. Otherwise the
             // whole drag rolls back to the snapshot and nothing is saved.
             if (drag.moved && drag.handle && typeof drag.handle.key === 'string' &&
-                drag.handle.key.indexOf('hole_') === 0) {
+                (drag.handle.key.indexOf('hole_') === 0 ||
+                 drag.handle.key.indexOf('vertex_') === 0)) {
                 const obj = (this.core.annotations.objects || []).find(o => o.id === drag.id);
-                const hole = obj && (obj.holes || [])[drag.handle.holeIndex];
-                const result = hole
-                    ? this.validateHoleRing(hole, obj, drag.handle.holeIndex)
-                    : { ok: false, reason: 'Hole no longer exists.' };
-                if (!result.ok && obj && drag.snapshot) {
+                let result = null, what = 'Polygon';
+                if (obj && drag.handle.key.indexOf('hole_') === 0) {
+                    what = 'Hole';
+                    const hole = (obj.holes || [])[drag.handle.holeIndex];
+                    result = hole
+                        ? this.validateHoleRing(hole, obj, drag.handle.holeIndex)
+                        : { ok: false, reason: 'Hole no longer exists.' };
+                } else if (obj && obj.type === 'polygon') {
+                    result = this.validateOuterRing(obj);
+                }
+                if (result && !result.ok && obj && drag.snapshot) {
                     const snap = JSON.parse(JSON.stringify(drag.snapshot));
                     Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
                     Object.assign(obj, snap);
+                    this.invalidateBBoxCache(obj);
                     rolledBack = true;
-                    this.toast(`Hole edit rejected: ${result.reason}`, 3000);
+                    this.toast(`${what} edit rejected: ${result.reason}`, 3000);
                 }
             }
             if (drag.moved && !rolledBack) {
@@ -816,7 +1088,12 @@ class MultiShapeAnnotator {
         if (!cls) { this.cancelCurrent(); return; }
         // Degenerate guard is anti-misclick + anti-zero-area only: a long
         // thin shape (200x5) is legitimate, a 100x0 line is not.
+        const displacement = Math.hypot(pt.x - this.startPoint.x, pt.y - this.startPoint.y);
         const degenerate = (w, h, what, misclick) => {
+            if (displacement < 2) {
+                // Plain click: silently cancel, no too-small toast.
+                return true;
+            }
             if (w < misclick && h < misclick) {
                 this.toast(`${what} too small to create (drag a larger area).`, 2200);
                 return true;
@@ -836,7 +1113,7 @@ class MultiShapeAnnotator {
             const el = this.previewEllipse;
             if (!degenerate(el.rx * 2, el.ry * 2, 'Ellipse', 5)) {
                 this.commit(this.newObject('ellipse', cls, {
-                    ellipse: { cx: el.cx, cy: el.cy, rx: el.rx, ry: el.ry, rotation: 0 },
+                    ellipse: { cx: el.cx, cy: el.cy, rx: Math.max(0.5, el.rx), ry: Math.max(0.5, el.ry), rotation: 0 },
                     points: [[el.cx, el.cy]], rotation: 0
                 }));
             }
@@ -873,6 +1150,7 @@ class MultiShapeAnnotator {
 
     resizeObject(obj, snapshot, handle, pt) {
         if (!obj || !snapshot || !handle) return;
+        this.invalidateBBoxCache(obj);
         const key = handle.key;
 
         if (obj.type === 'bbox' && snapshot.bbox) {
@@ -898,12 +1176,13 @@ class MultiShapeAnnotator {
             if (key === 'tr' || key === 'br' || key === 'rm') x2 = Math.max(x2, x1 + minW);
             if (key === 'tl' || key === 'tr' || key === 'tm') y1 = Math.min(y1, y2 - minH);
             if (key === 'bl' || key === 'br' || key === 'bm') y2 = Math.max(y2, y1 + minH);
-            obj.bbox = [
-                Math.round(Math.min(x1, x2)),
-                Math.round(Math.min(y1, y2)),
-                Math.round(Math.max(x1, x2)),
-                Math.round(Math.max(y1, y2))
-            ];
+            const [rx1, rx2] = this.roundResizeAxis(
+                Math.min(x1, x2), Math.max(x1, x2), minW, maxX - minX,
+                key === 'tl' || key === 'bl' || key === 'lm');
+            const [ry1, ry2] = this.roundResizeAxis(
+                Math.min(y1, y2), Math.max(y1, y2), minH, maxY - minY,
+                key === 'tl' || key === 'tr' || key === 'tm');
+            obj.bbox = [rx1, ry1, rx2, ry2];
         } else if (obj.type === 'polygon' && key.indexOf('hole_') === 0) {
             const hole = (obj.holes || [])[handle.holeIndex];
             if (hole && handle.index >= 0 && handle.index < hole.length) {
@@ -944,8 +1223,10 @@ class MultiShapeAnnotator {
             const dx = pt.x - cx, dy = pt.y - cy;
             const lx = dx * Math.cos(t) + dy * Math.sin(t);
             const ly = -dx * Math.sin(t) + dy * Math.cos(t);
-            const minRx = Math.min(2, Math.abs(rx));
-            const minRy = Math.min(2, Math.abs(ry));
+            // Absolute floor 0.5: rounding must never collapse a radius
+            // to 0, even when the original radius was already below 0.5.
+            const minRx = Math.max(0.5, Math.min(2, Math.abs(rx)));
+            const minRy = Math.max(0.5, Math.min(2, Math.abs(ry)));
             if (key === 'left' || key === 'right') {
                 rx = Math.max(minRx, Math.abs(lx));
             } else if (key === 'top' || key === 'bottom') {
@@ -954,7 +1235,10 @@ class MultiShapeAnnotator {
                 rx = Math.max(minRx, Math.abs(lx));
                 ry = Math.max(minRy, Math.abs(ly));
             }
-            obj.ellipse = Object.assign({}, el, { rx: Math.round(rx), ry: Math.round(ry) });
+            obj.ellipse = Object.assign({}, el, {
+                rx: Math.max(0.5, Math.round(rx)),
+                ry: Math.max(0.5, Math.round(ry))
+            });
             obj.points = [[cx, cy]];
         } else if (obj.type === 'cuboid' && Array.isArray(snapshot.points) && snapshot.points.length >= 8) {
             const idx = handle.index;
@@ -978,10 +1262,12 @@ class MultiShapeAnnotator {
                     if (idx === 1 || idx === 2) maxX = Math.max(maxX, minX + minW);
                     if (idx === 0 || idx === 1) minY = Math.min(minY, maxY - minH);
                     if (idx === 2 || idx === 3) maxY = Math.max(maxY, minY + minH);
-                    const left = Math.round(Math.min(minX, maxX));
-                    const right = Math.round(Math.max(minX, maxX));
-                    const top = Math.round(Math.min(minY, maxY));
-                    const bottom = Math.round(Math.max(minY, maxY));
+                    const [left, right] = this.roundResizeAxis(
+                        Math.min(minX, maxX), Math.max(minX, maxX), minW, origW,
+                        idx === 0 || idx === 3);
+                    const [top, bottom] = this.roundResizeAxis(
+                        Math.min(minY, maxY), Math.max(minY, maxY), minH, origH,
+                        idx === 0 || idx === 1);
                     const dx = snapshot.points[4][0] - snapshot.points[0][0];
                     const dy = snapshot.points[0][1] - snapshot.points[4][1];
 
@@ -1015,6 +1301,7 @@ class MultiShapeAnnotator {
     }
 
     translateObject(obj, snapshot, dx, dy) {
+        this.invalidateBBoxCache(obj);
         const move = p => [Math.round(p[0] + dx), Math.round(p[1] + dy)];
         if (obj.type === 'bbox' && snapshot.bbox) {
             obj.bbox = [
@@ -1037,11 +1324,17 @@ class MultiShapeAnnotator {
                 if (Array.isArray(obj.cuboid.center)) obj.cuboid.center = [Math.round(obj.cuboid.center[0] + dx), Math.round(obj.cuboid.center[1] + dy), obj.cuboid.center[2] || 0];
             }
         } else if (snapshot.points || snapshot.polygon) {
-            if (snapshot.points) obj.points = snapshot.points.map(move);
-            if (snapshot.polygon) obj.polygon = snapshot.polygon.map(move);
-            if (obj.type === 'polygon' && obj.polygon &&
-                (!obj.points || obj.points.length !== obj.polygon.length)) {
-                obj.points = obj.polygon.map(q => [q[0], q[1]]);
+            if (obj.type === 'polygon' && this.polygonRing(snapshot)) {
+                // Translate the ring polygonRing() selects (the longer /
+                // real one) and sync the mirror to it. Translating both
+                // independently and then overwriting points with polygon
+                // would destroy a longer points ring.
+                const moved = this.polygonRing(snapshot).map(move);
+                obj.points = moved.map(q => [q[0], q[1]]);
+                obj.polygon = moved;
+            } else {
+                if (snapshot.points) obj.points = snapshot.points.map(move);
+                if (snapshot.polygon) obj.polygon = snapshot.polygon.map(move);
             }
             if (Array.isArray(snapshot.holes)) {
                 obj.holes = snapshot.holes.map(hole =>

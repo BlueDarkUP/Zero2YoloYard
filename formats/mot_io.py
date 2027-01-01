@@ -197,9 +197,36 @@ class MotExporter(BaseFormatExporter):
         class_index = {name: i + 1 for i, name in enumerate(class_list)}
         rows = []
         max_frame = 0
+        # Duplicate frame numbers would overwrite img1/<frame>.jpg and
+        # merge both frames' gt rows into one frame.  Keep the first
+        # occurrence (and every non-duplicate) at its original number;
+        # later duplicates get fresh numbers past the maximum, so gt
+        # rows and images stay one-to-one.  (Multi-video already uses
+        # the sequence index.)
+        out_frame_nums: List[int] = []
+        if multi:
+            out_frame_nums = list(range(len(frames_data)))
+        else:
+            numbers = [int(f.get("frame_number", i))
+                       for i, f in enumerate(frames_data)]
+            next_fresh = max(numbers, default=-1) + 1
+            seen_numbers = set()
+            for number in numbers:
+                if number in seen_numbers:
+                    out_frame_nums.append(next_fresh)
+                    next_fresh += 1
+                else:
+                    seen_numbers.add(number)
+                    out_frame_nums.append(number)
+            if len(seen_numbers) != len(numbers):
+                self.last_warnings.append(
+                    "Duplicate frame numbers in export; later duplicates "
+                    "were assigned fresh MOT frame numbers past the "
+                    "maximum so gt rows and img1 images do not merge or "
+                    "overwrite each other.")
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            out_frame_num = idx if multi else frame_number
+            out_frame_num = out_frame_nums[idx]
             max_frame = max(max_frame, out_frame_num)
             ann = frame_info.get("annotations")
             from annotation_model import AnnotationData

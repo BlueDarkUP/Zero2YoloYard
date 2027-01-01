@@ -8,6 +8,8 @@ class PoseAnnotator {
         this.draggedKeypointIndex = null;
         this.isDraggingPoint = false;
         this.draggedPointSnapshot = null; // { objId, index, x, y }
+        this.draggedPointStartPt = null;
+        this.draggedPointMoved = false;
 
         this.isPlacingNewInstance = false;
         this.armedClass = null;
@@ -486,6 +488,12 @@ class PoseAnnotator {
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
             if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (self.isDraggingPoint) {
+                    // Cancel the drag: cancelCurrent rolls the point back
+                    // to its drag-start position.
+                    self.cancelCurrent();
+                    return;
+                }
                 if (self.nameInputEl) { self.cancelNameInput(); return; }
                 if (self.isPlacingNewInstance) {
                     self.isPlacingNewInstance = false;
@@ -684,6 +692,8 @@ class PoseAnnotator {
         this.hoveredKeypoint = null;
         this.draggedKeypointIndex = null;
         this.draggedPointSnapshot = null;
+        this.draggedPointStartPt = null;
+        this.draggedPointMoved = false;
         this.isDraggingPoint = false;
         this.isPlacingNewInstance = false;
         this.armedClass = null;
@@ -882,6 +892,8 @@ class PoseAnnotator {
                 objId: hit.obj.id, index: hit.index,
                 x: hit.obj.keypoints[hit.index].x, y: hit.obj.keypoints[hit.index].y
             };
+            this.draggedPointStartPt = { x: pt.x, y: pt.y };
+            this.draggedPointMoved = false;
             this.updateVisibilityButtonsUI();
             this.updateSidebarList();
             this.core.render();
@@ -902,7 +914,22 @@ class PoseAnnotator {
 
         if (this.isDraggingPoint && this.draggedKeypointIndex !== null) {
             const obj = this.getSelectedObject();
+            if (obj && this.draggedPointStartPt &&
+                Math.hypot(pt.x - this.draggedPointStartPt.x,
+                           pt.y - this.draggedPointStartPt.y) <= 0.5) {
+                // Within the moved threshold the point must not snap to
+                // the pointer; restore it if an earlier move applied.
+                if (this.draggedPointMoved && this.draggedPointSnapshot &&
+                    obj.keypoints[this.draggedKeypointIndex]) {
+                    obj.keypoints[this.draggedKeypointIndex].x = this.draggedPointSnapshot.x;
+                    obj.keypoints[this.draggedKeypointIndex].y = this.draggedPointSnapshot.y;
+                    this.recomputeBbox(obj);
+                    this.core.render();
+                }
+                return;
+            }
             if (obj && obj.keypoints[this.draggedKeypointIndex]) {
+                this.draggedPointMoved = true;
                 obj.keypoints[this.draggedKeypointIndex].x = pt.x;
                 obj.keypoints[this.draggedKeypointIndex].y = pt.y;
                 this.recomputeBbox(obj);
@@ -929,15 +956,18 @@ class PoseAnnotator {
 
     onMouseUp(pt, e) {
         if (this.isDraggingPoint) {
+            const moved = this.draggedPointMoved;
             this.isDraggingPoint = false;
             const obj = this.getSelectedObject();
-            if (obj) {
+            if (obj && moved) {
                 this.recomputeBbox(obj);
                 this.core.saveAnnotations();
                 this.updateSidebarList();
             }
             this.draggedKeypointIndex = null;
             this.draggedPointSnapshot = null;
+            this.draggedPointStartPt = null;
+            this.draggedPointMoved = false;
             if (this.core.canvas) {
                 if (this.isPlacingNewInstance || this.isFreeformAdding || this.isGkdtModeActive) {
                     this.core.canvas.style.cursor = 'crosshair';

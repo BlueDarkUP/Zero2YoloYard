@@ -16,6 +16,8 @@ import numpy as np
 from annotation_model import (
     AnnotationData,
     AnnotationObject,
+    cuboid_center,
+    cuboid_dimensions,
     ellipse_from_points,
     ellipse_to_polygon,
 )
@@ -474,8 +476,10 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         if pts:
             return Cuboid2D([tuple(p) for p in pts[:8]], **common)
         if obj.cuboid:
-            center = obj.cuboid.get("center") or obj.cuboid.get("location") or [0, 0, 0]
-            scale = obj.cuboid.get("dimensions") or obj.cuboid.get("scale") or [1, 1, 1]
+            center = cuboid_center(obj.cuboid)
+            if center is None:
+                return None  # malformed center: counted as skipped upstream
+            scale = cuboid_dimensions(obj.cuboid) or [1, 1, 1]
             return Cuboid3d(center, scale=scale, **common)
     if obj.type == "keypoint" and obj.keypoints:
         flat = []

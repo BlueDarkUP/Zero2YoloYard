@@ -25,6 +25,11 @@ class SegmentationAnnotator {
         this.polygonDragStartPoint = null;
         this.polygonInitialVertices = null;
         this.polygonInitialHoles = null;
+        this.draggedVertexStartPt = null;
+        this.draggedVertexMoved = false;
+        this.polygonDragMoved = false;
+        this._bboxCache = new WeakMap(); // obj -> { polygon, len, bbox }
+        this._sortedCache = null;
 
         $(document).on('click', '#btn-brush-tool', (e) => {
             e.stopPropagation();
@@ -73,7 +78,11 @@ class SegmentationAnnotator {
                     this.closePolygon();
                 }
             } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (this.isPainting) {
+                if (this.draggedVertexTarget !== null || this.isDraggingPolygon) {
+                    // Dragging wins over painting / hole / selection:
+                    // cancelCurrent rolls the drag back to its snapshot.
+                    this.cancelCurrent();
+                } else if (this.isPainting) {
                     this.isPainting = false;
                     this.brushStrokePoints = [];
                     this.core.render();
@@ -170,6 +179,77 @@ class SegmentationAnnotator {
         return true;
     }
 
+    // Sync the points mirror from the canonical polygon ring only when
+    // it actually is a mirror (same length). A longer/different points
+    // ring is data, not a mirror, and must never be overwritten by a
+    // rollback or drag sync.
+    syncPointsMirror(obj) {
+        if (obj && Array.isArray(obj.points) && Array.isArray(obj.polygon) &&
+            obj.points.length === obj.polygon.length) {
+            obj.points = obj.polygon.map(q => [q[0], q[1]]);
+        }
+    }
+
+    invalidateBBoxCache(obj) {
+        if (obj) this._bboxCache.delete(obj);
+    }
+
+    // Cached polygon bbox for hover coarse-filtering: keyed by object
+    // identity, validated by ring reference + length. In-place vertex
+    // edits invalidate explicitly on drag end / cancel.
+    polygonBBox(obj) {
+        if (!obj || !Array.isArray(obj.polygon) || !obj.polygon.length) return null;
+        const holesLen = Array.isArray(obj.holes)
+            ? obj.holes.reduce((sum, h) => sum + (Array.isArray(h) ? h.length : 0), 0) : -1;
+        const cached = this._bboxCache.get(obj);
+        if (cached && cached.polygon === obj.polygon && cached.len === obj.polygon.length &&
+            cached.holes === obj.holes && cached.holesLen === holesLen) {
+            return cached.bbox;
+        }
+        // Include holes so the coarse bbox is a superset for both the
+        // body hit test and the selected-vertex scan.
+        let bbox = this.ringBBox(obj.polygon);
+        (obj.holes || []).forEach(hole => {
+            if (!hole || hole.length < 3) return;
+            const hb = this.ringBBox(hole);
+            if (hb && bbox) {
+                bbox = [Math.min(bbox[0], hb[0]), Math.min(bbox[1], hb[1]),
+                        Math.max(bbox[2], hb[2]), Math.max(bbox[3], hb[3])];
+            }
+        });
+        this._bboxCache.set(obj, {
+            polygon: obj.polygon, len: obj.polygon.length,
+            holes: obj.holes, holesLen, bbox
+        });
+        return bbox;
+    }
+
+    // Topmost-first objects, cached across mousemoves: validated by
+    // array/element identity + z_order (see detection annotator).
+    sortedDescCached() {
+        const objects = this.core.annotations.objects || [];
+        const cache = this._sortedCache;
+        if (cache && cache.src === objects && cache.refs.length === objects.length &&
+            cache.refs.every((o, i) => o === objects[i] && cache.zs[i] === objects[i].z_order)) {
+            return cache.desc;
+        }
+        const desc = this.core.getSortedObjects().slice().reverse();
+        this._sortedCache = {
+            src: objects,
+            refs: objects.slice(),
+            zs: objects.map(o => o.z_order),
+            desc
+        };
+        return desc;
+    }
+
+    clearHover() {
+        this.hoveredPolygonId = null;
+        this.hoveredVertexIndex = null;
+        this.hoveredVertexTarget = null;
+        this.hoveredVertexPoint = null;
+    }
+
     cancelCurrent() {
         // Roll back an in-progress vertex / polygon drag; discard strokes
         // and in-progress rings. Nothing half-finished is saved.
@@ -181,8 +261,9 @@ class SegmentationAnnotator {
                     obj.holes[snap.holeIndex][snap.index] = [snap.point[0], snap.point[1]];
                 } else if (snap.ring === 'outer' && obj.polygon) {
                     obj.polygon[snap.index] = [snap.point[0], snap.point[1]];
-                    if (Array.isArray(obj.points)) obj.points = obj.polygon.map(q => [q[0], q[1]]);
+                    this.syncPointsMirror(obj);
                 }
+                this.invalidateBBoxCache(obj);
             }
         }
         if (this.isDraggingPolygon && this.polygonInitialVertices) {
@@ -193,7 +274,8 @@ class SegmentationAnnotator {
                 if (this.polygonInitialHoles) {
                     obj.holes = this.polygonInitialHoles.map(h => h.map(q => [q[0], q[1]]));
                 }
-                if (Array.isArray(obj.points)) obj.points = obj.polygon.map(q => [q[0], q[1]]);
+                this.syncPointsMirror(obj);
+                this.invalidateBBoxCache(obj);
             }
         }
         this.holeTargetId = null;
@@ -206,6 +288,9 @@ class SegmentationAnnotator {
         this.draggedVertexIndex = null;
         this.draggedVertexTarget = null;
         this.draggedVertexSnapshot = null;
+        this.draggedVertexStartPt = null;
+        this.draggedVertexMoved = false;
+        this.polygonDragMoved = false;
         this.isDraggingPolygon = false;
         this.polygonDragStartPoint = null;
         this.polygonInitialVertices = null;
@@ -225,6 +310,13 @@ class SegmentationAnnotator {
         const obj = (this.core.annotations.objects || []).find(o => o.id === this.core.selectedObjectId);
         if (!obj || !obj.polygon) return null;
         const radius = this.px(10);
+        // Bbox coarse reject: far from the selected polygon (and its
+        // holes, which live inside it) no vertex can be within radius.
+        const bb = this.polygonBBox(obj);
+        if (bb && (pt.x < bb[0] - radius || pt.x > bb[2] + radius ||
+                   pt.y < bb[1] - radius || pt.y > bb[3] + radius)) {
+            return null;
+        }
         let best = null, bestD2 = radius * radius;
         const scan = (ring, make) => {
             for (let i = 0; i < ring.length; i++) {
@@ -247,11 +339,15 @@ class SegmentationAnnotator {
         const prevPoint = this.hoveredVertexPoint;
         this.hoveredVertexTarget = this.nearestSelectedVertex(pt);
         this.hoveredPolygonId = null;
-        const objects = this.core.getSortedObjects().slice().reverse();
+        const objects = this.sortedDescCached();
         let hoverObj = null;
         for (const obj of objects) {
-            if (obj.type === 'polygon' && obj.polygon && obj.polygon.length >= 3 &&
-                this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
+            if (obj.type !== 'polygon' || !obj.polygon || obj.polygon.length < 3) continue;
+            // Bbox coarse filter first: the point-in-polygon scan over a
+            // many-vertex ring only runs for bbox-containing candidates.
+            const bb = this.polygonBBox(obj);
+            if (bb && (pt.x < bb[0] || pt.x > bb[2] || pt.y < bb[1] || pt.y > bb[3])) continue;
+            if (this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
                 this.hoveredPolygonId = obj.id;
                 hoverObj = obj;
                 break;
@@ -435,6 +531,8 @@ class SegmentationAnnotator {
                     holeIndex: target.holeIndex, index: target.index,
                     point: [ring[target.index][0], ring[target.index][1]]
                 };
+                this.draggedVertexStartPt = { x: pt.x, y: pt.y };
+                this.draggedVertexMoved = false;
                 this.setCursor('grabbing');
                 return;
             }
@@ -446,6 +544,7 @@ class SegmentationAnnotator {
                 if (this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
                     this.core.selectedObjectId = obj.id;
                     this.isDraggingPolygon = true;
+                    this.polygonDragMoved = false;
                     this.polygonDragObjectId = obj.id;
                     this.polygonDragStartPoint = { x: pt.x, y: pt.y };
                     this.polygonInitialVertices = obj.polygon.map(v => [v[0], v[1]]);
@@ -487,7 +586,23 @@ class SegmentationAnnotator {
 
         if (this.draggedVertexTarget !== null && this.core.selectedObjectId) {
             const selectedObj = this.core.annotations.objects.find(o => o.id === this.core.selectedObjectId);
+            if (selectedObj && this.draggedVertexStartPt &&
+                Math.hypot(pt.x - this.draggedVertexStartPt.x,
+                           pt.y - this.draggedVertexStartPt.y) <= 0.5) {
+                // Within the moved threshold the vertex must not snap to
+                // the pointer; restore it if an earlier move applied.
+                if (this.draggedVertexMoved && this.draggedVertexSnapshot) {
+                    const snap = this.draggedVertexSnapshot;
+                    const ring = snap.ring === 'hole'
+                        ? (selectedObj.holes || [])[snap.holeIndex] : selectedObj.polygon;
+                    if (ring) ring[snap.index] = [snap.point[0], snap.point[1]];
+                    this.invalidateBBoxCache(selectedObj);
+                    this.core.render();
+                }
+                return;
+            }
             if (selectedObj) {
+                this.draggedVertexMoved = true;
                 if (this.draggedVertexTarget.ring === 'outer' && selectedObj.polygon) {
                     selectedObj.polygon[this.draggedVertexTarget.index] = [pt.x, pt.y];
                     this.setCursor('grabbing');
@@ -510,6 +625,21 @@ class SegmentationAnnotator {
             if (selectedObj && selectedObj.polygon) {
                 const dx = pt.x - this.polygonDragStartPoint.x;
                 const dy = pt.y - this.polygonDragStartPoint.y;
+                if (Math.hypot(dx, dy) <= 0.5) {
+                    // Within the moved threshold geometry must not change;
+                    // restore the initial rings if an earlier move applied.
+                    if (this.polygonDragMoved) {
+                        selectedObj.polygon = this.polygonInitialVertices.map(q => [q[0], q[1]]);
+                        if (this.polygonInitialHoles) {
+                            selectedObj.holes = this.polygonInitialHoles.map(h => h.map(q => [q[0], q[1]]));
+                        }
+                        this.syncPointsMirror(selectedObj);
+                        this.invalidateBBoxCache(selectedObj);
+                        this.core.render();
+                    }
+                    return;
+                }
+                this.polygonDragMoved = true;
                 for (let i = 0; i < selectedObj.polygon.length; i++) {
                     selectedObj.polygon[i] = [
                         this.polygonInitialVertices[i][0] + dx,
@@ -528,9 +658,7 @@ class SegmentationAnnotator {
                         }
                     }
                 }
-                if (Array.isArray(selectedObj.points)) {
-                    selectedObj.points = selectedObj.polygon.map(q => [q[0], q[1]]);
-                }
+                this.syncPointsMirror(selectedObj);
                 this.setCursor('grabbing');
                 this.core.render();
                 return;
@@ -580,43 +708,52 @@ class SegmentationAnnotator {
         if (this.draggedVertexTarget !== null) {
             const target = this.draggedVertexTarget;
             const snap = this.draggedVertexSnapshot;
+            const moved = this.draggedVertexMoved;
             this.draggedVertexTarget = null;
             this.draggedVertexSnapshot = null;
+            this.draggedVertexStartPt = null;
+            this.draggedVertexMoved = false;
             const obj = (this.core.annotations.objects || [])
                 .find(o => o.id === (snap ? snap.objId : this.core.selectedObjectId));
-            let result = { ok: true, reason: '' };
-            if (obj && target.ring === 'hole' && obj.holes && obj.holes[target.holeIndex]) {
-                result = this.validateHole(obj.holes[target.holeIndex], obj, 0, 0, target.holeIndex);
-            } else if (obj && target.ring === 'outer' && (obj.holes || []).length) {
-                // Moving the outer ring must not strand a hole outside it.
-                for (let h = 0; h < obj.holes.length && result.ok; h++) {
-                    if (obj.holes[h] && obj.holes[h].length >= 3) {
-                        result = this.validateHole(obj.holes[h], obj, 0, 0, h);
-                    }
+            if (moved) {
+                let result = { ok: true, reason: '' };
+                if (obj && target.ring === 'hole' && obj.holes && obj.holes[target.holeIndex]) {
+                    result = this.validateHole(obj.holes[target.holeIndex], obj, 0, 0, target.holeIndex);
+                } else if (obj && target.ring === 'outer') {
+                    // Outer ring must stay legal (self-intersection, area,
+                    // holes still fitting) even when there are no holes.
+                    result = this.validateOuterRing(obj);
                 }
-            }
-            if (!result.ok && obj && snap) {
-                const ring = snap.ring === 'hole' ? obj.holes[snap.holeIndex] : obj.polygon;
-                if (ring) ring[snap.index] = [snap.point[0], snap.point[1]];
-                this.toast(`Vertex edit rejected: ${result.reason}`, 3000);
-            } else {
-                if (obj && Array.isArray(obj.points) && obj.polygon) {
-                    obj.points = obj.polygon.map(q => [q[0], q[1]]);
+                if (!result.ok && obj && snap) {
+                    const ring = snap.ring === 'hole' ? obj.holes[snap.holeIndex] : obj.polygon;
+                    if (ring) ring[snap.index] = [snap.point[0], snap.point[1]];
+                    this.syncPointsMirror(obj);
+                    this.toast(`Vertex edit rejected: ${result.reason}`, 3000);
+                } else {
+                    if (obj) this.syncPointsMirror(obj);
+                    this.core.saveAnnotations();
                 }
-                this.core.saveAnnotations();
+                if (obj) this.invalidateBBoxCache(obj);
             }
+            // No move: plain click on a vertex — nothing changed, no save.
             this.refreshCursor(pt);
             this.core.render();
         }
 
         if (this.isDraggingPolygon) {
+            const moved = this.polygonDragMoved;
+            const dragObj = (this.core.annotations.objects || [])
+                .find(o => o.id === this.polygonDragObjectId);
             this.isDraggingPolygon = false;
+            this.polygonDragMoved = false;
             this.polygonDragStartPoint = null;
             this.polygonInitialVertices = null;
             this.polygonInitialHoles = null;
             this.polygonDragObjectId = null;
+            if (dragObj) this.invalidateBBoxCache(dragObj);
             this.refreshCursor(pt);
-            this.core.saveAnnotations();
+            // No move: plain click selecting the polygon — no save.
+            if (moved) this.core.saveAnnotations();
             this.core.render();
         }
     }
@@ -718,13 +855,24 @@ class SegmentationAnnotator {
     }
 
     makeComponentObject(component, sourceObj, label, seq) {
-        // A split-off component inherits the source object's metadata
-        // (outside/group/source/score/attributes/occluded/...): deep-clone
-        // the source, then overwrite identity + geometry. Attributes are
-        // therefore duplicated (e.g. ocr_text appears on both pieces) —
-        // that is the split semantics: each piece keeps the source's data
-        // until edited. track_id is cleared so pieces are not one track.
-        const obj = sourceObj ? JSON.parse(JSON.stringify(sourceObj)) : {};
+        // A split-off component inherits only whitelisted metadata from
+        // the source (attributes/occluded/group/source/score/outside):
+        // stale geometry fields (keypoints/obb/angle_deg/ellipse/cuboid/
+        // area/...) must never ride along onto the new polygon.
+        // Attributes are duplicated (e.g. ocr_text appears on both
+        // pieces) — that is the split semantics: each piece keeps the
+        // source's data until edited. track_id is cleared so pieces are
+        // not one track.
+        const obj = {};
+        if (sourceObj) {
+            const METADATA_FIELDS = ['group', 'group_id', 'source', 'score',
+                                     'outside', 'frame_attributes'];
+            for (const field of METADATA_FIELDS) {
+                if (sourceObj[field] !== undefined) {
+                    obj[field] = JSON.parse(JSON.stringify(sourceObj[field]));
+                }
+            }
+        }
         obj.id = 'poly_' + Date.now() + '_' + seq + '_' + Math.random().toString(36).slice(2, 7);
         obj.type = 'polygon';
         obj.label = sourceObj ? sourceObj.label : label;
@@ -732,7 +880,7 @@ class SegmentationAnnotator {
         obj.points = component.boundary.map(q => [q[0], q[1]]);
         obj.holes = component.holes;
         obj.attributes = sourceObj && sourceObj.attributes
-            ? JSON.parse(JSON.stringify(sourceObj.attributes)) : (obj.attributes || {});
+            ? JSON.parse(JSON.stringify(sourceObj.attributes)) : {};
         obj.occluded = sourceObj ? Boolean(sourceObj.occluded) : false;
         // Effective z: an undefined z_order sorts as 0, so the new piece
         // stays on the source's layer instead of jumping to the front.
@@ -740,15 +888,12 @@ class SegmentationAnnotator {
             ? ((sourceObj.z_order === undefined || sourceObj.z_order === null ||
                 !Number.isFinite(Number(sourceObj.z_order))) ? 0 : Number(sourceObj.z_order))
             : (typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0);
-        if (sourceObj) obj.track_id = null;
-        // Geometry-derived fields must describe this piece, not the source.
+        if (sourceObj && sourceObj.track_id !== undefined) obj.track_id = null;
+        // Bbox, when the source carried one, describes this piece.
         if (sourceObj && Array.isArray(sourceObj.bbox)) {
             const bb = this.ringBBox(component.boundary);
-            if (bb) obj.bbox = bb; else delete obj.bbox;
-        } else {
-            delete obj.bbox;
+            if (bb) obj.bbox = bb;
         }
-        delete obj.area;
         return obj;
     }
 
@@ -961,10 +1106,12 @@ class SegmentationAnnotator {
     // Returns an array of connected components
     // [{boundary, holes, area, overlap}] (with .solidPixels attached), or
     // null when a contour cannot be traced to closure (caller must abandon
-    // the write-back). Every component and hole is kept, however small —
-    // thin remnants and 1-2px pieces get a bbox-polygon fallback instead
-    // of being silently dropped as "noise". ctx/overlapCtx are canvases
-    // cropped to [minX..maxX]x[minY..maxY] (translated by -minX,-minY).
+    // the write-back). Isolated 1-2px components and holes are brush
+    // noise: they are discarded (and excluded from solidPixels) rather
+    // than becoming objects/holes, and discarding them is not data loss.
+    // Anything larger — including thin remnants with area > 2 — is kept.
+    // ctx/overlapCtx are canvases cropped to [minX..maxX]x[minY..maxY]
+    // (translated by -minX,-minY).
     extractContoursAndHoles(ctx, minX, minY, maxX, maxY, w, h, overlapCtx) {
         const regionW = maxX - minX + 1;
         const regionH = maxY - minY + 1;
@@ -1024,7 +1171,7 @@ class SegmentationAnnotator {
                 components.push(comp);
             }
         }
-        const kept = components;
+        const kept = components.filter(c => c.area > 2);
         if (kept.length === 0) {
             const empty = [];
             empty.solidPixels = 0;
@@ -1081,9 +1228,11 @@ class SegmentationAnnotator {
                 if (isSolid(x, y) || emptyLabel[idxOf(x, y)] !== -1) continue;
                 const holeId = holeSeq++;
                 const hole = floodEmpty(x, y, holeId);
+                if (hole.area <= 2) continue; // 1-2px hole: brush noise
                 if (hole.adjacent.size === 0) continue;
                 let ownerId = -1, bestAdjacency = -1;
                 hole.adjacent.forEach((count, sid) => {
+                    if (components[sid] && components[sid].area <= 2) return;
                     if (count > bestAdjacency) { bestAdjacency = count; ownerId = sid; }
                 });
                 const owner = components[ownerId];
@@ -1252,6 +1401,65 @@ class SegmentationAnnotator {
             sum += a[0] * b[1] - b[0] * a[1];
         }
         return sum / 2;
+    }
+
+    // Validate the outer ring after a vertex drag: finite distinct
+    // vertices, area above epsilon, no self-intersection (touching a
+    // non-adjacent edge counts), no fold-back spike, and every hole
+    // still legal against the new outline. Mouseup only; edge bbox
+    // prechecks keep the O(n^2) pair scan cheap on large rings.
+    validateOuterRing(obj) {
+        const fail = (reason) => ({ ok: false, reason });
+        const ring = obj && obj.polygon;
+        if (!ring || ring.length < 3) return fail('Polygon needs at least 3 points.');
+        for (const p of ring) {
+            if (!Number.isFinite(Number(p[0])) || !Number.isFinite(Number(p[1]))) {
+                return fail('Polygon points must be finite coordinates.');
+            }
+        }
+        if (Math.abs(this.polygonSignedArea(ring)) <= 0.01) {
+            return fail('Polygon area is too small (degenerate outline).');
+        }
+        const n = ring.length;
+        const edges = [];
+        for (let i = 0; i < n; i++) {
+            const a = ring[i], b = ring[(i + 1) % n];
+            if (Math.hypot(b[0] - a[0], b[1] - a[1]) <= 1e-6) {
+                return fail('Polygon has duplicate consecutive points.');
+            }
+            edges.push({
+                a, b,
+                minX: Math.min(a[0], b[0]), maxX: Math.max(a[0], b[0]),
+                minY: Math.min(a[1], b[1]), maxY: Math.max(a[1], b[1])
+            });
+        }
+        for (let i = 0; i < n; i++) {
+            const prev = ring[(i + n - 1) % n], cur = ring[i], next = ring[(i + 1) % n];
+            const v1x = prev[0] - cur[0], v1y = prev[1] - cur[1];
+            const v2x = next[0] - cur[0], v2y = next[1] - cur[1];
+            if (Math.abs(v1x * v2y - v1y * v2x) <= 1e-9 && v1x * v2x + v1y * v2y > 0) {
+                return fail('Polygon outline folds back on itself.');
+            }
+        }
+        for (let i = 0; i < n; i++) {
+            for (let j = i + 1; j < n; j++) {
+                const adjacent = (j === i + 1) || (i === 0 && j === n - 1);
+                if (adjacent) continue;
+                const e1 = edges[i], e2 = edges[j];
+                if (e1.maxX < e2.minX || e2.maxX < e1.minX ||
+                    e1.maxY < e2.minY || e2.maxY < e1.minY) continue;
+                if (this.segmentsIntersect(e1.a, e1.b, e2.a, e2.b)) {
+                    return fail('Polygon outline must not self-intersect.');
+                }
+            }
+        }
+        const holes = obj.holes || [];
+        for (let h = 0; h < holes.length; h++) {
+            if (!holes[h] || holes[h].length < 3) continue;
+            const result = this.validateHole(holes[h], obj, 0, 0, h);
+            if (!result.ok) return fail(`Hole no longer fits inside the polygon: ${result.reason}`);
+        }
+        return { ok: true, reason: '' };
     }
 
     // Pure validation for a candidate hole ring against its target polygon.

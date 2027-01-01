@@ -201,9 +201,11 @@ class TestWarningsAndOverwrite(_TmpMixin, unittest.TestCase):
     def test_datumaro_warning_gating(self):
         class Fake:
             last_warnings = []
+        # Any explicit format warns once, in uncertain terms: Datumaro
+        # may ignore even explicit jpg for formats that write PNG etc.
         for options, copied, expect in [
                 ({"export_image_format": None}, 1, False),
-                ({"export_image_format": "jpg"}, 1, False),
+                ({"export_image_format": "jpg"}, 1, True),
                 ({"export_image_format": "png"}, 1, True),
                 ({"export_image_format": "png"}, 0, False),
                 ({"export_image_format": "gif"}, 1, True)]:
@@ -211,6 +213,8 @@ class TestWarningsAndOverwrite(_TmpMixin, unittest.TestCase):
             fake.last_warnings = []
             warn_datumaro_image_format(fake, options, "coco", copied)
             self.assertEqual(bool(fake.last_warnings), expect, options)
+            if expect:
+                self.assertIn("may not", fake.last_warnings[0])
 
     def test_reexport_overwrites_stale_image(self):
         for exporter, rel in [(SuperviselyExporter, ("img", "000000.jpg")),

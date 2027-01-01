@@ -8,6 +8,20 @@
 
     function getCore() { return window.annotationCore || null; }
 
+    // Render bookkeeping so edit handlers can avoid rendering the panel
+    // twice (core.updateSidebarList already re-renders it; a second
+    // render rebuilds every input and drops focus).
+    let panelRenderSeq = 0;
+    let panelObjectId = null;
+
+    function refreshPanelAfterEdit(core, target) {
+        const seqBefore = panelRenderSeq;
+        if (core && core.updateSidebarList) core.updateSidebarList();
+        if (panelRenderSeq === seqBefore) {
+            window.renderAttributePanel(target);
+        }
+    }
+
     // The panel acts on the object it was rendered for, resolved by id in
     // the current frame — never on whatever happens to be selected now.
     function resolvePanelObject(panelObj) {
@@ -88,6 +102,7 @@
             input.val(value === undefined || value === null ? '' : value);
             group.append(input);
         }
+        input.attr('data-attr-field', name);
         input.on('change', function () {
             const core = getCore();
             const obj = resolvePanelObject(panelObj);
@@ -105,13 +120,55 @@
     window.renderAttributePanel = function (obj) {
         const panel = document.getElementById('attribute-panel');
         if (!panel) return;
+        panelRenderSeq++;
+        // Preserve focus (and in-progress typing) across the rebuild:
+        // remember the focused panel control by id / attribute field,
+        // then restore focus, value, and caret on its replacement.
+        let focusState = null;
+        const active = document.activeElement;
+        // Only for a re-render of the same object: carrying typed text
+        // across to a different object's panel would corrupt its field.
+        if (obj && panelObjectId === obj.id && active && panel.contains(active)) {
+            const field = active.getAttribute && active.getAttribute('data-attr-field');
+            if (active.id || field) {
+                focusState = {
+                    id: active.id || null,
+                    field: field,
+                    value: ('value' in active) ? active.value : null,
+                    selectionStart: (typeof active.selectionStart === 'number') ? active.selectionStart : null,
+                    selectionEnd: (typeof active.selectionEnd === 'number') ? active.selectionEnd : null
+                };
+            }
+        }
+        const restoreFocus = () => {
+            if (!focusState) return;
+            let el = null;
+            if (focusState.id) el = document.getElementById(focusState.id);
+            if (!el && focusState.field) {
+                el = panel.querySelector('[data-attr-field="' +
+                    String(focusState.field).replace(/"/g, '\\"') + '"]');
+            }
+            if (!el || typeof el.focus !== 'function') return;
+            // Only restore a typed value into text-like inputs; selects
+            // and checkboxes take the freshly rendered state.
+            if (focusState.value !== null && el.tagName === 'INPUT' &&
+                (el.type === 'text' || el.type === 'number')) {
+                el.value = focusState.value;
+            }
+            el.focus();
+            if (focusState.selectionStart !== null && typeof el.setSelectionRange === 'function') {
+                try { el.setSelectionRange(focusState.selectionStart, focusState.selectionEnd); } catch (_e) {}
+            }
+        };
         const empty = $('#attribute-panel-empty');
         const body = $('#attribute-panel-body');
         const delBtn = $('#attribute-delete-object');
         if (!obj) {
+            panelObjectId = null;
             empty.show(); body.hide(); delBtn.prop('disabled', true);
             return;
         }
+        panelObjectId = obj.id;
         empty.hide(); body.show(); delBtn.prop('disabled', false);
         $('#attribute-object-title').text((obj.label || 'object') + ' · ' + String(obj.id || '').slice(0, 18));
         $('#attribute-object-type').text((obj.type || 'bbox').toUpperCase());
@@ -123,7 +180,7 @@
             const target = resolvePanelObject(obj);
             if (!target) return;
             target.occluded = this.checked;
-            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
+            core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
         });
 
         const zInput = $('#attribute-zorder');
@@ -134,13 +191,19 @@
             if (!target) return;
             const value = parseInt(this.value);
             target.z_order = Number.isFinite(value) ? value : 0;
-            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
+            core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
         });
 
         const reorderPanelObject = (action) => {
             const core = getCore(); if (!core) return;
             const target = resolvePanelObject(obj);
             if (!target) return;
+            // Frame-ready guard first: if reorder would be refused, the
+            // selection must not change as a side effect.
+            if (typeof core.guardFrameReady === 'function' &&
+                !core.guardFrameReady('reorder objects')) return;
+            if (typeof core.guardFrameReady !== 'function' &&
+                typeof core.isFrameReady === 'function' && !core.isFrameReady()) return;
             core.selectedObjectId = target.id;
             core.reorderSelected(action);
         };
@@ -165,7 +228,7 @@
                     delete target.attributes[name];
                     const list = window._pendingSchemaFields[target.label] || [];
                     window._pendingSchemaFields[target.label] = list.filter(p => p.name !== name);
-                    core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
+                    core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
                 });
         });
         // Preserve attributes that came from importers but are not in the schema yet.
@@ -176,7 +239,7 @@
                 if (!target) return;
                 target.attributes = target.attributes || {};
                 delete target.attributes[name];
-                core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
+                core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
             });
         });
         if (!fields.children().length) {
@@ -200,7 +263,7 @@
                 pending.push({ name: name, label: name, input_type: type, default_value: defaultValue, values: values, mutable: true });
             }
             $('#attribute-new-name').val(''); $('#attribute-new-value').val('');
-            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
+            core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
         });
 
         $('#attribute-save-schema').off('click').on('click', function () {
@@ -224,11 +287,18 @@
                 data: JSON.stringify({ label_name: label, schema: schemaToSave, video_uuid: videoUuid }),
                 success: function (res) {
                     if (!res || !res.success) { if (window.sysAlert) sysAlert('Failed to save attribute schema: ' + ((res && res.message) || ''), 'error'); return; }
-                    if (res && res.success) {
-                        window.attributeSchemas[label] = res.schema || schemaToSave;
-                        window._pendingSchemaFields[label] = [];
-                        if (typeof window.showToast === 'function') window.showToast('Attribute schema saved for class [' + label + ']', 2000);
-                        window.renderAttributePanel(target);
+                    window.attributeSchemas[label] = res.schema || schemaToSave;
+                    window._pendingSchemaFields[label] = [];
+                    if (typeof window.showToast === 'function') window.showToast('Attribute schema saved for class [' + label + ']', 2000);
+                    // The frame/selection may have moved while the request
+                    // was in flight: only re-render if the panel object is
+                    // still in the current frame and still selected, and
+                    // render the resolved current-frame object, not the
+                    // stale captured one.
+                    const currentCore = getCore();
+                    const current = resolvePanelObject(target);
+                    if (current && currentCore && currentCore.selectedObjectId === current.id) {
+                        window.renderAttributePanel(current);
                     }
                 },
                 error: function () { if (typeof window.showToast === 'function') window.showToast('Failed to save attribute schema.', 2500); }
@@ -246,6 +316,7 @@
             core.saveAnnotations(); core.updateSidebarList(); core.render();
             if (window.showToast) showToast('Object deleted (Ctrl+Z to undo)', 2500);
         });
+        restoreFocus();
     };
 
     $(document).on('dblclick', '#segmentation-object-list > div', function () {

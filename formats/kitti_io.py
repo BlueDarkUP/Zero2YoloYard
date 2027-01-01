@@ -7,7 +7,7 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from annotation_model import cuboid3d_corners
+from annotation_model import cuboid3d_corners, cuboid_center, cuboid_dimensions
 from .base import (
     BaseFormatExporter,
     BaseImporter,
@@ -350,6 +350,13 @@ class KittiExporter(BaseFormatExporter):
                     line = _object_to_kitti_line(obj, self.mode)
                     if line:
                         lines.append(line)
+                    else:
+                        # Never drop silently (e.g. cuboid with unknown
+                        # dimensions and no bbox/points to export).
+                        self.last_warnings.append(
+                            f"Dropped object '{obj.label}' (type={obj.type}, "
+                            f"id={obj.id}, frame={frame_number}) from KITTI "
+                            f"export: no usable bbox/geometry.")
             with open(os.path.join(label_dir, f"{stem}.txt"), "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines))
             if save_media:
@@ -390,18 +397,31 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
         occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
         alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
         cuboid = obj.cuboid or {}
-        loc = cuboid.get("center") or attrs.get("location_xyz") or [0.0, 0.0, 0.0]
         ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
         if not all(math.isfinite(v) for v in (trunc, alpha, ry)):
             return None
         if mode == "3d" and obj.type == "cuboid":
-            if cuboid.get("dimensions") and len(cuboid["dimensions"]) >= 3:
-                l, w, h = float(cuboid["dimensions"][0]), float(cuboid["dimensions"][1]), float(cuboid["dimensions"][2])
+            # Canonical center/dimensions, honoring the location /
+            # scale / size aliases; a malformed center (missing dict
+            # key, short list, None) drops with a warning upstream
+            # instead of crashing or exporting a fabricated origin.
+            loc = cuboid_center(cuboid)
+            if loc is None and attrs.get("location_xyz") is not None:
+                loc = cuboid_center({"center": attrs["location_xyz"]})
+            if loc is None:
+                if any(cuboid.get(k) is not None
+                       for k in ("center", "location")) \
+                        or attrs.get("location_xyz") is not None:
+                    return None
+                loc = [0.0, 0.0, 0.0]
+            dims = cuboid_dimensions(cuboid)
+            if dims is not None:
+                l, w, h = dims
             elif attrs.get("dimensions_hwl") and len(attrs["dimensions_hwl"]) >= 3:
                 h, w, l = float(attrs["dimensions_hwl"][0]), float(attrs["dimensions_hwl"][1]), float(attrs["dimensions_hwl"][2])
             else:
                 h, w, l = 0.0, 0.0, 0.0
-            x, y, z = float(loc[0]), float(loc[1]), float(loc[2])
+            x, y, z = loc
             if not all(math.isfinite(v) for v in (h, w, l, x, y, z)):
                 return None
             return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
@@ -409,5 +429,5 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
                     f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
         return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
                 f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, IndexError, KeyError):
         return None

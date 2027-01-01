@@ -1109,14 +1109,16 @@ class AnnotationCore {
             return false;
         }
         const loadSeq = this._loadSeq;
+        // Only the in-app confirm dialog: never fall back to a native
+        // browser confirm. If z2yConfirm is unavailable, block the save
+        // (edit stays held) and say why.
         const confirmFn = (typeof window !== 'undefined' && typeof window.z2yConfirm === 'function')
             ? window.z2yConfirm
-            : ((typeof window !== 'undefined' && typeof window.confirm === 'function')
-                ? (msg) => Promise.resolve(window.confirm(msg))
-                : null);
+            : null;
         if (!confirmFn) {
             this._toastThrottled(`conflict_unresolved:${frameNum}`,
-                `Frame #${frameNum} still has an unresolved conflict; Restore My Edits or Keep Server first.`, 4500);
+                `Frame #${frameNum} was not saved: it still has ${discarded} preserved conflict edit(s) and the confirm dialog is unavailable. Use Restore My Edits / Keep Server first.`, 4500);
+            this._syncSaveBadge();
             return false;
         }
         const promise = Promise.resolve(confirmFn(
@@ -1202,6 +1204,32 @@ class AnnotationCore {
         return startPump ? this._startSavePump() : null;
     }
 
+    // Bounded wait for flush/retry: a hung save pump must report a timeout
+    // failure instead of livelocking the caller forever. The underlying
+    // save keeps running; a later flush/retry can still confirm it.
+    _awaitSaveWithDeadline(promise, deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return Promise.resolve({ timedOut: true });
+        let timer = null;
+        return Promise.race([
+            Promise.resolve(promise).then(
+                value => ({ timedOut: false, value: value }),
+                error => ({ timedOut: false, error: error })),
+            new Promise(resolve => {
+                timer = setTimeout(() => resolve({ timedOut: true }), remaining);
+            })
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+    }
+
+    _saveWaitTimeoutResult(extra = {}) {
+        if (typeof window.showToast === 'function') {
+            window.showToast('Waiting for pending saves timed out after 30s; saves are still in flight and were not confirmed. Please retry.', 4000);
+        }
+        return Object.assign({
+            success: false, timeout: true, reason: 'save_timeout'
+        }, extra);
+    }
+
     // Retry every failed / gate-held frame, each with its own version, plus
     // the current frame's unsaved edits. Conflict-only frames are reported,
     // never pretended saved.
@@ -1210,12 +1238,19 @@ class AnnotationCore {
         // user kept editing during it): wait for the pump first, then sync
         // the diverged canvas below. Reporting success before that would
         // pretend the newer edit is saved when it was never POSTed.
+        const deadline = Date.now() + 30000;
         while (this._savePumpPromise) {
             const pump = this._savePumpPromise;
-            try { await pump; } catch (_e) {}
+            const waited = await this._awaitSaveWithDeadline(pump, deadline);
+            if (waited.timedOut) {
+                return this._saveWaitTimeoutResult({ retried: [], failedFrames: [], conflictFrames: [] });
+            }
             if (this._savePumpPromise === pump) break;
         }
-        const currentNotReady = !this.isFrameReady();
+        // Re-checked before every return below: the frame may finish
+        // loading while the pump / retries run, and a stale not-ready flag
+        // must not misreport a now-loaded frame as blocked (or vice versa).
+        let currentNotReady = !this.isFrameReady();
         if (currentNotReady) {
             this._toastThrottled(`frame_not_loaded:${this.currentFrame}`,
                 `⏳ Frame #${this.currentFrame} is still loading; please wait for it to load before saving.`, 3000);
@@ -1265,6 +1300,7 @@ class AnnotationCore {
                 }
                 return { success: false, conflict: true, conflictFrames, retried: [] };
             }
+            currentNotReady = !this.isFrameReady();
             if (currentNotReady) {
                 return { success: false, blocked: true, reason: 'frame_not_loaded', retried: [] };
             }
@@ -1279,14 +1315,41 @@ class AnnotationCore {
             if (!snap) continue;
             const gate = this._conflictGate(frameNum, st, snap.annotationsJson,
                 { explicit: true, bypassConflictGate: Boolean(snap.fromConflictResolution) });
-            const allowed = (gate && typeof gate.then === 'function') ? await gate : gate;
+            let allowed = gate;
+            if (gate && typeof gate.then === 'function') {
+                const waitedGate = await this._awaitSaveWithDeadline(gate, deadline);
+                if (waitedGate.timedOut) {
+                    return this._saveWaitTimeoutResult({
+                        retried: enqueued, skipped,
+                        failedFrames: enqueued.filter(f => {
+                            const fst = this._getFrameState(f);
+                            return fst.status === 'failed' || fst.status === 'conflict';
+                        }),
+                        conflictFrames: conflictFrames
+                    });
+                }
+                allowed = waitedGate.value;
+            }
             if (!allowed) { skipped.push(frameNum); continue; }
             const latest = st.dirtySnapshot || snap;
             latest.expectedVersion = st.version ?? latest.expectedVersion;
             this._enqueueSaveSnapshot(frameNum, st, latest, false);
             enqueued.push(frameNum);
         }
-        if (enqueued.length > 0) await this._startSavePump();
+        if (enqueued.length > 0) {
+            const waitedPump = await this._awaitSaveWithDeadline(this._startSavePump(), deadline);
+            if (waitedPump.timedOut) {
+                return this._saveWaitTimeoutResult({
+                    retried: enqueued, skipped,
+                    failedFrames: enqueued.filter(f => {
+                        const fst = this._getFrameState(f);
+                        return fst.status === 'failed' || fst.status === 'conflict';
+                    }),
+                    conflictFrames: conflictFrames.concat(
+                        enqueued.filter(f => this._getFrameState(f).conflictSnapshot))
+                });
+            }
+        }
         // The canvas may have diverged again while the pump ran (edit during
         // saving): save that diverged content too instead of reporting the
         // older snapshot's success as if the canvas were saved.
@@ -1300,7 +1363,20 @@ class AnnotationCore {
                 && st.dirtySnapshot.annotationsJson === contentJson
                 && (st.status === 'failed' || st.status === 'conflict');
             if (diverged && !alreadyStashed && st.status !== 'queued' && st.status !== 'saving') {
-                const res = await this.saveAnnotations(false, { explicit: true });
+                const waitedSave = await this._awaitSaveWithDeadline(
+                    this.saveAnnotations(false, { explicit: true }), deadline);
+                if (waitedSave.timedOut) {
+                    return this._saveWaitTimeoutResult({
+                        retried: enqueued, skipped,
+                        failedFrames: enqueued.filter(f => {
+                            const fst = this._getFrameState(f);
+                            return fst.status === 'failed' || fst.status === 'conflict';
+                        }),
+                        conflictFrames: conflictFrames.concat(
+                            enqueued.filter(f => this._getFrameState(f).conflictSnapshot))
+                    });
+                }
+                const res = waitedSave.value;
                 if (!enqueued.includes(this.currentFrame)) enqueued.push(this.currentFrame);
                 if (res && res.success === false && !res.conflict) {
                     // saveAnnotations already toasted; fall through to the
@@ -1320,6 +1396,7 @@ class AnnotationCore {
         const stillConflict = conflictFrames.concat(
             enqueued.filter(f => this._getFrameState(f).conflictSnapshot));
         this._syncSaveBadge();
+        currentNotReady = !this.isFrameReady();
         return {
             success: !currentNotReady && !stillDiverged
                 && failedFrames.length === 0 && skipped.length === 0 && stillConflict.length === 0,
@@ -1336,8 +1413,17 @@ class AnnotationCore {
     // Flush the save queue before server-side batch operations
     // (interpolation / simplify / convert). Aborts on failed/conflict.
     async flushSaves() {
+        const deadline = Date.now() + 30000;
         if (this._savePumpPromise) {
-            try { await this._savePumpPromise; } catch (_e) {}
+            const waited = await this._awaitSaveWithDeadline(this._savePumpPromise, deadline);
+            if (waited.timedOut) {
+                const failed = [], conflict = [];
+                this._frameStates.forEach((st, frameNum) => {
+                    if (st.status === 'failed' || st.status === 'saving' || st.status === 'queued') failed.push(frameNum);
+                    if (st.conflictSnapshot || st.status === 'conflict') conflict.push(frameNum);
+                });
+                return this._saveWaitTimeoutResult({ failedFrames: failed, conflictFrames: conflict });
+            }
         }
         this._clearRevertedDirtySnapshot(this.currentFrame);
         const blockers = () => {
@@ -1361,9 +1447,20 @@ class AnnotationCore {
             const contentJson = JSON.stringify(this.annotations);
             if (!(st.status === 'clean' && st.lastSavedJson !== undefined
                 && st.lastSavedJson !== contentJson)) break;
-            await this.saveAnnotations(false);
+            const waitedSave = await this._awaitSaveWithDeadline(
+                this.saveAnnotations(false), deadline);
+            if (waitedSave.timedOut) {
+                b = blockers();
+                if (!b.failed.includes(this.currentFrame)) b.failed.push(this.currentFrame);
+                return this._saveWaitTimeoutResult({ failedFrames: b.failed, conflictFrames: b.conflict });
+            }
             if (this._savePumpPromise) {
-                try { await this._savePumpPromise; } catch (_e) {}
+                const waitedPump = await this._awaitSaveWithDeadline(this._savePumpPromise, deadline);
+                if (waitedPump.timedOut) {
+                    b = blockers();
+                    if (!b.failed.includes(this.currentFrame)) b.failed.push(this.currentFrame);
+                    return this._saveWaitTimeoutResult({ failedFrames: b.failed, conflictFrames: b.conflict });
+                }
             }
             this._clearRevertedDirtySnapshot(this.currentFrame);
             b = blockers();
@@ -1819,7 +1916,10 @@ class AnnotationCore {
             });
         }
 
-        if (typeof window.interactivePreviewBboxes !== 'undefined' && window.interactivePreviewBboxes.length > 0) {
+        // Preview / LAM temp geometry carries the frame it was predicted
+        // on; never draw it on a different frame (unlabeled = not drawn).
+        if (typeof window.interactivePreviewBboxes !== 'undefined' && window.interactivePreviewBboxes.length > 0
+            && window.interactivePreviewFrame === this.currentFrame) {
             const thresholdInput = document.getElementById('result-threshold');
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
             window.interactivePreviewBboxes.forEach((res, index) => {
@@ -1912,7 +2012,8 @@ class AnnotationCore {
             }
         }
 
-        if (typeof window.tempLamPolygon !== 'undefined' && window.tempLamPolygon) {
+        if (typeof window.tempLamPolygon !== 'undefined' && window.tempLamPolygon
+            && window.tempLamFrame === this.currentFrame) {
             const polyPoints = window.tempLamPolygon;
             this.ctx.beginPath();
             this.ctx.moveTo(polyPoints[0][0], polyPoints[0][1]);

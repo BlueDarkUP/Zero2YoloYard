@@ -31,9 +31,15 @@ class TestFrontendContracts(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr[:1000])
 
     def test_mixed_template_contract(self):
-        path = os.path.join(ROOT, 'templates', '_label_mixed.html')
-        with open(path, 'r', encoding='utf-8') as fh:
-            html = fh.read()
+        # _label_mixed.html includes _attribute_panel.html; the
+        # attribute markers live in the included file, so assert over
+        # the merged content of both.
+        html = ''
+        for name in ('_label_mixed.html', '_attribute_panel.html'):
+            path = os.path.join(ROOT, 'templates', name)
+            with open(path, 'r', encoding='utf-8') as fh:
+                html += fh.read()
+        self.assertIn("_attribute_panel.html", html)
         for tool in ('bbox', 'polygon', 'polyline', 'points', 'ellipse', 'cuboid', 'select'):
             self.assertIn(f'data-tool="{tool}"', html)
         for marker in ('segmentation-object-list', 'attribute-occluded', 'attribute-zorder',

@@ -4,12 +4,28 @@ import shutil
 from typing import List
 
 
+_NATIVE_EXT_CACHE_KEY = "_z2yy_native_resolved_export_ext"
+
+
 def export_image_extension(options=None):
+    """Export image extension, cached on the options dict.
+
+    One export passes the same options object for every frame, so the
+    saved setting is read once per export and a mid-export settings
+    change cannot mix extensions.  (Separate cache key from
+    formats.base.resolve_export_ext: this helper maps an unsupported
+    explicit format to .jpg instead of falling back to the setting.)
+    """
     fmt = None
     if isinstance(options, dict):
         fmt = options.get("export_image_format")
         if not fmt and isinstance(options.get("export_options"), dict):
             fmt = options["export_options"].get("export_image_format")
+        cached = options.get(_NATIVE_EXT_CACHE_KEY)
+        if isinstance(cached, tuple) and len(cached) == 2 \
+                and cached[0] == fmt:
+            return cached[1]
+    raw = fmt
     if not fmt:
         try:
             import settings_manager
@@ -17,7 +33,15 @@ def export_image_extension(options=None):
         except Exception:
             fmt = "jpg"
     fmt = str(fmt).lower().lstrip(".")
-    return "." + (fmt if fmt in ("jpg", "png", "webp") else "jpg")
+    if fmt == "jpeg":
+        fmt = "jpg"
+    ext = "." + (fmt if fmt in ("jpg", "png", "webp") else "jpg")
+    if isinstance(options, dict):
+        try:
+            options[_NATIVE_EXT_CACHE_KEY] = (raw, ext)
+        except TypeError:
+            pass
+    return ext
 
 
 def _write_image(dst, image):

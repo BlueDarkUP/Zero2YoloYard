@@ -18,6 +18,8 @@ class ObbAnnotator {
         this.isDrawingNew = false;
         this.drawStartPoint = null;
         this.drawEndPoint = null;
+        this.dragMoved = false;
+        this._sortedCache = null;
 
         this.initEventListeners();
         this.initControls();
@@ -49,6 +51,7 @@ class ObbAnnotator {
         this.selectedHandle = null;
         this.dragStartPoint = null;
         this.initialObbState = null;
+        this.dragMoved = false;
         this.isDrawingNew = false;
         this.drawStartPoint = null;
         this.drawEndPoint = null;
@@ -72,10 +75,58 @@ class ObbAnnotator {
         return best;
     }
 
+    // Topmost-first objects, cached across mousemoves: validated by
+    // array/element identity + z_order (see detection annotator).
+    sortedDescCached() {
+        const objects = this.core.annotations.objects || [];
+        const cache = this._sortedCache;
+        if (cache && cache.src === objects && cache.refs.length === objects.length &&
+            cache.refs.every((o, i) => o === objects[i] && cache.zs[i] === objects[i].z_order)) {
+            return cache.desc;
+        }
+        const desc = this.core.getSortedObjects().slice().reverse();
+        this._sortedCache = {
+            src: objects,
+            refs: objects.slice(),
+            zs: objects.map(o => o.z_order),
+            desc
+        };
+        return desc;
+    }
+
+    clearHover() {
+        this.hoveredObbId = null;
+    }
+
+    // Handle cursor mirroring mousedown's grab priority exactly: the
+    // selected OBB's handles first, then the nearest handle of any
+    // unselected OBB. Returns null when no handle is under the pointer.
+    handleCursorAt(pt) {
+        const selectedObj = this.getSelectedObject();
+        if (selectedObj && selectedObj.type === 'obb') {
+            const k = this.nearestHandle(pt, selectedObj);
+            if (k === 'rot') return 'grab';
+            if (k) return 'crosshair';
+        }
+        let bestHandle = null, bestD2 = Infinity;
+        for (const o of this.sortedDescCached()) {
+            if (o.type !== 'obb' || !o.points || o.points.length < 4) continue;
+            if (selectedObj && o.id === selectedObj.id) continue;
+            const k = this.nearestHandle(pt, o);
+            if (!k) continue;
+            const handles = this.getHandlePositions(o);
+            const d2 = (pt.x - handles[k].x) ** 2 + (pt.y - handles[k].y) ** 2;
+            if (d2 < bestD2) { bestD2 = d2; bestHandle = k; }
+        }
+        if (bestHandle === 'rot') return 'grab';
+        if (bestHandle) return 'crosshair';
+        return null;
+    }
+
     // Cursor + hover from what's under the pointer (after mouseup).
     refreshCursor(pt) {
         if (!pt) return;
-        const sorted = this.core.getSortedObjects().slice().reverse();
+        const sorted = this.sortedDescCached();
         this.hoveredObbId = null;
         for (const o of sorted) {
             if (o.type === 'obb' && o.points && o.points.length >= 4 &&
@@ -85,15 +136,13 @@ class ObbAnnotator {
             }
         }
         if (!this.core.canvas) return;
+        const handleCursor = this.handleCursorAt(pt);
+        if (handleCursor) { this.core.canvas.style.cursor = handleCursor; return; }
         const selectedObj = this.getSelectedObject();
-        if (selectedObj && selectedObj.type === 'obb') {
-            const k = this.nearestHandle(pt, selectedObj);
-            if (k === 'rot') { this.core.canvas.style.cursor = 'grab'; return; }
-            if (k) { this.core.canvas.style.cursor = 'crosshair'; return; }
-            if (this.isPointInsidePolygon(pt, selectedObj.points)) {
-                this.core.canvas.style.cursor = 'move';
-                return;
-            }
+        if (selectedObj && selectedObj.type === 'obb' && selectedObj.points &&
+            this.isPointInsidePolygon(pt, selectedObj.points)) {
+            this.core.canvas.style.cursor = 'move';
+            return;
         }
         this.core.canvas.style.cursor = this.hoveredObbId ? 'move' : 'default';
     }
@@ -306,6 +355,7 @@ class ObbAnnotator {
             if (k) {
                 this.selectedHandle = k;
                 this.isInteracting = true;
+                this.dragMoved = false;
                 this.dragStartPoint = pt;
                 this.initialObbState = JSON.parse(JSON.stringify(selectedObj));
                 return;
@@ -314,7 +364,7 @@ class ObbAnnotator {
 
         // 1.5 Handles of any other OBB: topmost-first (reverse z_order,
         // same order as hover), nearest handle overall.
-        const sortedDesc = this.core.getSortedObjects().slice().reverse();
+        const sortedDesc = this.sortedDescCached();
         let bestHandle = null, bestHandleObj = null, bestHandleD2 = Infinity;
         for (const o of sortedDesc) {
             if (o.type !== 'obb' || !o.points || o.points.length < 4) continue;
@@ -329,6 +379,7 @@ class ObbAnnotator {
             this.core.selectedObjectId = bestHandleObj.id;
             this.selectedHandle = bestHandle;
             this.isInteracting = true;
+            this.dragMoved = false;
             this.dragStartPoint = pt;
             this.initialObbState = JSON.parse(JSON.stringify(bestHandleObj));
             this.syncControlsWithSelected();
@@ -351,6 +402,7 @@ class ObbAnnotator {
             this.core.selectedObjectId = hitObj.id;
             this.selectedHandle = 'body';
             this.isInteracting = true;
+            this.dragMoved = false;
             this.dragStartPoint = pt;
             this.initialObbState = JSON.parse(JSON.stringify(hitObj));
             this.syncControlsWithSelected();
@@ -384,6 +436,22 @@ class ObbAnnotator {
             this.core.canvas.style.cursor = 'grabbing';
             const obj = this.getSelectedObject();
             if (!obj) return;
+            if (this.dragStartPoint &&
+                Math.hypot(pt.x - this.dragStartPoint.x,
+                           pt.y - this.dragStartPoint.y) <= 0.5) {
+                // Within the moved threshold geometry must not change
+                // (body/rotate/corner math rounds coords); restore the
+                // snapshot if an earlier move already applied.
+                if (this.dragMoved) {
+                    const snap = JSON.parse(JSON.stringify(this.initialObbState));
+                    Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
+                    Object.assign(obj, snap);
+                    this.syncControlsWithSelected();
+                    this.core.render();
+                }
+                return;
+            }
+            this.dragMoved = true;
 
             const initGeom = this.computeGeometryFromCorners(this.initialObbState.points);
             if (!initGeom) return;
@@ -457,10 +525,10 @@ class ObbAnnotator {
             return;
         }
 
-        // Hover: topmost OBB under the pointer (reverse z_order).
+        // Hover: topmost OBB under the pointer (reverse z_order, cached).
         const prevHovered = this.hoveredObbId;
         this.hoveredObbId = null;
-        const sorted = this.core.getSortedObjects().slice().reverse();
+        const sorted = this.sortedDescCached();
         for (let o of sorted) {
             if (o.type === 'obb' && o.points && o.points.length >= 4 &&
                 this.isPointInsidePolygon(pt, o.points)) {
@@ -469,25 +537,20 @@ class ObbAnnotator {
             }
         }
 
-        // Hover cursor hints
+        // Hover cursor hints mirror mousedown: selected handles first,
+        // then unselected OBB handles, then body.
+        const handleCursor = this.handleCursorAt(pt);
+        if (handleCursor) {
+            this.core.canvas.style.cursor = handleCursor;
+            if (prevHovered !== this.hoveredObbId) this.core.render();
+            return;
+        }
         const selectedObj = this.getSelectedObject();
-        if (selectedObj && selectedObj.type === 'obb') {
-            const k = this.nearestHandle(pt, selectedObj);
-            if (k === 'rot') {
-                this.core.canvas.style.cursor = 'grab';
-                if (prevHovered !== this.hoveredObbId) this.core.render();
-                return;
-            }
-            if (k) {
-                this.core.canvas.style.cursor = 'crosshair';
-                if (prevHovered !== this.hoveredObbId) this.core.render();
-                return;
-            }
-            if (selectedObj.points && this.isPointInsidePolygon(pt, selectedObj.points)) {
-                this.core.canvas.style.cursor = 'move';
-                if (prevHovered !== this.hoveredObbId) this.core.render();
-                return;
-            }
+        if (selectedObj && selectedObj.type === 'obb' && selectedObj.points &&
+            this.isPointInsidePolygon(pt, selectedObj.points)) {
+            this.core.canvas.style.cursor = 'move';
+            if (prevHovered !== this.hoveredObbId) this.core.render();
+            return;
         }
 
         this.core.canvas.style.cursor = this.hoveredObbId ? 'move' : 'default';
@@ -496,11 +559,14 @@ class ObbAnnotator {
 
     onMouseUp(pt, e) {
         if (this.isInteracting) {
+            const moved = this.dragMoved;
             this.isInteracting = false;
             this.selectedHandle = null;
             this.initialObbState = null;
+            this.dragMoved = false;
             this.refreshCursor(pt);
-            this.core.saveAnnotations();
+            // No move: plain click on the body/handle — no save.
+            if (moved) this.core.saveAnnotations();
             this.core.render();
             return;
         }
@@ -516,6 +582,12 @@ class ObbAnnotator {
 
             const dx = Math.abs(p1.x - p0.x);
             const dy = Math.abs(p1.y - p0.y);
+            if (Math.hypot(pt.x - p0.x, pt.y - p0.y) < 2) {
+                // Plain click on empty space: silently cancel, no toast.
+                this.refreshCursor(pt);
+                this.core.render();
+                return;
+            }
             // Anti-misclick (both sides tiny) + anti-zero-area only: a
             // slender 200x5 OBB is legitimate, a 100x0 line is not.
             if (dx < 8 && dy < 8) {

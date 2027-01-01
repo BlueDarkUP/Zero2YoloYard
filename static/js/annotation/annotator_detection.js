@@ -7,6 +7,25 @@ class DetectionAnnotator {
         this.startY = 0;
         this.currentBox = null;
         this.drag = null; // { mode: 'move'|'resize', id, handle, snapshot, startPt, moved }
+        this.hoveredObjectId = null;
+        this._sortedCache = null;
+
+        window.addEventListener('keydown', (e) => {
+            if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
+            if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
+            if (this.core.annotator && this.core.annotator !== this) return;
+            if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                if (this.drag || this.isDrawing) {
+                    // Roll the drag / discard the unfinished box.
+                    this.cancelCurrent();
+                } else if (this.core.selectedObjectId) {
+                    this.core.selectedObjectId = null;
+                    if (this.core.updateSidebarList) this.core.updateSidebarList();
+                    this.core.render();
+                }
+            }
+        });
     }
 
     px(screenPx) {
@@ -72,13 +91,56 @@ class DetectionAnnotator {
         this.drag = null;
         this.isDrawing = false;
         this.currentBox = null;
+        this.hoveredObjectId = null;
+        if (this.core && this.core.canvas) this.core.canvas.style.cursor = 'crosshair';
         if (this.core) this.core.render();
     }
 
+    clearHover() {
+        this.hoveredObjectId = null;
+    }
+
+    // Topmost-first objects, cached: hover fires per mousemove and must
+    // not re-sort. The cache key is the objects array identity plus each
+    // element's identity and z_order, so push/splice/replace/reorder all
+    // invalidate it; validation is one cheap O(n) compare, no allocation.
     sortedDesc() {
-        const objects = this.core.getSortedObjects
-            ? this.core.getSortedObjects() : (this.core.annotations.objects || []);
-        return objects.slice().reverse();
+        const objects = this.core.annotations.objects || [];
+        const cache = this._sortedCache;
+        if (cache && cache.src === objects && cache.refs.length === objects.length &&
+            cache.refs.every((o, i) => o === objects[i] && cache.zs[i] === objects[i].z_order)) {
+            return cache.desc;
+        }
+        const sorted = this.core.getSortedObjects
+            ? this.core.getSortedObjects() : objects.slice();
+        const desc = sorted.slice().reverse();
+        this._sortedCache = {
+            src: objects,
+            refs: objects.slice(),
+            zs: objects.map(o => o.z_order),
+            desc
+        };
+        return desc;
+    }
+
+    // Round a resized axis [lo, hi] to integers without breaking the
+    // size floor or inflating past the original size when the drag is
+    // clamped at that floor (fractional original < 4px: integer rounding
+    // would give either < floor or > original, so keep exact coords).
+    roundResizeAxis(lo, hi, minSize, origSize, movingLo) {
+        const rlo = Math.round(lo), rhi = Math.round(hi);
+        const width = hi - lo, rWidth = rhi - rlo;
+        if (width <= minSize + 1e-9 && (rWidth < minSize || rWidth > origSize)) {
+            return [lo, hi];
+        }
+        if (rWidth < minSize) {
+            // Expand the moving edge just enough to reach the floor; the
+            // fixed edge stays where rounding put it.
+            return movingLo
+                ? [rhi - Math.ceil(minSize), rhi]
+                : [rlo, rlo + Math.ceil(minSize)];
+        }
+        return [rlo, rhi];
     }
 
     drawHandles(ctx, handles) {
@@ -196,8 +258,21 @@ class DetectionAnnotator {
         if (this.drag) {
             const dx = pt.x - this.drag.startPt.x;
             const dy = pt.y - this.drag.startPt.y;
-            if (Math.hypot(dx, dy) > 0.5) this.drag.moved = true;
             const obj = (this.core.annotations.objects || []).find(o => o.id === this.drag.id);
+            if (Math.hypot(dx, dy) <= 0.5) {
+                // Within the moved threshold geometry must not change at
+                // all (resize rounding alone would shift fractional
+                // coords on a plain click). Restore the snapshot if an
+                // earlier move already applied.
+                if (this.drag.moved && obj && this.drag.snapshot) {
+                    const snap = JSON.parse(JSON.stringify(this.drag.snapshot));
+                    Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
+                    Object.assign(obj, snap);
+                    this.core.render();
+                }
+                return;
+            }
+            this.drag.moved = true;
             if (obj && obj.bbox) {
                 if (this.drag.mode === 'resize') {
                     const [sx1, sy1, sx2, sy2] = this.drag.snapshot.bbox;
@@ -222,12 +297,13 @@ class DetectionAnnotator {
                     if (key === 'tr' || key === 'br' || key === 'rm') x2 = Math.max(x2, x1 + minW);
                     if (key === 'tl' || key === 'tr' || key === 'tm') y1 = Math.min(y1, y2 - minH);
                     if (key === 'bl' || key === 'br' || key === 'bm') y2 = Math.max(y2, y1 + minH);
-                    obj.bbox = [
-                        Math.round(Math.min(x1, x2)),
-                        Math.round(Math.min(y1, y2)),
-                        Math.round(Math.max(x1, x2)),
-                        Math.round(Math.max(y1, y2))
-                    ];
+                    const [rx1, rx2] = this.roundResizeAxis(
+                        Math.min(x1, x2), Math.max(x1, x2), minW, maxX - minX,
+                        key === 'tl' || key === 'bl' || key === 'lm');
+                    const [ry1, ry2] = this.roundResizeAxis(
+                        Math.min(y1, y2), Math.max(y1, y2), minH, maxY - minY,
+                        key === 'tl' || key === 'tr' || key === 'tm');
+                    obj.bbox = [rx1, ry1, rx2, ry2];
                 } else if (this.drag.mode === 'move') {
                     const snap = this.drag.snapshot.bbox;
                     obj.bbox = [
@@ -253,14 +329,37 @@ class DetectionAnnotator {
             return;
         }
 
-        // Hover cursor hints
+        // Hover: one pass over the cached topmost-first order with cheap
+        // bbox compares only. Handles are probed just for the selected
+        // object and the hover candidates (topmost body hit / topmost
+        // bbox-near object), never for every object on every mousemove.
         if (this.core && this.core.canvas) {
             const selObj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+            const handlePad = this.px(10);
+            let bodyHit = null, nearHit = null;
+            for (const o of this.sortedDesc()) {
+                if (o.type !== 'bbox' || !o.bbox) continue;
+                const minX = Math.min(o.bbox[0], o.bbox[2]);
+                const maxX = Math.max(o.bbox[0], o.bbox[2]);
+                const minY = Math.min(o.bbox[1], o.bbox[3]);
+                const maxY = Math.max(o.bbox[1], o.bbox[3]);
+                if (!nearHit && pt.x >= minX - handlePad && pt.x <= maxX + handlePad &&
+                    pt.y >= minY - handlePad && pt.y <= maxY + handlePad) {
+                    nearHit = o;
+                }
+                if (!bodyHit && pt.x >= minX && pt.x <= maxX && pt.y >= minY && pt.y <= maxY) {
+                    bodyHit = o;
+                }
+                if (bodyHit && nearHit) break;
+            }
+            const prevHovered = this.hoveredObjectId;
+            this.hoveredObjectId = bodyHit ? bodyHit.id : null;
             let hoverHandle = selObj ? this.getHandleAt(pt, selObj) : null;
             if (!hoverHandle) {
                 let bestD2 = Infinity;
-                for (const o of this.sortedDesc()) {
-                    const h = this.getHandleAt(pt, o);
+                for (const cand of [bodyHit, nearHit]) {
+                    if (!cand || (selObj && cand.id === selObj.id)) continue;
+                    const h = this.getHandleAt(pt, cand);
                     if (!h) continue;
                     const d2 = (pt.x - h.x) ** 2 + (pt.y - h.y) ** 2;
                     if (d2 < bestD2) { bestD2 = d2; hoverHandle = h; }
@@ -269,16 +368,9 @@ class DetectionAnnotator {
             if (hoverHandle && hoverHandle.cursor) {
                 this.core.canvas.style.cursor = hoverHandle.cursor;
             } else {
-                let onBox = false;
-                const objects = this.core.annotations.objects || [];
-                for (let i = 0; i < objects.length; i++) {
-                    const b = objects[i].bbox;
-                    if (b && pt.x >= Math.min(b[0], b[2]) && pt.x <= Math.max(b[0], b[2]) && pt.y >= Math.min(b[1], b[3]) && pt.y <= Math.max(b[1], b[3])) {
-                        onBox = true; break;
-                    }
-                }
-                this.core.canvas.style.cursor = onBox ? 'move' : 'crosshair';
+                this.core.canvas.style.cursor = bodyHit ? 'move' : 'crosshair';
             }
+            if (prevHovered !== this.hoveredObjectId) this.core.render();
         }
     }
 
@@ -298,7 +390,9 @@ class DetectionAnnotator {
             this.isDrawing = false;
             const [x1, y1, x2, y2] = this.currentBox.bbox;
             const bw = Math.abs(x2 - x1), bh = Math.abs(y2 - y1);
-            if (bw < 6 && bh < 6) {
+            if (Math.hypot(pt.x - this.startX, pt.y - this.startY) < 2) {
+                // Plain click on empty space: silently cancel, no toast.
+            } else if (bw < 6 && bh < 6) {
                 this.toast('Bounding box too small to create (drag a larger area).', 2200);
             } else if (bw * bh <= 4) {
                 this.toast(`Bounding box rejected: near-zero area (${Math.round(bw)}x${Math.round(bh)}).`, 2200);
@@ -330,15 +424,23 @@ class DetectionAnnotator {
             ctx.fillStyle = isSelected ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.05)';
             ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
 
-            const fontSize = this.px(12);
-            const tagH = Math.round(fontSize * 1.5);
-            const padX = Math.round(this.px(5));
-            ctx.font = `bold ${fontSize}px "JetBrains Mono", monospace`;
-            ctx.fillStyle = isSelected ? '#ffffff' : '#e4e4e7';
-            const minX = Math.min(x1, x2), minY = Math.min(y1, y2);
-            ctx.fillRect(minX, Math.max(0, minY - tagH), ctx.measureText(labelText).width + (padX * 2), tagH);
-            ctx.fillStyle = '#09090b';
-            ctx.fillText(labelText, minX + padX, Math.max(fontSize, minY - Math.round(fontSize * 0.25)));
+            const isHovered = obj.id === this.hoveredObjectId;
+            const labelVisible = (this.core && typeof this.core.labelVisible === 'function')
+                ? this.core.labelVisible(isHovered, isSelected)
+                : ((this.core && this.core.labelDisplayMode) === 'never' ? false
+                    : (this.core && this.core.labelDisplayMode) === 'always' ? true
+                    : Boolean(isHovered || isSelected));
+            if (labelVisible) {
+                const fontSize = this.px(12);
+                const tagH = Math.round(fontSize * 1.5);
+                const padX = Math.round(this.px(5));
+                ctx.font = `bold ${fontSize}px "JetBrains Mono", monospace`;
+                ctx.fillStyle = isSelected ? '#ffffff' : '#e4e4e7';
+                const minX = Math.min(x1, x2), minY = Math.min(y1, y2);
+                ctx.fillRect(minX, Math.max(0, minY - tagH), ctx.measureText(labelText).width + (padX * 2), tagH);
+                ctx.fillStyle = '#09090b';
+                ctx.fillText(labelText, minX + padX, Math.max(fontSize, minY - Math.round(fontSize * 0.25)));
+            }
 
             if (isSelected) {
                 this.drawHandles(ctx, this.getObjectHandles(obj));

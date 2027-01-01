@@ -364,10 +364,13 @@ class SuperviselyExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
+            # ann/<stem>.json pairs with img/<filename> by stem, so the
+            # stem itself must be unique (case-insensitive) even when
+            # save_media=False keeps a.jpg and a.png side by side.
             stem, filename = frame_image_name(
                 allocator, frame_info, idx, multi_video=multi,
                 image_path=image_path, save_media=save_media,
-                options=options, prefix="")
+                options=options, prefix="", unique_stem=True)
             if save_media and image_path and os.path.exists(image_path):
                 # Always overwrite: an exists-guard would silently keep a
                 # stale image from a previous export into the same dir.

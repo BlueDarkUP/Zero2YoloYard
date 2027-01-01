@@ -1960,6 +1960,33 @@
         const failedSaves = {};
         const detectionSaveChains = {};
         const latestDetectionPayload = {};
+        // Upper bound for flush/retry waiting on save chains: a hung or
+        // endlessly re-enqueued chain must report failure, not livelock.
+        const DETECTION_SAVE_WAIT_TIMEOUT_MS = 30000;
+        function detectionWaitWithDeadline(promise, deadline) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) return Promise.resolve({ timedOut: true });
+            let timer = null;
+            return Promise.race([
+                Promise.resolve(promise).then(
+                    value => ({ timedOut: false, value: value }),
+                    error => ({ timedOut: false, error: error })),
+                new Promise(resolve => {
+                    timer = setTimeout(() => resolve({ timedOut: true }), remaining);
+                })
+            ]).finally(() => { if (timer) clearTimeout(timer); });
+        }
+        // Interpolation ghost currently sitting on the canvas (pushed, not
+        // real frame data): retry's current-frame sync must not persist it.
+        function interpolationGhostOnCanvas(frameNum) {
+            return Boolean(interpolationState.isActive && interpolationState.startFrameData
+                && frameNum !== interpolationState.startFrameData.frame_number);
+        }
+        function currentCanvasPayloadForSync(frameNum) {
+            return formatBboxesToString({
+                excludeInterpolationGhost: interpolationGhostOnCanvas(frameNum)
+            });
+        }
 
         // Provably clean = canvas equals the cached server text for the
         // current frame, nothing failed/queued for it with other content.
@@ -1996,12 +2023,19 @@
                 };
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
                 const cachedVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : null;
-                // Never send a stale expected_version: a retry captured
-                // before a newer save advanced the cached version would
-                // 409 forever. The latest known version wins.
-                const expVer = Math.max(
-                    opts.expectedVersion != null ? opts.expectedVersion : 0,
-                    cachedVer != null ? cachedVer : 0) || 1;
+                // Two paths, deliberately different:
+                // - Retrying a failed payload (pinExpectedVersion): send
+                //   exactly its base expectedVersion. A cached version that
+                //   advanced since (someone else saved) must NOT authorize
+                //   overwriting their newer frame; the server 409s and the
+                //   conflict is surfaced instead.
+                // - Saving new/current-canvas content: the latest known
+                //   cached version wins, or a stale capture 409s forever.
+                const expVer = (opts.pinExpectedVersion && opts.expectedVersion != null)
+                    ? opts.expectedVersion
+                    : (Math.max(
+                        opts.expectedVersion != null ? opts.expectedVersion : 0,
+                        cachedVer != null ? cachedVer : 0) || 1);
                 try {
                     setSaveBadge('badge-info', 'Saving...');
                     $('#save-bboxes').prop('disabled', true);
@@ -2077,10 +2111,15 @@
                     error: function(xhr) {
                       try {
                         failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
-                        outcome = { success: false, conflict: xhr.status === 409, status: xhr.status };
+                        const conflictVer = (xhr.responseJSON && xhr.responseJSON.current_version) || null;
+                        outcome = { success: false, conflict: xhr.status === 409, status: xhr.status, version: conflictVer };
                         window.__z2yDirty = true;
-                        setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + expVer : 'Save Failed');
-                        window.sysAlert('Save failed (HTTP ' + xhr.status + '). Edits not saved; please retry.', 'error');
+                        setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + (conflictVer || expVer) : 'Save Failed');
+                        window.sysAlert(xhr.status === 409
+                            ? 'Save conflict (HTTP 409): frame ' + frameNum + ' was changed elsewhere'
+                                + (conflictVer ? ' (now v' + conflictVer + ')' : '')
+                                + '; your edits were not saved and did not overwrite it. Reload the frame or re-apply your edits, then save.'
+                            : 'Save failed (HTTP ' + xhr.status + '); edits were not saved, please retry.', 'error');
                       } finally {
                         finish();
                       }
@@ -2100,37 +2139,118 @@
             return chained;
         }
 
-        // Retry every failed detection frame with its saved payload; with no
-        // failures this is the plain current-frame save.
+        // Retry every failed detection frame; with no failures this is the
+        // plain current-frame save. Two paths per frame:
+        // - payload identical to the failed record: retry it pinned to its
+        //   base expectedVersion (a newer cached version must not let it
+        //   overwrite someone else's save; 409 surfaces as a conflict).
+        // - current canvas diverged from the failed record: that is new
+        //   content, saved against the latest known version.
+        // The current-frame sync excludes the interpolation ghost box.
         async function retryFailedDetectionSaves() {
+            const deadline = Date.now() + DETECTION_SAVE_WAIT_TIMEOUT_MS;
+            const timedOutResult = () => {
+                showToast('Retry timed out after ' + Math.round(DETECTION_SAVE_WAIT_TIMEOUT_MS / 1000)
+                    + 's waiting for saves to finish; not everything is saved yet. Please retry.', 4000);
+                return {
+                    success: false, timeout: true, reason: 'save_timeout',
+                    failedFrames: Object.keys(failedSaves).map(Number)
+                };
+            };
             const frames = Object.keys(failedSaves).map(Number);
             const currentFrameNum = parseInt(frameSlider.val());
-            const currentPayload = formatBboxesToString();
+            const currentPayload = currentCanvasPayloadForSync(currentFrameNum);
             // Sync the current frame's unsaved edits too, even when the
             // failures are all on other frames: Retry must not report
             // success while the visible frame was never saved.
             const cachedCurrent = window.cachedFrames
                 ? window.cachedFrames.find(f => f.frame_number == currentFrameNum) : null;
+            const currentClean = Boolean(cachedCurrent
+                && (cachedCurrent.bboxes_text || '') === currentPayload
+                && !failedSaves[currentFrameNum]);
             if (!frames.includes(currentFrameNum)
                 && latestDetectionPayload[currentFrameNum] !== currentPayload
-                && !detectionCurrentFrameClean()
+                && !currentClean
                 && (cachedCurrent || window.__z2yDirty || currentPayload !== '')) {
                 frames.push(currentFrameNum);
             }
-            if (frames.length === 0) {
-                return performSave(currentFrameNum, currentPayload, false);
-            }
             let allOk = true;
+            if (frames.length === 0 && currentClean
+                && interpolationGhostOnCanvas(currentFrameNum)
+                && (latestDetectionPayload[currentFrameNum] === undefined
+                    || latestDetectionPayload[currentFrameNum] === currentPayload)) {
+                // Only the interpolation ghost differs from the saved frame:
+                // skip the current-frame sync entirely (never persist the
+                // ghost), but still wait out any in-flight chain.
+                for (;;) {
+                    const chain = detectionSaveChains[currentFrameNum];
+                    if (!chain) break;
+                    const waited = await detectionWaitWithDeadline(chain, deadline);
+                    if (waited.timedOut) return timedOutResult();
+                    if (detectionSaveChains[currentFrameNum] === chain) break;
+                }
+                const failedFrames = Object.keys(failedSaves).map(Number);
+                return { success: failedFrames.length === 0, failedFrames: failedFrames };
+            }
+            if (frames.length === 0) {
+                // Plain current-frame save; it queues behind any in-flight
+                // chain for the frame, so awaiting it also awaits that.
+                const failed = failedSaves[currentFrameNum];
+                const opts = (failed && failed.bboxesString === currentPayload)
+                    ? { expectedVersion: failed.expectedVersion, pinExpectedVersion: true }
+                    : {};
+                const waited = await detectionWaitWithDeadline(
+                    performSave(currentFrameNum, currentPayload, false, opts), deadline);
+                if (waited.timedOut) return timedOutResult();
+                const res = waited.value || { success: false };
+                return { success: Boolean(res.success), failedFrames: Object.keys(failedSaves).map(Number) };
+            }
             for (const frameNum of frames) {
                 const failed = failedSaves[frameNum];
                 const isCurrent = parseInt(frameSlider.val()) === frameNum;
                 if (!failed && !isCurrent) continue;
-                // Current frame: latest canvas wins over the failed payload.
-                // No expectedVersion passed: performSave reads the latest
-                // known cached version at run time, not the stale failed one.
-                const payload = isCurrent ? formatBboxesToString() : failed.bboxesString;
-                const res = await performSave(frameNum, payload, false);
+                // Current frame: latest canvas (ghost excluded) wins over
+                // the failed payload; other frames resend exactly what
+                // failed, pinned to its base version.
+                const payload = isCurrent ? currentCanvasPayloadForSync(frameNum) : failed.bboxesString;
+                const isFailedPayloadRetry = Boolean(failed && payload === failed.bboxesString);
+                const opts = isFailedPayloadRetry
+                    ? { expectedVersion: failed.expectedVersion, pinExpectedVersion: true }
+                    : {};
+                const waited = await detectionWaitWithDeadline(
+                    performSave(frameNum, payload, false, opts), deadline);
+                if (waited.timedOut) return timedOutResult();
+                const res = waited.value || { success: false };
                 if (!res.success) allOk = false;
+            }
+            // A save for the current frame may still be in flight (enqueued
+            // before Retry, or while other frames were retrying): success
+            // must wait for that chain to settle, including replacements.
+            for (;;) {
+                const chain = detectionSaveChains[currentFrameNum];
+                if (!chain) break;
+                const waited = await detectionWaitWithDeadline(chain, deadline);
+                if (waited.timedOut) return timedOutResult();
+                if (detectionSaveChains[currentFrameNum] === chain) break;
+            }
+            // The canvas may have diverged from everything saved while
+            // waiting (edit during the in-flight save): sync that new
+            // content once instead of reporting the older save as success.
+            if (parseInt(frameSlider.val()) === currentFrameNum
+                && !failedSaves[currentFrameNum]) {
+                const payloadNow = currentCanvasPayloadForSync(currentFrameNum);
+                const cachedNow = window.cachedFrames
+                    ? window.cachedFrames.find(f => f.frame_number == currentFrameNum) : null;
+                const cleanNow = Boolean(cachedNow
+                    && (cachedNow.bboxes_text || '') === payloadNow);
+                if (!cleanNow && latestDetectionPayload[currentFrameNum] !== payloadNow
+                    && (cachedNow || window.__z2yDirty || payloadNow !== '')) {
+                    const waited = await detectionWaitWithDeadline(
+                        performSave(currentFrameNum, payloadNow, false), deadline);
+                    if (waited.timedOut) return timedOutResult();
+                    const res = waited.value || { success: false };
+                    if (!res.success) allOk = false;
+                }
             }
             const failedFrames = Object.keys(failedSaves).map(Number);
             return { success: allOk && failedFrames.length === 0, failedFrames: failedFrames };
@@ -2140,11 +2260,24 @@
         async function flushDetectionSaves() {
             // Await until the chain set stops changing: a save enqueued
             // while flushing replaces its frame's chain promise and must
-            // be awaited too, not reported failed/stale.
+            // be awaited too, not reported failed/stale. Bounded: chains
+            // that never settle (or keep being replaced) report a timeout
+            // failure instead of livelocking the caller.
+            const deadline = Date.now() + DETECTION_SAVE_WAIT_TIMEOUT_MS;
             for (;;) {
                 const chains = Object.values(detectionSaveChains);
                 if (!chains.length) break;
-                await Promise.allSettled(chains);
+                const waited = await detectionWaitWithDeadline(
+                    Promise.allSettled(chains), deadline);
+                if (waited.timedOut) {
+                    showToast('Waiting for pending saves timed out after '
+                        + Math.round(DETECTION_SAVE_WAIT_TIMEOUT_MS / 1000)
+                        + 's; saves are still in flight and were not confirmed.', 4000);
+                    return {
+                        success: false, timeout: true, reason: 'save_timeout',
+                        failedFrames: Object.keys(failedSaves).map(Number)
+                    };
+                }
                 const now = Object.values(detectionSaveChains);
                 if (now.length === chains.length
                     && now.every((p, i) => p === chains[i])) break;
@@ -2200,7 +2333,7 @@
             redrawStaticCanvas();
         }
 
-        function redrawStaticCanvas() {
+        function redrawStaticCanvas(opts = {}) {
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 if (window.annotationCore) window.annotationCore.render();
                 return;
@@ -2328,7 +2461,10 @@
                  });
             }
 
-            if (interactivePreviewBboxes.length > 0) {
+            // Preview geometry belongs to the frame it was predicted on:
+            // never draw it on a different frame.
+            if (interactivePreviewBboxes.length > 0
+                && interactivePreviewFrame === parseInt(frameSlider.val())) {
                 const threshold = parseFloat($('#result-threshold').val());
                 interactivePreviewBboxes.forEach((res, index) => {
                     if (res.score >= threshold) {
@@ -2360,7 +2496,10 @@
                  staticCtx.setLineDash([]);
             }
 
-            redrawDynamicCanvas(null);
+            // skipDynamic: the caller clears the dynamic layer itself with
+            // exactly one redrawDynamicCanvas(null) (mouse-leave path, where
+            // this function's early returns must not skip the clear).
+            if (!opts.skipDynamic) redrawDynamicCanvas(null);
         }
 
         function redrawDynamicCanvas(pos) {
@@ -2683,8 +2822,9 @@
             return (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : 'box_' + Math.random().toString(36).substring(2, 9);
         }
 
-        function formatBboxesToString() {
+        function formatBboxesToString(opts = {}) {
             return bboxes
+                .filter(b => !(opts.excludeInterpolationGhost && b._interpolationGhost))
                 .filter(b => b.x1 != null && b.y1 != null && b.x2 != null && b.y2 != null && !isNaN(b.x1) && !isNaN(b.y1) && !isNaN(b.x2) && !isNaN(b.y2))
                 .map(b => {
                     const objectId = b.id || generateUUID();
@@ -2816,6 +2956,10 @@
                 const existingBox = bboxes.find(b => b.id === interpolationState.objectId);
                 if (!existingBox) {
                     const ghostBox = JSON.parse(JSON.stringify(interpolationState.startFrameData.bbox));
+                    // Mark it as the pushed ghost (not real frame data) so
+                    // retry's current-frame sync can exclude it; a box that
+                    // already existed on this frame stays unmarked.
+                    ghostBox._interpolationGhost = true;
                     bboxes.push(ghostBox);
                     selectedBboxIndex = bboxes.length - 1;
                 } else {
@@ -2941,6 +3085,7 @@
             positiveExampleBboxes = [];
             interactivePreviewBboxes = [];
             interactivePreviewFrame = -1;
+            window.interactivePreviewFrame = -1;
             lastDatasetClassName = null;
             hoveredPreviewIndex = -1;
             window.hoveredPreviewIndex = -1;
@@ -2977,6 +3122,7 @@
                         if (res.success) {
                             interactivePreviewBboxes = res.results;
                             interactivePreviewFrame = frameNumber;
+                            window.interactivePreviewFrame = frameNumber;
                             $('#interactive-results-controls').show();
                             $('#result-threshold').trigger('input');
                             redrawStaticCanvas();
@@ -3135,6 +3281,7 @@
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 window.tempLamPolygon = bbox.polygon;
                 window.tempLamHoles = bbox.holes || [];
+                window.tempLamFrame = lamPopupFrame;
                 if (!window.tempLamPolygon || window.tempLamPolygon.length < 3) {
                     window.tempLamPolygon = [[bbox.x1, bbox.y1], [bbox.x2, bbox.y1], [bbox.x2, bbox.y2], [bbox.x1, bbox.y2]];
                 }
@@ -3172,6 +3319,7 @@
                     showToast(`LAM result for frame #${lamPopupFrame} discarded: you moved to another frame.`, 3500);
                     window.tempLamPolygon = null;
                     window.tempLamHoles = null;
+                    window.tempLamFrame = null;
                     $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas();
                     return;
                 }
@@ -3201,11 +3349,12 @@
                 }
                 window.tempLamPolygon = null;
                 window.tempLamHoles = null;
+                window.tempLamFrame = null;
                 $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus();
             });
 
             setTimeout(() => {
-                const closeLam = function() { window.tempLamPolygon = null; window.tempLamHoles = null; $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus(); $(document).off('mousedown.lamPopup keydown.lamPopup'); };
+                const closeLam = function() { window.tempLamPolygon = null; window.tempLamHoles = null; window.tempLamFrame = null; $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas(); if (_lamReturnFocus && _lamReturnFocus.focus) _lamReturnFocus.focus(); $(document).off('mousedown.lamPopup keydown.lamPopup'); };
                 $(document).off('mousedown.lamPopup keydown.lamPopup')
                     .on('mousedown.lamPopup', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) closeLam(); })
                     .on('keydown.lamPopup', function(e) { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) closeLam(); });
@@ -3659,7 +3808,12 @@
                     window.hoveredSuggestionIndex = -1;
                     hoveredHandle = null;
                     lastMousePos = null;
-                    redrawStaticCanvas();
+                    if (window.annotationCore) window.annotationCore.currentMousePos = null;
+                    // Exactly one dynamic clear: redrawStaticCanvas's own
+                    // dynamic pass is skipped, and its early returns (image
+                    // not loaded) cannot leave the crosshair behind.
+                    redrawStaticCanvas({ skipDynamic: true });
+                    redrawDynamicCanvas(null);
                     setCanvasCursorClass(null);
                     return;
                 }
@@ -3804,8 +3958,11 @@
         });
 
         $('#canvas-container').on('mouseleave', function() {
+            // Leaving the canvas clears hover and the dynamic crosshair:
+            // lastMousePos counts as state to clear even with no hover.
             const hadHover = hoveredBoxIndex !== -1 || hoveredSuggestionIndex !== -1
-                || hoveredPreviewIndex !== -1 || hoveredHandle !== null;
+                || hoveredPreviewIndex !== -1 || hoveredHandle !== null
+                || lastMousePos !== null;
             hoveredBoxIndex = -1;
             hoveredSuggestionIndex = -1;
             window.hoveredSuggestionIndex = -1;
@@ -3813,7 +3970,12 @@
             window.hoveredPreviewIndex = -1;
             hoveredHandle = null;
             lastMousePos = null;
-            if (hadHover) redrawStaticCanvas();
+            if (window.annotationCore) window.annotationCore.currentMousePos = null;
+            // Exactly one redrawDynamicCanvas(null): static redraw skips
+            // its own dynamic pass, and the explicit call still runs when
+            // redrawStaticCanvas early-returns (image not loaded), so the
+            // crosshair cannot survive leaving the canvas.
+            if (hadHover) redrawStaticCanvas({ skipDynamic: true });
             redrawDynamicCanvas(null);
             setCanvasCursorClass(null);
         });
@@ -4275,15 +4437,28 @@
                 // a failed/conflicted save aborts interpolation.
                 const startFrameNum = interpolationState.startFrameData.frame_number;
                 if (failedSaves[startFrameNum]) {
-                    // No stale expectedVersion: latest cached version wins.
-                    const r = await performSave(startFrameNum, failedSaves[startFrameNum].bboxesString, true);
+                    // Retrying the failed start-frame payload: pin its base
+                    // expectedVersion. A cached version that advanced since
+                    // must not authorize overwriting someone else's save.
+                    const startFailed = failedSaves[startFrameNum];
+                    const r = await performSave(startFrameNum, startFailed.bboxesString, true,
+                        { expectedVersion: startFailed.expectedVersion, pinExpectedVersion: true });
                     if (!r.success) {
                         window.sysAlert('Interpolation aborted: the start frame #' + startFrameNum + ' could not be saved (failed/conflict). Resolve it first; interpolation state kept.', 'error');
                         $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>');
                         return;
                     }
                 }
-                const endSave = await performSave(currentFrame, formatBboxesToString(), true);
+                // End frame is current-canvas content (ghost included: it is
+                // the endpoint being confirmed) and saves against the latest
+                // version, unless it is byte-identical to a failed payload,
+                // which retries pinned to that payload's base version.
+                const endPayload = formatBboxesToString();
+                const endFailed = failedSaves[currentFrame];
+                const endSave = await performSave(currentFrame, endPayload, true,
+                    (endFailed && endFailed.bboxesString === endPayload)
+                        ? { expectedVersion: endFailed.expectedVersion, pinExpectedVersion: true }
+                        : {});
                 const flushed = await flushDetectionSaves();
                 if (!endSave.success || !flushed.success) {
                     window.sysAlert('Interpolation aborted: pending saves failed or conflicted on frame(s) '
@@ -4372,6 +4547,7 @@
                     if (res.success) {
                         interactivePreviewBboxes = res.results;
                         interactivePreviewFrame = frameNumber;
+                        window.interactivePreviewFrame = frameNumber;
                         $('#interactive-results-controls').show(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
                         showToast(`Found ${res.results.length} entities.`, 4000);
                         if (res.warning) { showToast(res.warning, 6000); }
