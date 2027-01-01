@@ -5,7 +5,7 @@
 <style>
     /* ==================== DASHBOARD STYLES ==================== */
 
-    .telemetry-pulse-container {
+    .telemetry-status-container {
         display: inline-flex;
         align-items: center;
         background: var(--bg-surface-secondary);
@@ -15,42 +15,24 @@
     }
 
     .pulse-dot {
-        width: 8px;
-        height: 8px;
+        width: 7px;
+        height: 7px;
         background-color: var(--color-success);
         border-radius: 50%;
-        transition: all 0.2s ease-out;
+        transition: none;
         margin-right: 10px;
-        box-shadow: 0 0 8px var(--color-success);
+        box-shadow: none;
         position: relative;
-    }
-    .pulse-dot::after {
-        content: '';
-        position: absolute;
-        top: -2px; left: -2px; right: -2px; bottom: -2px;
-        border-radius: 50%;
-        border: 1px solid var(--color-success);
-        animation: pulseRing 2s infinite cubic-bezier(0.215, 0.61, 0.355, 1);
-    }
-    @keyframes pulseRing {
-        0% { transform: scale(0.9); opacity: 0.8; }
-        100% { transform: scale(2.2); opacity: 0; }
     }
 
     .pulse-dot.syncing {
         background-color: #3b82f6;
-        box-shadow: 0 0 10px #3b82f6;
-    }
-    .pulse-dot.syncing::after {
-        border-color: #3b82f6;
+        box-shadow: none;
     }
 
     .pulse-dot.error {
         background-color: var(--color-danger);
-        box-shadow: 0 0 10px var(--color-danger);
-    }
-    .pulse-dot.error::after {
-        border-color: var(--color-danger);
+        box-shadow: none;
     }
 
     .tracking-wider {
@@ -59,28 +41,21 @@
 
     /* ==================== EMPTY STATE TUTORIAL ==================== */
     .empty-state-tutorial {
-        padding: 3.5rem 2rem;
+        padding: 32px 16px;
         text-align: center;
         background: var(--bg-surface);
         border: 1px dashed var(--border-highlight);
         border-radius: var(--radius-base);
-        margin: 15px;
+        margin: 12px;
         display: none;
-        transition: var(--transition-smooth);
+        transition: none;
     }
 
-    .empty-state-tutorial i {
-        animation: floatEmptyIcon 3.5s ease-in-out infinite;
-        display: inline-block;
-    }
-    @keyframes floatEmptyIcon {
-        0%, 100% { transform: translateY(0) scale(1); }
-        50% { transform: translateY(-8px) scale(1.05); }
-    }
+    .empty-state-tutorial i { display: inline-block; }
 
     .empty-step-badge {
         display: inline-block;
-        font-family: 'JetBrains Mono', monospace;
+        font-family: var(--font-mono);
         font-weight: 600;
         color: var(--text-main);
         border: 1px solid var(--border-highlight);
@@ -96,49 +71,50 @@
     .info-trigger {
         cursor: help;
         opacity: 0.7;
-        transition: all 0.2s ease;
+        transition: none;
     }
     .info-trigger:hover {
         opacity: 1;
-        transform: scale(1.15);
+        transform: none;
     }
 
     #sys-manual-panel {
-        position: absolute;
-        width: 360px;
+        position: fixed;
+        width: 320px;
+        max-width: calc(100vw - 24px);
         background: var(--bg-surface);
         border: 1px solid var(--border-highlight);
         box-shadow: var(--shadow-lg);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        z-index: 99999;
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        z-index: var(--z-popover);
         pointer-events: none;
         display: none;
         border-radius: var(--radius-base);
         overflow: hidden;
-        animation: scaleIn 0.2s ease-out forwards;
+        transition: opacity var(--dur-fast) var(--ease-enter);
     }
 
     .manual-header {
         background: var(--bg-surface-secondary);
-        padding: 10px 15px;
+        padding: 8px 12px;
         border-bottom: 1px solid var(--border-color);
-        font-family: 'Inter', sans-serif;
+        font-family: var(--font-sans);
         font-weight: 600;
-        font-size: 0.85rem;
+        font-size: 12px;
         color: var(--text-main);
         display: flex;
         align-items: center;
         gap: 6px;
     }
 
-    .manual-body { padding: 15px; }
+    .manual-body { padding: 10px 12px; }
 
     .manual-section { margin-bottom: 12px; }
     .manual-section:last-child { margin-bottom: 0; }
     .manual-label {
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.65rem;
+        font-family: var(--font-mono);
+        font-size: 10px;
         color: var(--text-muted);
         text-transform: uppercase;
         letter-spacing: 0.05em;
@@ -146,10 +122,10 @@
         display: block;
     }
     .manual-text {
-        font-family: 'Inter', sans-serif;
-        font-size: 0.8rem;
+        font-family: var(--font-sans);
+        font-size: 12px;
         color: var(--text-body);
-        line-height: 1.5;
+        line-height: 1.45;
     }
     .manual-text.highlight-tune { color: var(--color-info-text); }
     .manual-text.highlight-when { color: var(--color-warning-text); }
@@ -163,14 +139,14 @@
     }
 
     body.settings-active-view main {
-        padding-bottom: 26px !important;
+        padding-bottom: 24px !important;
         overflow: hidden !important;
     }
 
     body.settings-active-view #settings {
-        height: calc(100vh - 215px);
-        max-height: calc(100vh - 215px);
-        min-height: 480px;
+        height: calc(100vh - 186px);
+        max-height: calc(100vh - 186px);
+        min-height: 440px;
         box-sizing: border-box;
         overflow: hidden;
     }
@@ -187,13 +163,13 @@
         flex: 1 1 auto;
         min-height: 0;
         height: 100%;
-        gap: 1.5rem;
+        gap: 16px;
     }
 
     /* Left Sidebar: Fixed & Stationary */
     .settings-sidebar-col {
-        width: 280px;
-        flex: 0 0 280px;
+        width: 248px;
+        flex: 0 0 248px;
         height: 100%;
         display: flex;
         flex-direction: column;
@@ -210,9 +186,12 @@
     }
 
     .settings-sidebar-pills .nav-link {
-        font-size: 0.85rem;
+        height: 34px;
+        display: flex;
+        align-items: center;
+        font-size: 12px;
         font-weight: 500;
-        padding: 9px 13px;
+        padding: 0 12px;
         border-radius: var(--radius-sm);
         color: var(--text-secondary);
         border: 1px solid transparent;
@@ -221,7 +200,7 @@
 
     .settings-sidebar-pills .nav-link:hover {
         color: var(--text-main);
-        background: var(--bg-surface-secondary);
+        background: var(--bg-hover);
         border-color: var(--border-color);
     }
 
@@ -249,9 +228,9 @@
         overflow-x: hidden;
         overscroll-behavior: contain; /* 关键：阻断滚动向上链式冒泡，到底或到顶完全停止整页滚动 */
         -ms-scroll-chaining: none;
-        padding-right: 12px;
-        padding-bottom: 0.5rem;
-        scroll-behavior: smooth;
+        padding-right: 10px;
+        padding-bottom: 8px;
+        scroll-behavior: auto;
     }
 
     /* Fixed Floating Commit Bar at Bottom of Right Panel */
@@ -260,12 +239,13 @@
         background: var(--bg-surface);
         border: 1px solid var(--border-color);
         border-radius: var(--radius-sm);
-        padding: 12px 20px;
+        min-height: 50px;
+        display: flex;
+        align-items: center;
+        padding: 8px 16px;
         margin-top: 8px;
-        box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.16);
+        box-shadow: var(--shadow-sm);
         z-index: 5;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
     }
 
     /* Custom Modern Scrollbars for Settings */
@@ -280,7 +260,7 @@
     .custom-scrollbar::-webkit-scrollbar-thumb {
         background: var(--border-highlight);
         border-radius: 3px;
-        transition: background 0.2s ease;
+        transition: none;
     }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover {
         background: var(--text-secondary);
@@ -292,14 +272,14 @@
 
     /* When on Settings tab, limit non-active tabs to prevent page stretch */
     .tab-panes-track > .tab-pane:not(.active) {
-        max-height: calc(100vh - 215px);
+        max-height: calc(100vh - 186px);
         overflow: hidden !important;
     }
 
     @media (max-width: 991.98px) {
         .settings-sidebar-col {
-            width: 230px;
-            flex: 0 0 230px;
+            width: 216px;
+            flex: 0 0 216px;
         }
     }
 
@@ -327,22 +307,38 @@
         }
         .settings-footer-bar {
             position: sticky;
-            bottom: 30px;
+            bottom: 32px;
         }
     }
+    .content-wrapper { padding: 16px 24px; }
+    .page-header { margin-bottom: 14px; padding-bottom: 12px; }
+    .page-title { font-size: 20px; line-height: 24px; }
+    #sys-status-text { font-family: var(--font-mono); font-size: 11px; }
+    .table-responsive { max-height: calc(100vh - 230px); overflow: auto; }
+    .table td, .table th { vertical-align: middle; }
+    .cell-truncate { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qa-notes-cell { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #qa-metrics-row { margin-left: -5px; margin-right: -5px; }
+    #qa-metrics-row > [class*="col-"] { padding-left: 5px; padding-right: 5px; margin-bottom: 10px; }
+    #qa-metrics-row .card { padding: 12px !important; margin-bottom: 0; }
+    #qa-metrics-row h3 { font-family: var(--font-mono); font-size: 24px; line-height: 28px; font-variant-numeric: tabular-nums; }
+    .empty-state-tutorial { padding: 36px 20px; }
+    .empty-state-tutorial i { font-size: 32px !important; }
+    @media (max-width: 1280px) { .content-wrapper { padding: 12px 16px; } }
+    @media (max-width: 1120px) { #mainTabs { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: thin; } #mainTabs .nav-item { flex: 0 0 auto; } }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid px-4 px-lg-5 content-wrapper">
+<div class="container-fluid content-wrapper">
 
-    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end page-header border-bottom pb-3 mb-4 mt-4 pt-2" style="border-color: var(--border-color) !important;">
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end page-header border-bottom" style="border-color: var(--border-color) !important;">
         <div>
-            <h3 class="page-title mb-1 font-weight-bold" style="font-family: 'Inter', sans-serif; letter-spacing: -0.02em;">
+            <h3 class="page-title mb-1 font-weight-bold" style="font-family: var(--font-sans); letter-spacing: -0.01em;">
                 Projects Overview
             </h3>
-            <div class="d-flex align-items-center text-muted small mb-0" style="font-family: 'Inter', sans-serif;">
-                <div id="sys-pulse" class="pulse-dot" style="width: 8px; height: 8px; margin-right: 8px; box-shadow: none;"></div>
+            <div class="d-flex align-items-center text-muted mb-0">
+                <div id="sys-pulse" class="pulse-dot" style="width: 7px; height: 7px; margin-right: 8px; box-shadow: none;"></div>
                 <span id="sys-status-text">System Ready</span>
             </div>
         </div>
@@ -413,12 +409,12 @@
                     <table class="table table-hover mb-0">
                         <thead>
                             <tr>
-                                <th style="width: 25%">Description</th>
-                                <th>Source File</th>
-                                <th>Status</th>
-                                <th>Frames</th>
-                                <th>Labels</th>
-                                <th class="text-right">Operations</th>
+                                <th style="width: 26%">Description</th>
+                                <th style="width: 18%">Source File</th>
+                                <th style="width: 18%">Status</th>
+                                <th style="width: 10%">Frames</th>
+                                <th style="width: 10%">Labels</th>
+                                <th class="text-right" style="width: 18%">Operations</th>
                             </tr>
                         </thead>
                         <tbody id="video-list"></tbody>
@@ -454,11 +450,11 @@
                     <table class="table table-hover mb-0">
                         <thead>
                             <tr>
-                                <th style="width: 25%">Designation</th>
-                                <th>Status</th>
-                                <th>Composition</th>
-                                <th>Target Classes</th>
-                                <th class="text-right">Operations</th>
+                                <th style="width: 24%">Designation</th>
+                                <th style="width: 16%">Status</th>
+                                <th style="width: 12%">Composition</th>
+                                <th style="width: 28%">Target Classes</th>
+                                <th class="text-right" style="width: 20%">Operations</th>
                             </tr>
                         </thead>
                         <tbody id="dataset-list"></tbody>
@@ -494,11 +490,11 @@
                     <table class="table table-hover mb-0">
                         <thead>
                             <tr>
-                                <th>Description</th>
-                                <th>Architecture</th>
-                                <th>Map Vector</th>
-                                <th>Compiled Date</th>
-                                <th class="text-right">Operations</th>
+                                <th style="width: 26%">Description</th>
+                                <th style="width: 14%">Architecture</th>
+                                <th style="width: 26%">Map Vector</th>
+                                <th style="width: 14%">Compiled Date</th>
+                                <th class="text-right" style="width: 20%">Operations</th>
                             </tr>
                         </thead>
                         <tbody id="model-list"></tbody>
@@ -562,7 +558,7 @@
                     </div>
                 </div>
                 <div class="col-6 col-md-4 col-lg-2 mb-3">
-                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--color-warning) !important; border-radius: var(--radius-base); box-shadow: 0 0 12px var(--color-warning-glow) !important;">
+                    <div class="card p-3 h-100 border-0 shadow-sm" style="background: var(--bg-surface); border: 1px solid var(--color-warning-border) !important; border-radius: var(--radius-base); box-shadow: none !important;">
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="text-warning small font-monospace font-weight-bold" style="font-size: 0.7rem;">AWAITING QA</span>
                             <span class="badge badge-warning font-monospace" style="font-size: 0.65rem;">ACTION</span>
@@ -614,11 +610,11 @@
                     <!-- Filter pills -->
                     <div class="d-flex flex-wrap align-items-center" style="gap: 6px;">
                         <div class="btn-group btn-group-sm" role="group">
-                            <button type="button" class="btn btn-outline-secondary active" onclick="filterQaTasks('ALL', this)">All</button>
-                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('PENDING_REVIEW', this)">Awaiting Review</button>
-                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('IN_PROGRESS', this)">In Progress</button>
-                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('APPROVED', this)">Approved</button>
-                            <button type="button" class="btn btn-outline-secondary" onclick="filterQaTasks('REJECTED', this)">Rejected</button>
+                            <button type="button" class="btn btn-outline-secondary active" data-qa-filter="ALL" onclick="filterQaTasks('ALL', this)">All</button>
+                            <button type="button" class="btn btn-outline-secondary" data-qa-filter="PENDING_REVIEW" onclick="filterQaTasks('PENDING_REVIEW', this)">Awaiting Review</button>
+                            <button type="button" class="btn btn-outline-secondary" data-qa-filter="IN_PROGRESS" onclick="filterQaTasks('IN_PROGRESS', this)">In Progress</button>
+                            <button type="button" class="btn btn-outline-secondary" data-qa-filter="APPROVED" onclick="filterQaTasks('APPROVED', this)">Approved</button>
+                            <button type="button" class="btn btn-outline-secondary" data-qa-filter="REJECTED" onclick="filterQaTasks('REJECTED', this)">Rejected</button>
                         </div>
                     </div>
                 </div>
@@ -2514,7 +2510,7 @@
                             </span>
                         </td>
                         <td>${statusBadge}</td>
-                        <td style="max-width: 180px; font-size: 0.76rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtml(t.review_notes || '')}">
+                        <td class="qa-notes-cell" style="font-size: 12px; color: var(--text-secondary);" title="${escapeHtml(t.review_notes || '')}">
                             ${t.review_notes ? escapeHtml(t.review_notes) : '<span class="text-muted font-italic">No feedback</span>'}
                         </td>
                         <td class="text-right">
@@ -3096,8 +3092,8 @@
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${escapeHtml(video.description)}${typeBadge}${storageBadge}</td>
-                                <td class="align-middle text-muted small font-monospace">${escapeHtml(video.video_filename || '')}</td>
+                                <td class="align-middle font-weight-bold text-main cell-truncate" title="${escapeHtml(video.description)}">${escapeHtml(video.description)}${typeBadge}${storageBadge}</td>
+                                <td class="align-middle text-muted small font-monospace cell-truncate" title="${escapeHtml(video.video_filename || '')}">${escapeHtml(video.video_filename || '')}</td>
                                 <td class="align-middle">${statusHtml}${statusMsg}</td>
                                 <td class="align-middle font-weight-bold text-primary font-monospace small">${progress}</td>
                                 <td class="align-middle"><span class="badge badge-secondary font-monospace" title="Labeled / Total frames">${video.labeled_frame_count} / ${video.frame_count || '?'}</span></td>
@@ -3148,16 +3144,19 @@
                         } else if (dataset.status === 'FAILED') {
                             actions += `<button class="btn btn-sm btn-outline-warning btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RETRY"><i class="bi bi-arrow-repeat"></i></button>`;
                         }
-                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="DELETE" aria-label="Delete dataset"><i class="bi bi-trash"></i></button>`;
+                        const deleteDisabled = !['READY', 'FAILED'].includes(dataset.status);
+                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="${deleteDisabled ? 'Dataset is still processing' : 'DELETE'}" aria-label="Delete dataset" ${deleteDisabled ? 'disabled' : ''}><i class="bi bi-trash"></i></button>`;
 
                         let videosCount = 0, classes = '';
                         try { videosCount = JSON.parse(dataset.video_uuids || '[]').length; } catch (e) {}
-                        try { classes = JSON.parse(dataset.sorted_label_list || '[]')
-                            .map(c => `<span class="badge badge-secondary mr-1 mb-1 font-monospace">${escapeHtml(c)}</span>`).join(''); } catch (e) { classes = '<span class="text-danger small">Failed to parse classes</span>'; }
+                        try { const classList = JSON.parse(dataset.sorted_label_list || '[]');
+                            classes = classList.slice(0, 6).map(c => `<span class="badge badge-secondary mr-1 mb-1 font-monospace" title="${escapeHtml(c)}">${escapeHtml(c)}</span>`).join('');
+                            if (classList.length > 6) classes += `<span class="badge badge-primary mr-1 mb-1 font-monospace" title="${escapeHtml(classList.slice(6).join(', '))}">+${classList.length - 6}</span>`;
+                        } catch (e) { classes = '<span class="text-danger small">Failed to parse classes</span>'; }
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${escapeHtml(dataset.description)}</td>
+                                <td class="align-middle font-weight-bold text-main cell-truncate" title="${escapeHtml(dataset.description)}">${escapeHtml(dataset.description)}</td>
                                 <td class="align-middle">${getStatusBadge(dataset.status, dataset.status_message)}${dataset.status_message ? `<div class="small text-muted mt-1">${escapeHtml(dataset.status_message)}</div>` : ''}</td>
                                 <td class="align-middle font-monospace">${videosCount} SOURCES</td>
                                 <td class="align-middle" style="line-height: 1.8;">${classes || '<span class="text-muted small">NO_LABELS</span>'}</td>
@@ -3192,9 +3191,9 @@
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${escapeHtml(model.description)}</td>
+                                <td class="align-middle font-weight-bold text-main cell-truncate" title="${escapeHtml(model.description)}">${escapeHtml(model.description)}</td>
                                 <td class="align-middle">${typeBadge}</td>
-                                <td class="align-middle text-muted small font-monospace">${escapeHtml(model.label_filename || 'N/A')}</td>
+                                <td class="align-middle text-muted small font-monospace cell-truncate" title="${escapeHtml(model.label_filename || 'N/A')}">${escapeHtml(model.label_filename || 'N/A')}</td>
                                 <td class="align-middle text-muted small font-monospace">${createdDate}</td>
                                 <td class="align-middle text-right">
                                     <button class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="Delete model" aria-label="Delete model"><i class="bi bi-trash"></i></button>
