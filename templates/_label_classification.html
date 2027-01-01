@@ -8,7 +8,7 @@
             <button id="btn-open-visual-clustering-side" class="btn btn-xs btn-outline-info mr-1" onclick="$('#btn-open-visual-clustering').click();">
                 <i class="bi bi-diagram-3"></i> Cluster
             </button>
-            <button id="btn-clear-classification" class="btn btn-xs btn-outline-danger" onclick="if(confirm('清除本帧分类？') && window.annotationCore && window.annotationCore.annotator) window.annotationCore.annotator.clearClassification();">
+            <button id="btn-clear-classification" class="btn btn-xs btn-outline-danger" onclick="if(confirm('Clear classifications on this frame?') && window.annotationCore && window.annotationCore.annotator) window.annotationCore.annotator.clearClassification();">
                 <i class="bi bi-x-circle"></i> Clear
             </button>
         </div>
@@ -20,7 +20,7 @@
     </div>
 
     <div class="form-group mb-3">
-        <input type="text" id="classification-search" class="form-control form-control-sm" placeholder="搜索类..." aria-label="搜索类">
+        <input type="text" id="classification-search" class="form-control form-control-sm" placeholder="Search classes..." aria-label="Search classes">
     </div>
 
     <div id="classification-tag-container" class="d-flex flex-wrap gap-2 mb-3">

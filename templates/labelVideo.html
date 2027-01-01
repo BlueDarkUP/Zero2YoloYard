@@ -552,13 +552,13 @@
                 </div>
             </div>
             <div class="d-flex align-items-center border px-3 py-1 mx-2" style="background: var(--bg-input); border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
-                <button class="btn btn-sm btn-link text-secondary p-0 mr-2" aria-label="上一帧" title="上一帧 [A]" onclick="document.getElementById('frame-slider').stepDown(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="transition: color 0.2s;"><i class="bi bi-caret-left-fill"></i></button>
+                <button class="btn btn-sm btn-link text-secondary p-0 mr-2" aria-label="Previous frame" title="Previous frame [A]" onclick="document.getElementById('frame-slider').stepDown(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="transition: color 0.2s;"><i class="bi bi-caret-left-fill"></i></button>
                 <span class="font-weight-bold mx-2 text-monospace text-main" style="min-width: 100px; text-align: center; font-size: 1em;">
                     <span id="frame-number-display" class="text-main">{{ task_entity.start_frame }}</span> <span class="text-muted">/</span> {{ task_entity.end_frame }}
                 </span>
-                <button class="btn btn-sm btn-link text-secondary p-0 ml-2" aria-label="下一帧" title="下一帧 [D]" onclick="document.getElementById('frame-slider').stepUp(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="transition: color 0.2s;"><i class="bi bi-caret-right-fill"></i></button>
-                <input type="number" id="frame-jump-input" class="form-control form-control-sm ml-2" style="width:90px" placeholder="跳到帧" aria-label="跳到帧" min="{{ task_entity.start_frame }}" max="{{ task_entity.end_frame }}">
-                <span id="save-state-badge" class="badge badge-secondary ml-2" title="保存状态">—</span>
+                <button class="btn btn-sm btn-link text-secondary p-0 ml-2" aria-label="Next frame" title="Next frame [D]" onclick="document.getElementById('frame-slider').stepUp(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="transition: color 0.2s;"><i class="bi bi-caret-right-fill"></i></button>
+                <input type="number" id="frame-jump-input" class="form-control form-control-sm ml-2" style="width:90px" placeholder="Jump" aria-label="Jump to frame" min="{{ task_entity.start_frame }}" max="{{ task_entity.end_frame }}">
+                <span id="save-state-badge" class="badge badge-secondary ml-2" title="Save status">—</span>
             </div>
             <div class="d-flex align-items-center">
                 <button id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-3 mr-2">
@@ -566,19 +566,19 @@
                 </button>
 
                 <!-- QA Workflow Buttons -->
-                <button id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" {% if task_entity.review_status in ['APPROVED','PENDING_REVIEW'] or task_entity.status == 'SUBMITTED' %}disabled title="已提交/已批准，不能重复提交"{% else %}title="Submit completed frames for QA Review"{% endif %}>
+                <button id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" {% if task_entity.review_status in ['APPROVED','PENDING_REVIEW'] or task_entity.status == 'SUBMITTED' %}disabled title="Already submitted/approved"{% else %}title="Submit completed frames for QA Review"{% endif %}>
                     <i class="bi bi-send-check mr-1"></i> SUBMIT QA
                 </button>
                 {% if current_user and current_user.role in ['admin', 'reviewer'] %}
-                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="仅待审核任务可批准"{% else %}title="Certify and approve this task"{% endif %}>
+                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="Only pending-review tasks can be approved"{% else %}title="Certify and approve this task"{% endif %}>
                     <i class="bi bi-check2"></i> APPROVE
                 </button>
-                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="仅待审核任务可驳回"{% else %}title="Reject and return with feedback"{% endif %}>
+                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="Only pending-review tasks can be rejected"{% else %}title="Reject and return with feedback"{% endif %}>
                     <i class="bi bi-x"></i> REJECT
                 </button>
                 {% endif %}
 
-                <button id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-1 px-3 font-monospace" title="Speedrun 自动下一帧（全局设置，影响所有任务）">
+                <button id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-1 px-3 font-monospace" title="Speedrun auto-next (global setting, affects all tasks)">
                     <i class="bi bi-lightning-charge-fill"></i> <span id="speedrun-status-text">SPEEDRUN: …</span>
                 </button>
                 <button id="btn-toggle-canvas-filters" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" title="Live Visual Image Filters (Brightness, Contrast, Saturation, Invert)">
@@ -653,9 +653,9 @@
                     <span id="conflict-recovery-text" class="text-main small font-monospace">Version conflict detected. Your edits are preserved.</span>
                 </div>
                 <div class="d-flex align-items-center" style="gap: 6px; flex-shrink: 0;">
-                    <label class="sr-only" for="conflict-history-select">保留的编辑版本</label><select id="conflict-history-select" class="form-select form-select-sm bg-dark text-light border-secondary" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
-                    <button type="button" class="btn btn-xs btn-warning" onclick="if(window.annotationCore && confirm('恢复你的本地编辑？将覆盖服务器版本并丢弃其他保留版本。')) window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null)">Restore My Edits 恢复我的</button>
-                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="if(window.annotationCore && confirm('保留服务器版本？你的本地保留编辑将被丢弃。')) window.annotationCore.dismissConflict()">Keep Server 保留服务器</button>
+                    <label class="sr-only" for="conflict-history-select">Saved edit versions</label><select id="conflict-history-select" class="form-select form-select-sm bg-dark text-light border-secondary" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
+                    <button type="button" class="btn btn-xs btn-warning" onclick="if(window.annotationCore && confirm('Restore your local edits? This overwrites the server version and discards other saved versions.')) window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null)">Restore My Edits</button>
+                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="if(window.annotationCore && confirm('Keep server version? Your local edits will be discarded.')) window.annotationCore.dismissConflict()">Keep Server</button>
                 </div>
             </div>
             <div id="interpolation-banner" class="position-absolute" style="top: 20px; z-index: 100; min-width: 320px; display: none;">
@@ -663,12 +663,12 @@
                     <i class="bi bi-bezier2 mr-3" style="font-size: 1.8rem; text-shadow: 0 0 10px var(--color-warning);"></i>
                     <div>
                         <strong class="text-uppercase text-warning" style="letter-spacing: 0.1em; font-size: 1.1em;">Interpolation Active</strong><br>
-                        <small class="text-monospace text-main">移到目标帧、调整框后，点对象列表里该对象的插值图标确认；Esc 取消。</small>
+                        <small class="text-monospace text-main">Go to the target frame, adjust the box, then click the interpolation icon in the object list to confirm; Esc to cancel.</small>
                     </div>
                 </div>
             </div>
             <div id="canvas-container">
-                <img id="frame-image" src="{{ first_frame_url }}" class="img-fluid" alt="当前帧图像" draggable="false" onerror="this.alt='帧图片加载失败，请刷新或检查文件'; if(window.sysAlert) sysAlert('帧图片加载失败','error');" />
+                <img id="frame-image" src="{{ first_frame_url }}" class="img-fluid" alt="Current frame image" draggable="false" onerror="this.alt='Failed to load frame image'; if(window.sysAlert) sysAlert('Failed to load frame image','error');" />
                 <canvas id="static-canvas"></canvas>
                 <canvas id="dynamic-canvas"></canvas>
             </div>
@@ -694,7 +694,7 @@
                     {% endif %}
                 </div>
             </div>
-            <div id="keyframe-timeline-track" class="position-relative w-100" style="height: 7px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 3px; overflow: hidden; cursor: pointer;" title="关键帧轨道：点击任意位置跳帧">
+            <div id="keyframe-timeline-track" class="position-relative w-100" style="height: 7px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 3px; overflow: hidden; cursor: pointer;" title="Keyframe track: click anywhere to jump">
                 <div id="keyframe-markers-container" class="position-absolute w-100 h-100" style="top: 0; left: 0;"></div>
                 <div id="timeline-current-playhead" class="position-absolute" style="top: 0; bottom: 0; width: 3px; background: var(--color-primary); transition: left 0.05s ease;"></div>
             </div>
@@ -703,11 +703,11 @@
                 <span class="shortcut-key">[S] SAVE</span>
                 <span class="shortcut-key">[A/D] PREV/NEXT</span>
                 <span class="shortcut-key">[[ / ]] PREV/NEXT KF</span>
-                <span class="shortcut-key">[1-9] {% if video_entity.annotation_type == 'classification' %}打标并下一帧{% elif video_entity.annotation_type == 'pose' %}选类（选中关键点时 0/1/2 改可见性）{% else %}SELECT CLASS{% endif %}</span>
+                <span class="shortcut-key">[1-9] {% if video_entity.annotation_type == 'classification' %}TAG &amp; NEXT{% elif video_entity.annotation_type == 'pose' %}SELECT CLASS (0/1/2 visibility on keypoint){% else %}SELECT CLASS{% endif %}</span>
                 <span class="shortcut-key">[H] CROSSHAIR</span>
-                <span class="shortcut-key">[SPACE+拖] 平移 [滚轮] 缩放</span>
-                <span class="shortcut-key">[CTRL+SHIFT+Z] 重做</span>
-                <span class="shortcut-key">[ESC] 取消</span>
+                <span class="shortcut-key">[SPACE+DRAG] PAN [WHEEL] ZOOM</span>
+                <span class="shortcut-key">[CTRL+SHIFT+Z] REDO</span>
+                <span class="shortcut-key">[ESC] CANCEL</span>
                 {% if video_entity.annotation_type == 'pose' %}
                 <span class="shortcut-key">[0/1/2] KPT VISIBILITY</span>
                 <span class="shortcut-key">[CTRL+Z] UNDO</span>
@@ -720,7 +720,7 @@
             </div>
         </div>
     </div>
-    <div class="ide-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="侧栏宽度（左右方向键调整）"></div>
+    <div class="ide-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Sidebar width (left/right arrows)"></div>
     <div class="ide-sidebar custom-scrollbar" id="ide-sidebar">
         <!-- Sub Template -->
         {% if video_entity.annotation_type == 'segmentation' %}
@@ -743,9 +743,9 @@
         </div>
         <div class="mb-3">
             <div class="input-group input-group-sm mb-2">
-                <input type="text" id="new-class-name" class="form-control tool-input" placeholder="新类名（支持中文）" aria-label="新类名">
+                <input type="text" id="new-class-name" class="form-control tool-input" placeholder="New class name" aria-label="New class name">
                 <div class="input-group-append">
-                    <button id="add-class-btn" class="btn btn-outline-secondary" type="button" aria-label="添加类" title="添加类"><i class="bi bi-plus-lg"></i></button>
+                    <button id="add-class-btn" class="btn btn-outline-secondary" type="button" aria-label="Add class" title="Add class"><i class="bi bi-plus-lg"></i></button>
                 </div>
             </div>
             <ul id="class-list" class="list-group list-group-flush border" style="max-height: 220px; overflow-y: auto; background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></ul>
@@ -976,7 +976,7 @@
         <div class="keybind-modal-header">
             <i class="bi bi-keyboard-fill text-primary mr-2" style="font-size: 1.3rem;"></i>
             <span class="font-weight-bold">ASSIGN HOTKEY SHORTCUT</span>
-            <button type="button" class="close text-secondary ml-auto" id="close-keybind-modal-btn" aria-label="关闭" style="outline: none;">&times;</button>
+            <button type="button" class="close text-secondary ml-auto" id="close-keybind-modal-btn" aria-label="Close" style="outline: none;">&times;</button>
         </div>
         <div class="keybind-modal-body">
             <div class="mb-2 text-muted small">Target Class:</div>
@@ -991,7 +991,7 @@
         </div>
         <div class="keybind-modal-footer">
             <button type="button" id="clear-keybind-btn" class="btn btn-outline-danger btn-sm px-3">
-                <i class="bi bi-x-circle mr-1"></i> Clear 清除绑定
+                <i class="bi bi-x-circle mr-1"></i> Clear
             </button>
             <button type="button" id="cancel-keybind-btn" class="btn btn-secondary btn-sm px-3 ml-2">Cancel</button>
         </div>
@@ -1130,7 +1130,7 @@
             let idx = sorted.findIndex(f => f > currentFrame);
             if (idx === -1) idx = 0;
             const targetFrame = sorted[idx];
-            showToast(`待消歧 ${idx + 1} / ${sorted.length}：帧 ${targetFrame}`, 2000);
+            showToast(`Ambiguous ${idx + 1} / ${sorted.length}: frame ${targetFrame}`, 2000);
             $('#frame-slider').val(targetFrame).trigger('input');
         });
 
@@ -1163,7 +1163,7 @@
             });
 
             if (classesList.length === 0) {
-                container.html('<p class="text-warning small">类注册表为空/未加载，无法运行。请先在侧栏建类或刷新。</p>');
+                container.html('<p class="text-warning small">Class registry is empty or not loaded. Add a class in the sidebar or refresh.</p>');
                 $('#clip-run-zeroshot-btn').prop('disabled', true);
             } else {
                 $('#clip-run-zeroshot-btn').prop('disabled', false);
@@ -1181,9 +1181,9 @@
 
         $('#clip-add-class-btn').on('click', function() {
             const newCls = $('#clip-custom-class-input').val().trim();
-            if (!newCls) { window.sysAlert('请输入类名。', 'warning'); return; }
+            if (!newCls) { window.sysAlert('Please enter a class name.', 'warning'); return; }
             const existing = $('.clip-class-check').filter(function() { return $(this).val() === newCls; });
-            if (existing.length) { window.sysAlert('该类已在候选列表中。', 'info'); existing.prop('checked', true); return; }
+            if (existing.length) { window.sysAlert('This class is already in the candidate list.', 'info'); existing.prop('checked', true); return; }
             const safeId = 'clip-chk-custom-' + Date.now();
             const $item = $('<div class="custom-control custom-checkbox custom-control-inline mr-3 mb-2"></div>');
             $item.append($('<input type="checkbox" class="custom-control-input clip-class-check" checked>').attr('id', safeId).val(newCls));
@@ -1208,10 +1208,10 @@
             }
 
             const modelName = $('#clip-model-select').val();
-            if (!modelName) { window.sysAlert('CLIP 模型未加载，无法运行。', 'error'); return; }
+            if (!modelName) { window.sysAlert('CLIP model is not loaded.', 'error'); return; }
             const promptTemplate = $('#clip-prompt-template').val() || 'a photo of a {}';
-            if (!promptTemplate.includes('{}')) { window.sysAlert('提示模板必须包含 {} 占位符。', 'warning'); return; }
-            if (!window.confirm('将对整段视频' + ($('#clip-unlabeled-only').is(':checked') ? '的未标注帧' : '全部帧（含已标注，可能覆盖）') + '写入 CLIP 预标注，确定？')) return;
+            if (!promptTemplate.includes('{}')) { window.sysAlert('Prompt template must contain the {} placeholder.', 'warning'); return; }
+            if (!window.confirm('Write CLIP pre-annotations to ' + ($('#clip-unlabeled-only').is(':checked') ? 'unlabeled frames' : 'ALL frames (may overwrite existing labels)') + '?')) return;
             const confThreshold = parseFloat($('#clip-conf-threshold').val() || 0.40);
             const unlabeledOnly = $('#clip-unlabeled-only').is(':checked');
 
@@ -1373,7 +1373,7 @@
                             <div class="d-flex flex-wrap" style="gap: 8px;">
                                 ${images.map(img => `
                                     <div class="cluster-img-item position-relative border border-secondary rounded overflow-hidden" style="width: 110px; height: 110px; cursor: pointer;" title="Frame #${img.frame_number}" data-frame="${img.frame_number}">
-                                        <img src="${img.original_url}" alt="帧 ${img.frame_number}" style="width: 100%; height: 100%; object-fit: cover;">
+                                        <img src="${img.original_url}" alt="Frame ${img.frame_number}" style="width: 100%; height: 100%; object-fit: cover;">
                                         <span class="position-absolute badge badge-dark font-monospace" style="bottom: 4px; left: 4px; opacity: 0.85;">#${img.frame_number}</span>
                                         ${img.tags && img.tags.length ? `<span class="position-absolute badge badge-info font-monospace" style="top: 4px; right: 4px;">${window.escapeHtmlText ? escapeHtmlText(img.tags.join(',')) : img.tags.join(',')}</span>` : ''}
                                     </div>
@@ -1393,10 +1393,10 @@
                 const tagName = card.find('.cluster-tag-select').val();
                 const images = card.data('images');
                 if (!tagName) {
-                    window.sysAlert('请先选择要打的类（无类时先在侧栏建类）。', 'warning');
+                    window.sysAlert('Select a class first (create one in the sidebar if none exist).', 'warning');
                     return;
                 }
-                if (!window.confirm('给本簇 ' + images.length + ' 张图批量打标 [' + tagName + ']？')) return;
+                if (!window.confirm('Batch tag ' + images.length + ' images in this cluster as [' + tagName + ']?')) return;
                 $btn.prop('disabled', true);
 
                 $.ajax({
@@ -1416,9 +1416,9 @@
                             }),
                             success: function(res) {
                                 if (res.success) {
-                                    window.showToast(`已打标 ${res.updated_count} / ${images.length} 张 [${tagName}]${(res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''}`, 6000);
+                                    window.showToast(`Tagged ${res.updated_count} / ${images.length} images [${tagName}]${(res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''}`, 6000);
                                     card.find('.cluster-img-item').addClass(res.updated_count >= images.length ? 'border-success' : 'border-warning');
-                                    card.find('.cluster-tag-select').after('<span class="badge badge-success ml-1">已打标 ' + res.updated_count + '/' + images.length + '</span>');
+                                    card.find('.cluster-tag-select').after('<span class="badge badge-success ml-1">Tagged ' + res.updated_count + '/' + images.length + '</span>');
                                     if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
                                 } else {
                                     window.showToast(`❌ ${res.message || 'Batch tag failed'}`, 3500);
@@ -1441,7 +1441,7 @@
                 const $btn = $(this);
                 const card = $(this).closest('.card');
                 const images = card.data('images');
-                if (!window.confirm('把本簇 ' + images.length + ' 张图标记为待消歧？')) return;
+                if (!window.confirm('Flag ' + images.length + ' images in this cluster as ambiguous?')) return;
                 $btn.prop('disabled', true);
 
                 $.ajax({
@@ -1462,7 +1462,7 @@
                             }),
                             success: function(res) {
                                 if (res.success) {
-                                    window.showToast(`已标记 ${res.updated_count !== undefined ? res.updated_count : images.length} / ${images.length} 张为待消歧。`); updateAmbiguousCountBadge();
+                                    window.showToast(`Flagged ${res.updated_count !== undefined ? res.updated_count : images.length} / ${images.length} images as ambiguous.`); updateAmbiguousCountBadge();
                                     card.find('.cluster-img-item').addClass('border-warning');
                                 } else {
                                     window.showToast(`❌ ${res.message || 'Flag ambiguous failed'}`, 3500);
@@ -1500,11 +1500,11 @@
                 url: '/api/settings', type: 'POST', contentType: 'application/json',
                 data: JSON.stringify({ speedrun_auto_next: newState }),
                 success: function(res) {
-                    if (!res.success) { window.currentSettings.speedrun_auto_next = !newState; updateSpeedrunBtnUI(); window.sysAlert('Speedrun 设置保存失败，已回滚。', 'error'); }
+                    if (!res.success) { window.currentSettings.speedrun_auto_next = !newState; updateSpeedrunBtnUI(); window.sysAlert('Failed to save Speedrun setting; reverted.', 'error'); }
                 },
                 error: function() {
                     window.currentSettings.speedrun_auto_next = !newState; updateSpeedrunBtnUI();
-                    window.sysAlert('Speedrun 设置保存失败，已回滚。', 'error');
+                    window.sysAlert('Failed to save Speedrun setting; reverted.', 'error');
                 }
             });
         });
@@ -1698,7 +1698,7 @@
         $("#class-list").on("click", ".class-item-clickable", function() {
             const clickedClass = $(this).closest('li').data("class-name");
             activeClass = activeClass === clickedClass ? null : clickedClass;
-            if (!activeClass) showToast('已取消选类，画框前请先选类。', 2000);
+            if (!activeClass) showToast('Class deselected. Select a class before drawing.', 2000);
             window.activeClass = activeClass;
             if (window.annotationCore) {
                 window.annotationCore.selectedClass = activeClass;
@@ -1726,7 +1726,7 @@
                 data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                 success: function(res) {
                     btn.html('<i class="bi bi-trash"></i>');
-                    if (!res || res.success === false || res.usage_count === undefined) { window.sysAlert('查类用量失败，已取消删类。', 'error'); return; }
+                    if (!res || res.success === false || res.usage_count === undefined) { window.sysAlert('Failed to check class usage; deletion canceled.', 'error'); return; }
                     let msg = `CONFIRM DELETE: Remove class [ ${className} ] from this project's registry?`;
                     if (res.usage_count > 0) {
                         msg = `DANGER: Class [ ${className} ] is used in ${res.usage_count} frames in this project!\n\nDeleting it will remove it from the sidebar registry, but WILL NOT delete existing bounding boxes in your images. Proceed anyway?`;
@@ -1738,7 +1738,7 @@
                             contentType: 'application/json',
                             data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                             success: function(res) {
-                                if (res && res.success === false) { window.sysAlert('删类失败：' + (res.message || ''), 'error'); return; }
+                                if (res && res.success === false) { window.sysAlert('Failed to delete class: ' + (res.message || ''), 'error'); return; }
                                 availableClasses = availableClasses.filter(c => c !== className);
                                 if (activeClass === className) activeClass = null;
                                 hoveredClass = null;
@@ -1746,7 +1746,7 @@
                                 redrawStaticCanvas();
                                 showToast(`Class [ ${className} ] purged from registry.`, 2500);
                             },
-                            error: function(xhr) { window.sysAlert('删类失败：' + ((xhr.responseJSON && xhr.responseJSON.message) || xhr.status), 'error'); }
+                            error: function(xhr) { window.sysAlert('Failed to delete class: ' + ((xhr.responseJSON && xhr.responseJSON.message) || xhr.status), 'error'); }
                         });
                     });
                 },
@@ -1760,7 +1760,7 @@
         function performSave(frameNum, bboxesString, isSilent = false) {
             if (isReviewMode) {
                 trackedBboxCache[frameNum] = bboxesString;
-                if (!isSilent) showToast(`帧 ${frameNum} 已缓存（未落盘，点 Commit Results 才保存）`, 2000);
+                if (!isSilent) showToast(`Frame ${frameNum} buffered (click Commit Results to save)`, 2000);
             } else {
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
                 const expVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : 1;
@@ -1771,12 +1771,12 @@
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frameNum), bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
                         if (!response.success) {
-                            $('#save-state-badge').text('保存失败').removeClass('badge-secondary badge-success').addClass('badge-danger');
-                            window.sysAlert('保存失败：' + (response.message || '服务器拒绝'), 'error');
+                            $('#save-state-badge').text('Save failed').removeClass('badge-secondary badge-success').addClass('badge-danger');
+                            window.sysAlert('Save failed: ' + (response.message || 'Rejected by server'), 'error');
                             return;
                         }
                         if (response.success) {
-                            $('#save-state-badge').text('已保存 v' + (response.version || '')).removeClass('badge-secondary badge-danger').addClass('badge-success');
+                            $('#save-state-badge').text('Saved v' + (response.version || '')).removeClass('badge-secondary badge-danger').addClass('badge-success');
                             window.__z2yDirty = false;
                             if (window.cachedFrames) {
                                 const fd = window.cachedFrames.find(f => f.frame_number == frameNum);
@@ -1801,8 +1801,8 @@
                         }
                     },
                     error: function(xhr) {
-                        $('#save-state-badge').text('保存失败').removeClass('badge-secondary badge-success').addClass('badge-danger');
-                        window.sysAlert('保存失败（HTTP ' + xhr.status + '），编辑未落盘，请重试。', 'error');
+                        $('#save-state-badge').text('Save failed').removeClass('badge-secondary badge-success').addClass('badge-danger');
+                        window.sysAlert('Save failed (HTTP ' + xhr.status + '). Edits not saved; please retry.', 'error');
                     }
                 });
             }
@@ -2080,7 +2080,7 @@
         function renderBboxList() {
             const list = $("#bbox-list");
             list.empty();
-            if (!bboxes.length) list.html('<li class="list-group-item text-muted small">本帧暂无对象</li>');
+            if (!bboxes.length) list.html('<li class="list-group-item text-muted small">No objects on this frame</li>');
             bboxes.forEach((box, index) => {
                 const template = document.getElementById("bbox-item-template").content.cloneNode(true);
                 const color = stringToColor(box.label);
@@ -2091,7 +2091,7 @@
                 }
                 $(template).find(".color-swatch").css("background-color", color).css("border-color", color);
                 $(template).find(".bbox-label").text(box.label);
-                $(template).find(".bbox-id").text((box.id ? `ID:${box.id.substring(0, 4)} ` : '未保存 ') + `(${Math.round(box.x1)},${Math.round(box.y1)})-(${Math.round(box.x2)},${Math.round(box.y2)})`);
+                $(template).find(".bbox-id").text((box.id ? `ID:${box.id.substring(0, 4)} ` : 'Unsaved ') + `(${Math.round(box.x1)},${Math.round(box.y1)})-(${Math.round(box.x2)},${Math.round(box.y2)})`);
                 $(template).find(".delete-bbox-btn").attr("data-index", index);
                 const interpolateBtn = $(template).find(".interpolate-btn");
                 if (interpolationState.isActive) {
@@ -2155,14 +2155,14 @@
                 if(box.label) { classCounts[box.label] = (classCounts[box.label] || 0) + 1; }
             });
             if (!availableClasses.length) {
-                list.html('<li class="list-group-item text-muted small">暂无类，用上方输入框建类</li>');
+                list.html('<li class="list-group-item text-muted small">No classes yet. Use the input above to create one</li>');
                 return;
             }
             const escA = window.escapeHtmlText || (v => String(v));
             availableClasses.forEach(className => {
                 const color = stringToColor(className);
                 const count = classCounts[className] || 0;
-                const countHtml = count > 0 ? `<span class="class-count-badge text-primary" title="本帧数量" style="box-shadow: 0 0 5px ${color}; border: 1px solid ${color};">${count}</span>` : '';
+                const countHtml = count > 0 ? `<span class="class-count-badge text-primary" title="Count on this frame" style="box-shadow: 0 0 5px ${color}; border: 1px solid ${color};">${count}</span>` : '';
                 const isActive = className === activeClass ? "active" : "";
                 const key = getKeyForClass(className);
                 const keyBadge = key
@@ -2177,7 +2177,7 @@
                         </div>
                         <div class="d-flex align-items-center flex-shrink-0 ml-1">
                             ${keyBadge}
-                            <button class="btn btn-xs btn-link text-muted p-0 ml-2 delete-class-btn" title="Delete Class 删除类" aria-label="删除类 ${escA(className)}" data-class="${escA(className)}">
+                            <button class="btn btn-xs btn-link text-muted p-0 ml-2 delete-class-btn" title="Delete Class" aria-label="Delete class ${escA(className)}" data-class="${escA(className)}">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -2215,7 +2215,7 @@
 
         function saveStateToHistory() {
             window.__z2yDirty = true;
-            $('#save-state-badge').text('未保存').removeClass('badge-secondary badge-success badge-danger').addClass('badge-warning');
+            $('#save-state-badge').text('Unsaved').removeClass('badge-secondary badge-success badge-danger').addClass('badge-warning');
             history = history.slice(0, historyIndex + 1);
             history.push(JSON.parse(JSON.stringify(bboxes)));
             historyIndex = history.length - 1;
@@ -2420,7 +2420,7 @@
             window.suggestionBboxes = suggestionBboxes || [];
             if (window.suggestionBboxes.length > 0) {
                 $('#suggestion-review-controls').show();
-                showToast('本帧有 ' + window.suggestionBboxes.length + ' 个 AI 建议待审（点框接受，或 Accept Visible）', 3000);
+                showToast(window.suggestionBboxes.length + ' AI suggestion(s) pending review (click box to accept, or Accept Visible)', 3000);
             } else {
                 $('#suggestion-review-controls').hide();
             }
@@ -2448,13 +2448,13 @@
         }
 
         function addClass(className) {
-            if (!className) { window.sysAlert('请输入类名。', 'warning'); return; }
-            if (availableClasses.includes(className)) { window.sysAlert('类 [' + className + '] 已存在。', 'info'); return; }
+            if (!className) { window.sysAlert('Please enter a class name.', 'warning'); return; }
+            if (availableClasses.includes(className)) { window.sysAlert('Class [' + className + '] already exists.', 'info'); return; }
             if (className) {
                 $.ajax({
                     url: "/addClass", type: "POST", contentType: "application/json", data: JSON.stringify({ label_name: className, video_uuid: videoUuid }),
                     success: function(res) {
-                        if (res && res.success === false) { window.sysAlert('建类失败：' + (res.message || ''), 'error'); return; }
+                        if (res && res.success === false) { window.sysAlert('Failed to create class: ' + (res.message || ''), 'error'); return; }
                         availableClasses.push(className); renderClassList(); $('#new-class-name').val('');
                     },
                     error: function() { window.sysAlert("Error: Failed to add new class.", 'error'); }
@@ -2809,7 +2809,7 @@
             if (e.key === 'Enter' && !e.isComposing) {
                 const v = parseInt($(this).val(), 10);
                 const mn = parseInt(frameSlider.attr('min')), mx = parseInt(frameSlider.attr('max'));
-                if (isNaN(v) || v < mn || v > mx) { window.sysAlert('帧号须在 ' + mn + '–' + mx + '。', 'warning'); return; }
+                if (isNaN(v) || v < mn || v > mx) { window.sysAlert('Frame number must be between ' + mn + ' and ' + mx + '.', 'warning'); return; }
                 frameSlider.val(v).trigger('input');
             }
         });
@@ -2817,7 +2817,7 @@
             const newFrameNumber = parseInt($(this).val());
             if (newFrameNumber === currentEditingFrame) return;
             if (!settings.autosave_enabled && window.__z2yDirty) {
-                if (!window.confirm('当前帧有未保存修改，切帧将丢失。确定切帧？（建议开启 autosave 或先保存）')) {
+                if (!window.confirm('Current frame has unsaved changes that will be lost. Switch frame anyway?')) {
                     $(this).val(currentEditingFrame); return;
                 }
                 window.__z2yDirty = false;
@@ -3356,7 +3356,7 @@
                     $btn.prop('disabled', false);
                     if (!res.success) { window.sysAlert('Error: ' + res.message, 'error'); return; }
                     const current = res.sam3_prompt || '';
-                    const next = await new Promise(resolve => { window.sysPrompt('类 [' + activeClass + '] 的 SAM3 检索文本（清空=回退类名）', resolve, current, {allowEmpty: true, placeholder: '如 a red plastic cube'}); });
+                    const next = await new Promise(resolve => { window.sysPrompt('SAM3 retrieval text for class [' + activeClass + '] (empty = use class name)', resolve, current, {allowEmpty: true, placeholder: 'e.g. a red plastic cube'}); });
                     $.ajax({
                         url: '/api/setClassSam3Prompt', type: 'POST', contentType: 'application/json',
                         data: JSON.stringify({ class_name: activeClass, sam3_prompt: next, video_uuid: videoUuid }),
@@ -3463,7 +3463,7 @@
                     if (res.success) {
                         const detectedCount = res.results.length;
                         if (detectedCount > 0) {
-                            if (!window.confirm('找到 ' + detectedCount + ' 个实例，写入当前帧？类名将为 [' + promptText + ']（置信度阈值 ' + currentConf + '）。')) return;
+                            if (!window.confirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?')) return;
                             showToast(`Found ${detectedCount} instances of "${promptText}".`, 3000);
                             let safeClassName = promptText;
                             if (!availableClasses.includes(safeClassName)) {
@@ -3593,12 +3593,12 @@
                 ? (window.annotationCore._getFrameState(startFrame).version || window.annotationCore.currentVersion || 1)
                 : (window.currentFrameVersion || 1);
             const objCount = currentBboxes.split('\n').filter(l => l.trim()).length;
-            window.sysConfirm(`从帧 ${startFrame} 追踪到 ${userEndFrame}（共 ${userEndFrame - startFrame + 1} 帧，${objCount} 个对象）？将先保存起始帧。`, function() {
+            window.sysConfirm(`Track frames ${startFrame} to ${userEndFrame} (${userEndFrame - startFrame + 1} frames, ${objCount} objects)? The start frame will be saved first.`, function() {
                 $.ajax({
                     url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer }),
                     success: function(res) {
-                        if (!res.success) { window.sysAlert('保存起始帧失败：' + (res.message || ''), 'error'); return; }
+                        if (!res.success) { window.sysAlert('Failed to save start frame: ' + (res.message || ''), 'error'); return; }
                         $('#sam2-track-btn').prop("disabled", true);
                         setTrackingUiState(true);
                         trackedBboxCache = {};
@@ -3610,7 +3610,7 @@
                         window.sysAlert(msg, 'error');
                     }
                 });
-            }, {confirmText: '开始追踪'});
+            }, {confirmText: 'Start tracking'});
         });
 
         function startTrackingSequence(startFrame, endFrame, initBboxesText) {
@@ -3633,14 +3633,14 @@
             if (sam2TrackerUuid) {
                 $(this).prop("disabled", true).html('<span class="spinner-border spinner-border-sm" role="status"></span> Stopping...');
                 $.ajax({ url: "/stopSam2Tracking", type: "POST", contentType: "application/json", data: JSON.stringify({ tracker_uuid: sam2TrackerUuid }),
-                    success: function(res) { if (!res.success) window.sysAlert('停止失败：' + (res.message || ''), 'error'); },
-                    error: function() { window.sysAlert('停止追踪请求失败。', 'error'); } });
+                    success: function(res) { if (!res.success) window.sysAlert('Failed to stop: ' + (res.message || ''), 'error'); },
+                    error: function() { window.sysAlert('Stop tracking request failed.', 'error'); } });
             }
         });
 
         $('#exit-track-mode-btn').on('click', function() {
             const n = Object.keys(trackedBboxCache || {}).length;
-            if (n > 0 && !window.confirm('退出将丢弃 ' + n + ' 帧未保存的追踪结果，确定？')) return;
+            if (n > 0 && !window.confirm('Exiting will discard ' + n + ' unsaved tracked frame(s). Continue?')) return;
             if (sam2TrackerUuid) $.ajax({ url: "/stopSam2Tracking", type: "POST", contentType: "application/json", data: JSON.stringify({ tracker_uuid: sam2TrackerUuid }) });
             exitReviewMode();
         });
@@ -3648,8 +3648,8 @@
         $('#save-all-tracked-btn').on('click', function() {
             const frameNums = Object.keys(trackedBboxCache).map(k => parseInt(k));
             const frameCount = frameNums.length;
-            if (!frameCount) { window.sysAlert('暂无可保存的追踪帧。', 'info'); return; }
-            window.sysConfirm(`保存 ${frameCount} 帧追踪结果？将覆盖这些帧现有标注。`, function() {
+            if (!frameCount) { window.sysAlert('No tracked frames to save.', 'info'); return; }
+            window.sysConfirm(`Save ${frameCount} tracked frame(s)? This overwrites existing annotations on those frames.`, function() {
                 $.ajax({
                     url: "/api/frames/versions", type: "POST", contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_numbers: frameNums }),
@@ -3704,8 +3704,8 @@
                             showToast(`Saving ${savePromises.length} OBB tracked frames...`, 5000);
                             Promise.allSettled(savePromises).then(results => {
                                 const ok = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success !== false).length;
-                                showToast(`OBB 追踪保存 ${ok} / ${results.length} 帧`, 4000);
-                                if (ok < results.length) window.sysAlert('有 ' + (results.length - ok) + ' 帧保存失败/冲突，未退出审阅。', 'warning');
+                                showToast(`Saved OBB tracking for ${ok} / ${results.length} frame(s)`, 4000);
+                                if (ok < results.length) window.sysAlert((results.length - ok) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
                                 window.cachedFrames = null;
                                 if (window.annotationCore) window.annotationCore.fetchAnnotations();
                                 if (ok === results.length) exitReviewMode();
@@ -3721,8 +3721,8 @@
                             showToast(`Saving ${savePromises.length} frames...`, 5000);
                             Promise.allSettled(savePromises).then(results => {
                                 const ok = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success !== false).length;
-                                showToast(`追踪保存 ${ok} / ${results.length} 帧`, 4000);
-                                if (ok < results.length) window.sysAlert('有 ' + (results.length - ok) + ' 帧保存失败/冲突，未退出审阅。', 'warning');
+                                showToast(`Saved tracking for ${ok} / ${results.length} frame(s)`, 4000);
+                                if (ok < results.length) window.sysAlert((results.length - ok) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
                                 window.cachedFrames = null;
                                 if (ok === results.length) exitReviewMode();
                             });
@@ -3746,7 +3746,7 @@
                 $('#interpolation-banner').slideDown(); showToast(`Keyframe 1 set. Move to target frame.`, 5000);
             } else if (interpolationState.objectId === clickedBox.id) {
                 if (currentFrame === interpolationState.startFrameData.frame_number) { showToast("Move to different frame.", 3000); return; }
-                if (!window.confirm('插值帧 ' + interpolationState.startFrameData.frame_number + ' → ' + currentFrame + '，中间帧该对象将被写入/覆盖，确定？')) return;
+                if (!window.confirm('Interpolate frames ' + interpolationState.startFrameData.frame_number + ' -> ' + currentFrame + '? Intermediate frames will be overwritten.')) return;
                 const endFrameData = { frame_number: currentFrame, bbox: JSON.parse(JSON.stringify(clickedBox)) };
                 const $btn = $(this); $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span>');
 
@@ -3772,9 +3772,9 @@
                                     const nextFrame = Math.min(parseInt(interpolationState.startFrameData.frame_number), parseInt(endFrameData.frame_number)) + 1;
                                     resetInterpolationState(false);
                                     if (nextFrame < frameCount && nextFrame > 0) { frameSlider.val(nextFrame).trigger("input"); } else { frameSlider.trigger("input"); }
-                                } else { window.sysAlert("Error: " + res.message + "（插值状态已保留）", 'error'); $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>'); }
+                                } else { window.sysAlert("Error: " + res.message + " (interpolation state kept)", 'error'); $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>'); }
                             },
-                            error: function() { window.sysAlert("Interpolation error.（插值状态已保留）", 'error'); $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>'); }
+                            error: function() { window.sysAlert("Interpolation error. (interpolation state kept)", 'error'); $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>'); }
                         });
                     },
                     error: function() { window.sysAlert("Failed to fetch frame versions.", 'error'); resetInterpolationState(false); }
@@ -3869,10 +3869,10 @@
         });
 
         $('#accept-all-suggestions-btn').on('click', function() {
-            if (suggestionBboxes.length === 0) { showToast('暂无待审建议。', 2000); return; }
+            if (suggestionBboxes.length === 0) { showToast('No pending suggestions.', 2000); return; }
             const threshold = parseFloat($('#suggestion-threshold').val());
             const nAbove = suggestionBboxes.filter(x => x.score >= threshold).length;
-            if (!window.confirm('接受阈值 ' + threshold + ' 以上的 ' + nAbove + ' / ' + suggestionBboxes.length + ' 个建议？')) return;
+            if (!window.confirm('Accept ' + nAbove + ' / ' + suggestionBboxes.length + ' suggestions above threshold ' + threshold + '?')) return;
             let acceptedCount = 0; const remainingSuggestions = [];
 
             if ("{{ video_entity.annotation_type }}" !== "detection") {
@@ -3965,17 +3965,17 @@
                 const cls = keyBindingTargetClass;
 
                 if (e.key === "Escape") {
-                    showToast('已取消绑键（原绑定保留，清除请点 Clear）', 2000);
+                    showToast('Key binding canceled (previous binding kept; click Clear to remove)', 2000);
                     closeKeybindModal();
                 } else if (e.ctrlKey || e.altKey || e.metaKey) {
-                    window.sysAlert('不支持组合键，请按单个字母。', 'warning');
+                    window.sysAlert('Modifier combos are not supported. Press a single letter key.', 'warning');
                 } else if (e.key.length === 1) {
                     const newKey = e.key.toLowerCase();
                     const RESERVED = ['s','a','d','h','r','c','0','1','2','3','4','5','6','7','8','9'];
-                    if (RESERVED.includes(newKey)) { window.sysAlert('键 [' + newKey.toUpperCase() + '] 是系统保留键，不能绑。', 'warning'); return; }
+                    if (RESERVED.includes(newKey)) { window.sysAlert('Key [' + newKey.toUpperCase() + '] is reserved and cannot be bound.', 'warning'); return; }
                     let conflict = null;
                     Object.keys(customKeybindings).forEach(k => { if (customKeybindings[k] === newKey && k !== cls) conflict = k; });
-                    if (conflict && !window.confirm('键 [' + newKey.toUpperCase() + '] 已绑 [' + conflict + ']，改绑？')) return;
+                    if (conflict && !window.confirm('Key [' + newKey.toUpperCase() + '] is bound to [' + conflict + ']. Rebind?')) return;
                     Object.keys(customKeybindings).forEach(k => {
                         if (customKeybindings[k] === newKey) delete customKeybindings[k];
                     });
@@ -4015,7 +4015,7 @@
             } else if ((e.ctrlKey || e.metaKey) && key === "y") {
                 e.preventDefault(); redo();
             } else if (e.key === "Delete" || e.key === "Backspace") {
-                if (selectedBboxIndex !== -1) { e.preventDefault(); bboxes.splice(selectedBboxIndex, 1); saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList(); showToast('已删除选中框（Ctrl+Z 可撤销）', 2000); }
+                if (selectedBboxIndex !== -1) { e.preventDefault(); bboxes.splice(selectedBboxIndex, 1); saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList(); showToast('Selected box deleted (Ctrl+Z to undo)', 2000); }
             } else if (e.key === "Escape") {
                 e.preventDefault();
                 if (interpolationState.isActive) { resetInterpolationState(true); showToast("Interpolation aborted.", 2000); }
@@ -4072,8 +4072,8 @@
         function performInitialLoad() {
             $.get('/listClasses', { video_uuid: videoUuid }, function(response) {
                 if (!response || !response.success) {
-                    window.sysAlert('类列表加载失败，请刷新重试。', 'error');
-                    $('#class-list').html('<li class="list-group-item text-danger small">加载失败 <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">重试</button></li>');
+                    window.sysAlert('Failed to load class list. Please refresh.', 'error');
+                    $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                     resizeCanvas(); frameSlider.trigger('input');
                     return;
                 }
@@ -4088,7 +4088,7 @@
                         if (frameNumber >= parseInt(frameSlider.attr('min')) && frameNumber <= parseInt(frameSlider.attr('max'))) {
                             frameSlider.val(frameNumber);
                         } else {
-                            window.sysAlert('URL 帧号 ' + frameFromUrl + ' 超出范围，已打开首帧。', 'warning');
+                            window.sysAlert('URL frame ' + frameFromUrl + ' is out of range; opened first frame.', 'warning');
                         }
                     }
                     resizeCanvas();
@@ -4100,8 +4100,8 @@
                     $('#result-threshold').val(currentFrameThreshold).trigger('input');
                 }
             }).fail(function() {
-                window.sysAlert('类列表加载失败，请刷新重试。', 'error');
-                $('#class-list').html('<li class="list-group-item text-danger small">加载失败 <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">重试</button></li>');
+                window.sysAlert('Failed to load class list. Please refresh.', 'error');
+                $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                 resizeCanvas(); frameSlider.trigger('input');
             });
         }
@@ -4324,7 +4324,7 @@
                 });
             }
         } catch (e) {
-            console.warn('[Timeline] Failed to load keyframe markers:', e); if (window.showToast) showToast('关键帧加载失败，轨道可能不准。', 3000); $('#keyframe-count-badge').text('KEYFRAMES ?');
+            console.warn('[Timeline] Failed to load keyframe markers:', e); if (window.showToast) showToast('Failed to load keyframes; timeline track may be inaccurate.', 3000); $('#keyframe-count-badge').text('KEYFRAMES ?');
         }
     }
 
@@ -4376,7 +4376,7 @@
         }
 
         if (!selectedId) {
-            window.sysAlert('请先在侧栏选中一个多边形对象。','info');
+            window.sysAlert('Select a polygon object in the sidebar first.','info');
             return;
         }
 
@@ -4423,7 +4423,7 @@
         }
 
         if (!selectedId) {
-            window.sysAlert('请先选中一个对象再转换形状。','info');
+            window.sysAlert('Select an object before converting its shape.','info');
             return;
         }
 
@@ -4463,7 +4463,7 @@
         const minF = parseInt(slider.attr('min') || 0);
         const maxF = parseInt(slider.attr('max') || 100);
 
-        if (!window.confirm(`对帧 ${minF}-${maxF} 所有关键帧间空缺自动插值？空缺帧将被写入。`)) {
+        if (!window.confirm(`Auto-interpolate all gaps between frames ${minF}-${maxF}? Gap frames will be written.`)) {
             return;
         }
 
@@ -4505,8 +4505,8 @@
 
     async function submitCurrentTaskForQa() {
         const taskUuid = "{{ task_entity.task_uuid }}";
-        if (window.__z2yDirty && !window.confirm("当前帧有未保存修改，提交前请先保存。仍要提交？")) return;
-        const notes = prompt("QA 提交备注（可选）：", "");
+        if (window.__z2yDirty && !window.confirm("Current frame has unsaved changes. Submit anyway?")) return;
+        const notes = prompt("QA submission notes (optional):", "");
         if (notes === null) return;
 
         try {
@@ -4532,11 +4532,11 @@
         const taskUuid = "{{ task_entity.task_uuid }}";
         let notes = "";
         if (decision === 'REJECTED') {
-            notes = prompt("驳回原因（必填）：", "");
-            if (notes !== null && !notes.trim()) { window.sysAlert("驳回必须填写原因。", "warning"); return; }
+            notes = prompt("Rejection reason (required):", "");
+            if (notes !== null && !notes.trim()) { window.sysAlert("Rejection reason is required.", "warning"); return; }
             if (notes === null) return;
         } else {
-            notes = prompt("批准备注（可选）：", "");
+            notes = prompt("Approval notes (optional):", "");
             if (notes === null) return;
         }
 

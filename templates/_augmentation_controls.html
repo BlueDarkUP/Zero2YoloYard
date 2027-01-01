@@ -63,8 +63,8 @@
     }
 </style>
 
-<div class="small text-muted mb-2"><span class="aug-enabled-summary">已启用增强项计数加载中…</span>
-<button type="button" class="btn btn-xs btn-outline-secondary ml-2 aug-reset-defaults">恢复默认（hflip/rotate/HSV/BC 开）</button></div>
+<div class="small text-muted mb-2"><span class="aug-enabled-summary">Loading enabled augmentation count...</span>
+<button type="button" class="btn btn-xs btn-outline-secondary ml-2 aug-reset-defaults">Reset defaults (hflip/rotate/HSV/BC on)</button></div>
 <div class="accordion" id="aug-accordion">
 
     <!-- 1. Geometric Transforms -->
@@ -431,7 +431,7 @@
       var container = el.closest('.card, form, #preview-aug-controls, body');
       var boxes = (container||document).querySelectorAll('.aug-option input[type=checkbox][id$="-enabled"]');
       var on = Array.prototype.filter.call(boxes, function(b){return b.checked;}).length;
-      el.textContent = '已启用增强 ' + on + ' / ' + boxes.length + ' 项（折叠区内也计入）';
+      el.textContent = 'Enabled augmentations: ' + on + ' / ' + boxes.length + ' (includes collapsed sections)';
     });
   }
   document.addEventListener('change', function(e){
@@ -441,7 +441,7 @@
       var opt = e.target.closest('.aug-option');
       if (opt && e.target.checked) {
         var p = opt.querySelector('input[type=range][id$="-p"]');
-        if (p && parseFloat(p.value) === 0 && window.sysAlert) window.sysAlert('该增强已启用但概率 p=0，实际不会生效。', 'warning');
+        if (p && parseFloat(p.value) === 0 && window.sysAlert) window.sysAlert('This augmentation is enabled with probability p=0, so it will not take effect.', 'warning');
       }
     }
     if (e.target.classList && e.target.classList.contains('aug-reset-defaults')) {}

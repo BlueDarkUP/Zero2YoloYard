@@ -225,7 +225,7 @@
                 <div class="card h-100">
                     <div class="card-header" id="card1-header">INSTANCE DISTRIBUTION</div>
                     <div class="card-body p-0">
-                        <div class="chart-container border-0"><canvas id="class-counts-chart" role="img" aria-label="class-counts-chart 图表"></canvas></div>
+                        <div class="chart-container border-0"><canvas id="class-counts-chart" role="img" aria-label="class-counts-chart chart"></canvas></div>
                     </div>
                 </div>
             </div>
@@ -233,7 +233,7 @@
                 <div class="card h-100">
                     <div class="card-header" id="card2-header">OBJECT DENSITY</div>
                     <div class="card-body p-0">
-                        <div class="chart-container border-0"><canvas id="objects-per-image-chart" role="img" aria-label="objects-per-image-chart 图表"></canvas></div>
+                        <div class="chart-container border-0"><canvas id="objects-per-image-chart" role="img" aria-label="objects-per-image-chart chart"></canvas></div>
                     </div>
                 </div>
             </div>
@@ -241,7 +241,7 @@
                 <div class="card h-100">
                     <div class="card-header" id="card3-header">LUMINOSITY SPECTRUM</div>
                     <div class="card-body p-0">
-                        <div class="chart-container border-0"><canvas id="brightness-chart" role="img" aria-label="brightness-chart 图表"></canvas></div>
+                        <div class="chart-container border-0"><canvas id="brightness-chart" role="img" aria-label="brightness-chart chart"></canvas></div>
                     </div>
                 </div>
             </div>
@@ -252,7 +252,7 @@
                  <div class="card h-100">
                      <div class="card-header" id="card4-header">ASPECT RATIO</div>
                      <div class="card-body p-0">
-                         <div class="chart-container border-0"><canvas id="aspect-ratio-chart" role="img" aria-label="aspect-ratio-chart 图表"></canvas></div>
+                         <div class="chart-container border-0"><canvas id="aspect-ratio-chart" role="img" aria-label="aspect-ratio-chart chart"></canvas></div>
                      </div>
                  </div>
              </div>
@@ -261,7 +261,7 @@
                     <div class="card-header" id="card5-header">SPATIAL HEATMAP</div>
                     <div class="card-body p-0">
                         <div id="bbox-heatmap-container" class="chart-container border-0">
-                            <canvas id="bbox-center-scatter-plot" role="img" aria-label="bbox-center-scatter-plot 图表"></canvas>
+                            <canvas id="bbox-center-scatter-plot" role="img" aria-label="bbox-center-scatter-plot chart"></canvas>
                         </div>
                     </div>
                 </div>
@@ -276,10 +276,10 @@
                             <i class="bi bi-sliders mr-2"></i> DATA AUGMENTATION & SIMULATION
                         </div>
                         <div class="btn-group btn-group-sm">
-                            <button type="button" class="btn btn-sm btn-outline-secondary font-monospace" id="btn-save-aug-config" disabled title="数据加载完成后可用">
+                            <button type="button" class="btn btn-sm btn-outline-secondary font-monospace" id="btn-save-aug-config" disabled title="Available after data finishes loading">
                                 <i class="bi bi-check-lg mr-1"></i> SAVE SETTINGS
                             </button>
-                            <button type="button" class="btn btn-sm btn-primary font-monospace" id="btn-apply-and-regenerate" disabled title="数据加载完成后可用">
+                            <button type="button" class="btn btn-sm btn-primary font-monospace" id="btn-apply-and-regenerate" disabled title="Available after data finishes loading">
                                 <i class="bi bi-arrow-repeat mr-1"></i> SAVE & RECOMPILE
                             </button>
                         </div>
@@ -291,7 +291,7 @@
                                     <h6 class="font-weight-bold m-0 text-uppercase text-muted font-monospace small">01 // PARAMETERS</h6>
                                     <div class="custom-control custom-switch m-0">
                                         <input type="checkbox" class="custom-control-input" id="dataset-aug-enabled">
-                                        <label class="custom-control-label font-monospace font-weight-bold small text-primary" for="dataset-aug-enabled" id="dataset-aug-enabled-label">DISABLED 已关（预览忽略此开关）</label>
+                                        <label class="custom-control-label font-monospace font-weight-bold small text-primary" for="dataset-aug-enabled" id="dataset-aug-enabled-label">DISABLED (preview ignores this toggle)</label>
                                     </div>
                                 </div>
                                 <div class="form-group mb-3 pb-2 border-bottom" style="border-color: var(--border-color) !important;">
@@ -333,7 +333,7 @@
                 <div class="card">
                     <div class="card-header">ANNOTATOR PERFORMANCE</div>
                     <div class="card-body p-0">
-                        <div class="chart-container border-0"><canvas id="annotator-chart" role="img" aria-label="annotator-chart 图表"></canvas></div>
+                        <div class="chart-container border-0"><canvas id="annotator-chart" role="img" aria-label="annotator-chart chart"></canvas></div>
                     </div>
                 </div>
             </div>
@@ -354,7 +354,7 @@
                                 <option value="none">SHOW_ALL</option>
                                 <option value="area_smallest">SMALLEST_OBJECTS (TOP 10)</option>
                                 <option value="area_largest">LARGEST_OBJECTS (TOP 10)</option>
-                                <option value="ar_smallest">SQUARISH_AR 最接近正方形 (TOP 10)</option>
+                                <option value="ar_smallest">SQUARISH_AR (closest to square, TOP 10)</option>
                                 <option value="ar_largest">EXTREME_AR (TOP 10)</option>
                                 <option value="iou_high">HIGH_OVERLAP (IoU > 0.95)</option>
                                 <option value="consistency_outliers" hidden style="color: var(--color-danger); font-weight: bold;">AI_REVIEW_OUTLIERS</option>
@@ -363,7 +363,7 @@
                         </div>
                     </div>
                     <div class="card-body p-0">
-                        <div id="gallery" class="custom-scrollbar border-0"></div><div class="text-center p-2"><button type="button" id="gallery-load-more" class="btn btn-sm btn-outline-secondary">加载更多 Load more</button></div>
+                        <div id="gallery" class="custom-scrollbar border-0"></div><div class="text-center p-2"><button type="button" id="gallery-load-more" class="btn btn-sm btn-outline-secondary">Load more</button></div>
                     </div>
                  </div>
 
@@ -399,7 +399,7 @@ $(document).ready(function() {
     window.addEventListener('beforeunload', function(e) { if (augDirty) { e.preventDefault(); e.returnValue = ''; } });
     $('#preview-aug-controls, #dataset-aug-multiply-factor, #dataset-aug-enabled').on('change input', function() { if (analysisLoaded) setAugDirty(true); });
     function syncAugEnabledLabel() {
-        $('#dataset-aug-enabled-label').text($('#dataset-aug-enabled').is(':checked') ? 'ENABLED 已开' : 'DISABLED 已关（预览忽略此开关）');
+        $('#dataset-aug-enabled-label').text($('#dataset-aug-enabled').is(':checked') ? 'ENABLED' : 'DISABLED (preview ignores this toggle)');
     }
     $('#dataset-aug-enabled').on('change', syncAugEnabledLabel);
 
@@ -636,7 +636,7 @@ $(document).ready(function() {
 
     // Save Augmentation Settings
     $('#btn-save-aug-config').on('click', function() {
-        if (!analysisLoaded) { window.sysAlert('数据未加载完成，禁止保存（防止默认值覆盖已存配置）。', 'error'); return; }
+        if (!analysisLoaded) { window.sysAlert('Data not loaded yet; save blocked to avoid overwriting config with defaults.', 'error'); return; }
         const $btn = $(this);
         $('#btn-apply-and-regenerate').prop('disabled', true);
         const augOptions = getAugmentationOptions(false);
@@ -649,7 +649,7 @@ $(document).ready(function() {
             success: function(resp) {
                 if (resp.success) {
                     setAugDirty(false);
-                    window.sysAlert('Augmentation options saved successfully. 增强设置已保存。', 'success');
+                    window.sysAlert('Augmentation options saved successfully.', 'success');
                 } else {
                     window.sysAlert('Failed to save augmentation options: ' + resp.message, 'error');
                 }
@@ -666,12 +666,12 @@ $(document).ready(function() {
 
     // Save & Recompile Dataset
     $('#btn-apply-and-regenerate').on('click', function() {
-        if (!analysisLoaded) { window.sysAlert('数据未加载完成，禁止重编译。', 'error'); return; }
+        if (!analysisLoaded) { window.sysAlert('Data not loaded yet; regenerate blocked.', 'error'); return; }
         const $btn = $(this);
         const augOptions = getAugmentationOptions(false);
         const total = fullGalleryData.length;
         const factor = augOptions.enabled ? (augOptions.multiply_factor || 1) : 1;
-        if (!window.confirm('保存增强设置并重编译？源图 ' + total + ' 张，增强倍数 x' + factor + '，预计约 ' + (total * factor) + ' 张，将覆盖旧 zip。' + (augOptions.enabled ? '' : '（增强当前关闭）'))) {
+        if (!window.confirm('Save augmentation settings and regenerate? Source frames: ' + total + ', multiply: x' + factor + ', approx. ' + (total * factor) + ' images (overwrites previous zip).' + (augOptions.enabled ? '' : ' (augmentation currently disabled)'))) {
             return;
         }
         $('#btn-save-aug-config').prop('disabled', true);
@@ -684,7 +684,7 @@ $(document).ready(function() {
             success: function(resp) {
                 if (resp.success) {
                     setAugDirty(false);
-                    window.sysAlert('重编译已开始，进度见 Datasets 列表（本页按钮已恢复，请勿重复启动）。', 'info');
+                    window.sysAlert('Regeneration started. Track progress in the Datasets list (do not start again).', 'info');
                 } else {
                     window.sysAlert('Failed to start recompilation: ' + resp.message, 'error');
                 }
@@ -727,7 +727,7 @@ $(document).ready(function() {
                 gallery.empty();
                 if (response.success) {
                     response.previews.forEach(imgData => { gallery.append($('<div>').append($('<img alt="Augmented Preview">').attr('src', imgData))); });
-                } else { gallery.html($('<div class="alert alert-danger w-100 rounded-0">').text(response.message || '预览失败')); }
+                } else { gallery.html($('<div class="alert alert-danger w-100 rounded-0">').text(response.message || 'Preview failed')); }
             },
             error: function(xhr) {
                 if (seq !== previewSeq) return;
@@ -989,7 +989,7 @@ $(document).ready(function() {
         gallery.empty();
         $('#gallery-count').text(images.length);
         $('#reset-filter-btn').prop('disabled', images.length === fullGalleryData.length);
-        if (!images.length) gallery.html('<p class="text-muted text-center py-5">无符合筛选的帧。No frames match.</p>');
+        if (!images.length) gallery.html('<p class="text-muted text-center py-5">No frames match.</p>');
 
         imagesToRender = images;
         currentRenderIndex = 0;
@@ -1021,7 +1021,7 @@ $(document).ready(function() {
             item.className = 'gallery-item fade-in';
             item.setAttribute('data-index', i);
             item.innerHTML = `
-                <button type="button" class="btn btn-link p-0 gallery-img-btn" aria-label="查看原图 frame ${image.frame}"><img src="${annotatedUrl}" alt="Frame ${image.frame}" loading="lazy" onerror="this.alt='图片加载失败';this.style.minHeight='80px';"></button>
+                <button type="button" class="btn btn-link p-0 gallery-img-btn" aria-label="View original frame ${image.frame}"><img src="${annotatedUrl}" alt="Frame ${image.frame}" loading="lazy" onerror="this.alt='Image load failed';this.style.minHeight='80px';"></button>
                 <div class="caption">
                     <span class="caption-text text-truncate w-100" title="${esc(image.video)}">FILE: ${esc(image.video)}</span>
                     <span class="text-muted small">SEQ: ${image.frame}</span>
@@ -1056,7 +1056,7 @@ $(document).ready(function() {
             if (classList.includes(className)) { classImageIndices.push(parseInt(imageIndex)); }
         }
         $('#outlier-filter').val('class_' + className);
-        $('#gallery-filter-chip').text('筛选: 类 ' + className).show();
+        $('#gallery-filter-chip').text('Filter: class ' + className).show();
         const filteredImages = fullGalleryData.filter((img, idx) => classImageIndices.includes(idx));
         renderGallery(filteredImages);
         document.getElementById('gallery').scrollIntoView({behavior: 'smooth', block: 'start'});
@@ -1096,7 +1096,7 @@ $(document).ready(function() {
         if (sortedBboxes) { targetImageIndices = [...new Set(sortedBboxes.map(b => b.image_index))].slice(0, 10); }
 
         const filteredImages = targetImageIndices.map(idx => fullGalleryData[idx]).filter(Boolean);
-        $('#gallery-filter-chip').text('筛选: ' + $('#outlier-filter option:selected').text()).show();
+        $('#gallery-filter-chip').text('Filter: ' + $('#outlier-filter option:selected').text()).show();
         renderGallery(filteredImages);
     });
 
@@ -1119,10 +1119,10 @@ $(document).ready(function() {
                 analysisLoaded = true;
                 $('#btn-save-aug-config, #btn-apply-and-regenerate').prop('disabled', false).removeAttr('title');
                 if (!response.augmentation_options || !Object.keys(response.augmentation_options).length) {
-                    window.sysAlert('当前增强参数是未保存的默认值，保存后才生效。', 'info');
+                    window.sysAlert('Current augmentation parameters are unsaved defaults. Save to apply.', 'info');
                 }
                 try { renderSummaryAndWarnings(response.summary_text, response.warnings, response.health); } catch (e) { console.error(e); }
-                try { renderClassCounts(response.class_counts); } catch (e) { $('#class-counts-chart').parent().html('<p class="text-muted text-center pt-5">图表渲染失败（数据已加载）</p>'); }
+                try { renderClassCounts(response.class_counts); } catch (e) { $('#class-counts-chart').parent().html('<p class="text-muted text-center pt-5">Chart render failed (data loaded)</p>'); }
 
                 if (response.is_pose) {
                     $('#consistency-title').html('<i class="bi bi-person-lines-fill mr-2 text-warning"></i> POSE SKELETON AI CONSISTENCY SCAN');
@@ -1157,11 +1157,11 @@ $(document).ready(function() {
                     }
                     const sourceSelector = $('#aug-preview-source-selector');
                     sourceSelector.empty();
-                    const sampleImages = fullGalleryData.slice(0, 5); sourceSelector.before('<small class="text-muted w-100">源图为前 5 张样本</small>');
+                    const sampleImages = fullGalleryData.slice(0, 5); sourceSelector.before('<small class="text-muted w-100">Source images are the first 5 samples</small>');
                     samplePoolData = sampleImages.map(img => ({ video_uuid: img.video_uuid, frame_number: img.frame }));
 
                     sampleImages.forEach((img, index) => {
-                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', '源图 frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
+                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
                         if (index === 0) thumb.addClass('active');
                         sourceSelector.append(thumb);
                     });
@@ -1217,7 +1217,7 @@ $(document).ready(function() {
                     select.append('<option value="none">SHOW_ALL</option>');
                     select.append('<option value="area_smallest">SMALLEST_OBJECTS (TOP 10)</option>');
                     select.append('<option value="area_largest">LARGEST_OBJECTS (TOP 10)</option>');
-                    select.append('<option value="ar_smallest">SQUARISH_AR 最接近正方形 (TOP 10)</option>');
+                    select.append('<option value="ar_smallest">SQUARISH_AR (closest to square, TOP 10)</option>');
                     select.append('<option value="ar_largest">EXTREME_AR (TOP 10)</option>');
                     select.append('<option value="iou_high">HIGH_OVERLAP (IoU > 0.95)</option>');
                     select.append('<option value="consistency_outliers" hidden style="color: var(--color-danger); font-weight: bold;">AI_REVIEW_OUTLIERS (Instance Label Outliers)</option>');
@@ -1228,11 +1228,11 @@ $(document).ready(function() {
                     }
                     const sourceSelector = $('#aug-preview-source-selector');
                     sourceSelector.empty();
-                    const sampleImages = fullGalleryData.slice(0, 5); sourceSelector.before('<small class="text-muted w-100">源图为前 5 张样本</small>');
+                    const sampleImages = fullGalleryData.slice(0, 5); sourceSelector.before('<small class="text-muted w-100">Source images are the first 5 samples</small>');
                     samplePoolData = sampleImages.map(img => ({ video_uuid: img.video_uuid, frame_number: img.frame }));
 
                     sampleImages.forEach((img, index) => {
-                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', '源图 frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
+                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
                         if (index === 0) thumb.addClass('active');
                         sourceSelector.append(thumb);
                     });
@@ -1257,11 +1257,11 @@ $(document).ready(function() {
                 renderGallery(fullGalleryData);
             } else {
                 $('#loading-indicator').empty().append($('<div class="alert alert-danger shadow-sm">').text('ERROR: ' + (response.message || '')))
-                    .append('<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="location.reload()">重试 Retry</button>');
+                    .append('<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="location.reload()">Retry</button>');
             }
         },
         error: function(xhr, status) {
-            $('#loading-indicator').html('<div class="alert alert-danger shadow-sm">' + (status === 'timeout' ? '加载超时' : 'SERVER COMMUNICATION FAILED') + ' <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="location.reload()">重试 Retry</button></div>');
+            $('#loading-indicator').html('<div class="alert alert-danger shadow-sm">' + (status === 'timeout' ? 'Load timeout' : 'SERVER COMMUNICATION FAILED') + ' <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="location.reload()">Retry</button></div>');
         }
     });
 
@@ -1306,16 +1306,16 @@ $(document).ready(function() {
                     $('#consistency-check-container .consistency-result').remove();
                     const resultMessage = $('<div class="alert mt-3 rounded-0 consistency-result">')
                         .addClass(consistencyOutlierIndices.length ? 'alert-warning' : 'alert-success')
-                        .text(response.message || (consistencyOutlierIndices.length ? '发现异常帧' : '未发现异常'));
+                        .text(response.message || (consistencyOutlierIndices.length ? 'Outlier frames found' : 'No outliers found'));
                     $('#consistency-check-container').append(resultMessage);
 
                     if (consistencyOutlierIndices.length > 0) {
                         $('#outlier-filter option[value="consistency_outliers"]').removeAttr('hidden').prop('disabled', false).show();
                         $('#outlier-filter').val('consistency_outliers').trigger('change');
-                        resultMessage.append(' FILTER APPLIED 已应用筛选。');
+                        resultMessage.append(' FILTER APPLIED.');
                         document.getElementById('gallery').scrollIntoView({behavior: 'smooth'});
                     }
-                    $btn.prop('disabled', false).html('<i class="bi bi-search mr-1"></i> 重新扫描 Re-scan');
+                    $btn.prop('disabled', false).html('<i class="bi bi-search mr-1"></i> Re-scan');
                 } else {
                     window.sysAlert('Scan Failed: ' + response.message, 'error');
                     $btn.prop('disabled', false).html('<i class="bi bi-search mr-1"></i> Initiate Scan');

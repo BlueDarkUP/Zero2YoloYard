@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
@@ -426,7 +426,7 @@
 
             <div class="d-flex align-items-center text-right">
                 <!-- Theme Switcher Button (Sun / Moon) -->
-                <button id="theme-toggle-btn" class="theme-toggle-btn mr-3" type="button" aria-label="Toggle Light and Dark Theme 切换主题" aria-pressed="false" title="Toggle Light / Dark Theme 切换主题">
+                <button id="theme-toggle-btn" class="theme-toggle-btn mr-3" type="button" aria-label="Toggle Light and Dark Theme" aria-pressed="false" title="Toggle Light / Dark Theme">
                     <div class="theme-icon-container">
                         <i class="bi bi-sun-fill theme-icon-sun"></i>
                         <i class="bi bi-moon-stars-fill theme-icon-moon"></i>
@@ -787,8 +787,8 @@
                     <p id="sysConfirmMessage" class="mt-3 font-weight-medium text-main small"></p>
                 </div>
                 <div class="modal-footer border-0 justify-content-center pb-4 pt-0">
-                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal" id="sysConfirmCancelBtn">Cancel 取消</button>
-                    <button type="button" class="btn btn-sm btn-danger px-3" id="sysConfirmBtn">Confirm 确认</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal" id="sysConfirmCancelBtn">Cancel</button>
+                    <button type="button" class="btn btn-sm btn-danger px-3" id="sysConfirmBtn">Confirm</button>
                 </div>
             </div>
         </div>
@@ -897,7 +897,7 @@
             const container = $('#sys-toast-container');
             while (container.children().length >= 4) container.children().first().remove();
             const toastId = 'toast-' + Date.now() + Math.floor(Math.random() * 1000);
-            const title = type === 'error' ? 'SYS_ERROR 错误' : (type === 'warning' ? 'SYS_WARNING 警告' : (type === 'info' ? 'SYS_INFO 提示' : 'SYS_NOTICE'));
+            const title = type === 'error' ? 'SYS_ERROR' : (type === 'warning' ? 'SYS_WARNING' : (type === 'info' ? 'SYS_INFO' : 'SYS_NOTICE'));
             const icon = type === 'error' ? 'bi-x-octagon-fill text-danger' : (type === 'warning' ? 'bi-exclamation-circle-fill text-warning' : (type === 'info' ? 'bi-info-circle-fill text-info' : 'bi-check-circle-fill text-success'));
             const toastClass = type === 'error' ? 'toast-error' : (type === 'warning' ? 'toast-warning' : (type === 'info' ? 'toast-info' : 'toast-success'));
             // Errors/warnings stay until dismissed so they can be read; success/info auto-hide.
@@ -907,7 +907,7 @@
                     <div class="toast-header">
                         <i class="bi ${icon} mr-2"></i>
                         <strong class="mr-auto font-monospace tracking-wider">${title}</strong>
-                        <button type="button" class="close" data-dismiss="toast" aria-label="Close 关闭">
+                        <button type="button" class="close" data-dismiss="toast" aria-label="Close">
                             <span aria-hidden="true">&times;</span>
                         </button>
                     </div>
@@ -926,7 +926,7 @@
             window.sysAlert(message, type);
         };
         window.confirmSignOut = function(e) {
-            if (window.__z2yDirty && !window.confirm('有未保存的修改，退出登录将丢失。确定退出？\nUnsaved changes will be lost. Sign out anyway?')) {
+            if (window.__z2yDirty && !window.confirm('Unsaved changes will be lost. Sign out anyway?')) {
                 e.preventDefault(); return false;
             }
             return true;
@@ -937,7 +937,7 @@
             const level = options.level || 'danger';
             $('#sysConfirmMessage').text(message);
             const $btn = $('#sysConfirmBtn');
-            $btn.text(options.confirmText || (level === 'danger' ? 'Confirm 确认' : 'Continue 继续'));
+            $btn.text(options.confirmText || (level === 'danger' ? 'Confirm' : 'Continue'));
             $btn.removeClass('btn-danger btn-warning btn-primary')
                 .addClass(level === 'danger' ? 'btn-danger' : (level === 'warning' ? 'btn-warning' : 'btn-primary'));
             $('#sysConfirmIcon').attr('class', 'bi ' + (level === 'danger' ? 'bi-exclamation-triangle-fill text-danger' : (level === 'warning' ? 'bi-exclamation-circle-fill text-warning' : 'bi-info-circle-fill text-info')))
@@ -979,7 +979,7 @@
             $('#sysPromptModal').one('shown.bs.modal', function() { $('#sysPromptInput').focus().select(); });
             const submit = function() {
                 const val = $('#sysPromptInput').val();
-                if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').focus(); window.sysAlert('请输入内容，不能为空。', 'warning'); return; }
+                if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').focus(); window.sysAlert('Please enter a value.', 'warning'); return; }
                 $('#sysPromptModal').modal('hide');
                 if (callback) setTimeout(() => callback(val), 60);
             };
@@ -1036,7 +1036,7 @@
                 return;
             }
             if (newPassword === oldPassword) {
-                alertBox.text('新密码不能与当前密码相同。New password must differ from current.').show();
+                alertBox.text('New password must differ from current.').show();
                 $('#self-new-pw').focus();
                 return;
             }
@@ -1065,7 +1065,7 @@
                     $('#self-old-pw, #self-new-pw, #self-confirm-pw').val('');
                     $('#selfChangePasswordModal').modal('hide');
                     if (window.sysAlert) {
-                        window.sysAlert('密码已更新，下次登录请使用新密码。Password updated; use the new password next login.', 'success');
+                        window.sysAlert('Password updated; use the new password next login.', 'success');
                     }
                 } else if (resp.status === 401) {
                     alertBox.html('Authentication required. Please <a href="/login" class="alert-link text-warning font-weight-bold">sign in</a>.').show();

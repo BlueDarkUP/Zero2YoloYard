@@ -270,7 +270,7 @@
                             <span id="disk-percent-text">0%</span>
                         </div>
                         <div class="progress" style="height: 6px;">
-                            <div id="disk-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="磁盘已用比例" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
+                            <div id="disk-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="Disk usage percentage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
                         </div>
                     </div>
                 </div>
@@ -285,7 +285,7 @@
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
                             <div class="font-weight-bold">Enable Domestic Mirror Acceleration (HF-Mirror / GH-Fast)</div>
-                            <div class="text-muted small">Automatically routes checkpoint weights via high-speed mirrors with automatic official fallback. 中国大陆用户强烈推荐开启（HF-Mirror / GH-Fast，失败自动回退官方源）。</div>
+                            <div class="text-muted small">Automatically routes checkpoint weights via high-speed mirrors with automatic official fallback.</div>
                         </div>
                         <div class="custom-control custom-switch ml-3">
                             <input type="checkbox" class="custom-control-input" id="wizard-use-mirror" checked>
@@ -330,11 +330,11 @@
                 <div class="col-md-6 col-lg-3 mb-3">
                     <div class="preset-card selected" data-preset="balanced" tabindex="0" role="radio" aria-checked="true">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-warning">建议 8G+ VRAM*</span>
+                            <span class="preset-badge badge-warning">Rec. 8G+ VRAM*</span>
                             <i class="bi bi-check-circle-fill text-warning font-size-lg preset-check"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Balanced (Recommended)</h6>
-                        <p class="text-muted small mb-2">Fast point-clicks and open vocabulary. *GKDT-L(~6.3GB)+LocateAnything-3B+SAM3 同时加载显存需求高，6G 卡请关 Pose 或 SAM3。</p>
+                        <p class="text-muted small mb-2">Fast point-clicks and open vocabulary. *Loading GKDT-L (~6.3GB) + LocateAnything-3B + SAM3 together requires high VRAM; on 6GB GPUs disable Pose or SAM3.</p>
                         <div class="font-monospace small text-muted border-top border-theme pt-2">
                             • SAM: Small<br>
                             • SAM 3: On (Retrieval)<br>
@@ -375,7 +375,7 @@
                             • SAM: Large<br>
                             • Pose: GKDT-H<br>
                             • CLIP: ViT-L/14<br>
-                            • Res: Native (原始分辨率)
+                            • Res: Native
                         </div>
                     </div>
                 </div>
@@ -516,7 +516,7 @@
                         <div class="form-group col-md-4">
                             <label class="font-weight-bold small text-muted" for="wizard-extraction-mode">FRAME EXTRACTION STRATEGY</label>
                             <select id="wizard-extraction-mode" class="form-control custom-select">
-                                <option value="all" selected>EXTRACT ALL FRAMES (1:1 NATIVE) 抽全部帧（占磁盘，长视频慎选）</option>
+                                <option value="all" selected>EXTRACT ALL FRAMES (1:1 NATIVE) (uses disk; caution on long videos)</option>
                                 <option value="fps_1">1 FRAME PER SECOND (1 FPS)</option>
                                 <option value="fps_2">2 FRAMES PER SECOND (2 FPS)</option>
                                 <option value="fps_5">5 FRAMES PER SECOND (5 FPS)</option>
@@ -564,14 +564,14 @@
                             <label class="font-weight-bold small text-muted">SPEEDRUN MODE (AUTO-NEXT)</label>
                             <div class="custom-control custom-switch mt-2">
                                 <input type="checkbox" class="custom-control-input" id="wizard-speedrun">
-                                <label class="custom-control-label font-monospace text-warning" for="wizard-speedrun">AUTO ADVANCE ON TAGGING 打标后自动下一帧</label>
+                                <label class="custom-control-label font-monospace text-warning" for="wizard-speedrun">AUTO ADVANCE ON TAGGING</label>
                             </div>
                         </div>
                         <div class="form-group col-md-4">
                             <label class="font-weight-bold small text-muted">NAVIGATION AUTO-SAVE</label>
                             <div class="custom-control custom-switch mt-2">
                                 <input type="checkbox" class="custom-control-input" id="wizard-autosave" checked>
-                                <label class="custom-control-label font-monospace" for="wizard-autosave">SAVE ON FRAME NAVIGATE 切帧自动保存（推荐开，关掉切帧会丢未保存标注）</label>
+                                <label class="custom-control-label font-monospace" for="wizard-autosave">SAVE ON FRAME NAVIGATE (recommended)</label>
                             </div>
                         </div>
                     </div>
@@ -630,9 +630,9 @@
                             <tr><td class="text-muted pl-4">MAX_RESOLUTION:</td><td class="font-weight-bold" id="rev-maxres">1080p</td></tr>
                             <tr><td class="text-muted pl-4">POSE / CLS:</td><td class="font-weight-bold" id="rev-posecls">ON / ON</td></tr>
                             <tr><td class="text-muted pl-4">DEFAULT_TOOL:</td><td class="font-weight-bold" id="rev-tool">MANUAL</td></tr>
-                            <tr><td class="text-muted pl-4">AUTOSAVE 切帧保存:</td><td class="font-weight-bold" id="rev-autosave">ON</td></tr>
-                            <tr><td class="text-muted pl-4">SPEEDRUN 自动下一帧:</td><td class="font-weight-bold" id="rev-speedrun">OFF</td></tr>
-                            <tr><td class="text-muted pl-4">MIRROR 镜像加速:</td><td class="font-weight-bold" id="rev-mirror">ON</td></tr>
+                            <tr><td class="text-muted pl-4">AUTOSAVE:</td><td class="font-weight-bold" id="rev-autosave">ON</td></tr>
+                            <tr><td class="text-muted pl-4">SPEEDRUN:</td><td class="font-weight-bold" id="rev-speedrun">OFF</td></tr>
+                            <tr><td class="text-muted pl-4">MIRROR:</td><td class="font-weight-bold" id="rev-mirror">ON</td></tr>
                             <tr><td class="text-muted pl-4">ZIP_COMPRESSION:</td><td class="font-weight-bold" id="rev-zip">STANDARD</td></tr>
                         </tbody>
                     </table>
@@ -641,7 +641,7 @@
 
             <div class="alert alert-info rounded-0 small font-monospace">
                 <i class="bi bi-info-circle-fill mr-1"></i>
-                设置将保存到 <code>settings.json</code>，之后可在主界面 Config 页随时修改。提交只是保存设置，不会立即下载模型。
+                Settings will be saved to <code>settings.json</code> and can be changed later on the Config page. Submitting only saves settings and does not download models immediately.
             </div>
 
             <div class="d-flex justify-content-between align-items-center mt-4">
@@ -773,7 +773,7 @@ $(document).ready(function() {
                 $('#disk-progress-bar').removeClass('bg-info bg-danger').addClass('bg-warning');
             }
         } else {
-            $('#hw-disk').text('UNKNOWN 未知');
+            $('#hw-disk').text('UNKNOWN');
         }
 
         // Populate CUDA devices
@@ -805,10 +805,10 @@ $(document).ready(function() {
         if (!userTouchedPreset) {
             selectPresetCard($(`.preset-card[data-preset="${recommendedPreset}"]`), false);
         } else if (recommendedPreset !== selectedPreset) {
-            window.sysAlert && window.sysAlert('硬件探测推荐 ' + recommendedPreset.toUpperCase() + ' 档，你已手动选择，未覆盖你的选择。', 'info');
+            window.sysAlert && window.sysAlert('Hardware detection recommends ' + recommendedPreset.toUpperCase() + '. Your manual selection was kept.', 'info');
         }
     }).fail(function() {
-        $('#hardware-loading').html('<div class="text-warning">硬件探测失败，请手动选择下面的预设档位。Hardware detection failed — please choose a preset manually.</div>');
+        $('#hardware-loading').html('<div class="text-warning">Hardware detection failed — please choose a preset manually.</div>');
     });
 
     function updateReviewTable() {
@@ -824,31 +824,31 @@ $(document).ready(function() {
         $('#rev-maxres').text($('#wizard-max-resolution option:selected').text());
         $('#rev-posecls').text(($('#wizard-pose-model').val() === 'on' ? 'ON' : 'OFF') + ' / ' + ($('#wizard-cls-model').val() === 'on' ? 'ON' : 'OFF'));
         $('#rev-tool').text($('#wizard-annotation-mode option:selected').text());
-        $('#rev-autosave').text($('#wizard-autosave').is(':checked') ? 'ON' : 'OFF（切帧丢未保存标注！）');
+        $('#rev-autosave').text($('#wizard-autosave').is(':checked') ? 'ON' : 'OFF (unsaved edits lost on frame change!)');
         $('#rev-speedrun').text($('#wizard-speedrun').is(':checked') ? 'ON' : 'OFF');
         $('#rev-mirror').text($('#wizard-use-mirror').is(':checked') ? 'ON' : 'OFF');
         $('#rev-zip').text($('#wizard-zip-compression option:selected').text());
         // Preset label must not lie after manual tweaks.
         const p = PRESETS[selectedPreset];
         const diverged = p && ($('#wizard-sam-model').val() !== p.sam_model || $('#wizard-max-resolution').val() !== p.max_res || $('#wizard-feature-extractor').val() !== p.feature_extractor);
-        $('#rev-preset').text(selectedPreset.toUpperCase() + (diverged ? '（已手动修改）' : ''));
+        $('#rev-preset').text(selectedPreset.toUpperCase() + (diverged ? ' (modified)' : ''));
     }
 
     // Switch state labels flip with the toggle.
     $('.custom-control-input[type=checkbox]').each(function() {
         const $label = $('label[for="' + this.id + '"]');
         const base = $label.text().replace(/\s*(ENABLED|DISABLED)\s*$/, '');
-        const sync = () => $label.text(base + ' — ' + (this.checked ? 'ENABLED 已开' : 'DISABLED 已关'));
+        const sync = () => $label.text(base + ' — ' + (this.checked ? 'ENABLED' : 'DISABLED'));
         $(this).on('change', sync); sync();
     });
     // Incompatible combos: CPU-only + GKDT-H, SAM off + SAM default tool.
     function checkCombos() {
         const cpu = $('#wizard-gpu-device').val() === 'cpu';
         const gkdtH = String($('#wizard-gkdt-model-type').val()).indexOf('GKDT-H') === 0;
-        if (cpu && gkdtH) window.sysAlert && window.sysAlert('CPU_ONLY 与 GKDT-H（~12.9GB）组合极慢，建议改 GKDT-L 或关 Pose。', 'warning');
+        if (cpu && gkdtH) window.sysAlert && window.sysAlert('CPU_ONLY with GKDT-H (~12.9GB) is very slow. Consider GKDT-L or disabling Pose.', 'warning');
         if ($('#wizard-sam-model').val() === 'none' && $('#wizard-annotation-mode').val() === 'sam') {
             $('#wizard-annotation-mode').val('manual');
-            window.sysAlert && window.sysAlert('SAM 已禁用，默认工具已改回手动绘制。', 'warning');
+            window.sysAlert && window.sysAlert('SAM disabled; default tool switched back to manual draw.', 'warning');
         }
         const poseOff = $('#wizard-pose-model').val() !== 'on';
         $('#wizard-gkdt-model-type, #wizard-gkdt-detector').prop('disabled', poseOff);
@@ -893,7 +893,7 @@ $(document).ready(function() {
         e.preventDefault();
         const $btn = $('#btn-complete-setup');
         if (submitting) return; submitting = true;
-        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> 保存设置中 Saving settings...');
+        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Saving settings...');
         $('.btn-prev, .btn-next, .step-indicator').prop('disabled', true);
 
         const samVal = $('#wizard-sam-model').val();
@@ -936,7 +936,7 @@ $(document).ready(function() {
             success: function(res) {
                 if (res.success) {
                     try { sessionStorage.removeItem('z2y_setup_draft'); } catch (e) {}
-                    window.sysAlert && window.sysAlert('设置已保存，正在进入主界面。Settings saved.', 'success');
+                    window.sysAlert && window.sysAlert('Settings saved.', 'success');
                     setTimeout(() => { window.location.href = '/'; }, 900);
                 } else {
                     window.sysAlert('Error saving setup: ' + (res.message || 'Unknown error'), 'error');

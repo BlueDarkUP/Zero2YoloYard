@@ -25,12 +25,12 @@ class TestGlobalLayout(unittest.TestCase):
     def test_login_autofocus_caps(self):
         self.assertIn('autofocus', self.login); self.assertIn('CapsLock', self.login)
     def test_lang_zh(self):
-        self.assertIn('lang="zh-CN"', self.layout)
+        self.assertIn('lang="en"', self.layout)
 
 class TestSetup(unittest.TestCase):
     @classmethod
     def setUpClass(cls): cls.s=read('templates/setup.html')
-    def test_hardware_fail_branch(self): self.assertIn('硬件探测失败',self.s)
+    def test_hardware_fail_branch(self): self.assertIn('Hardware detection failed',self.s)
     def test_no_auto_override_user_preset(self): self.assertIn('userTouchedPreset',self.s)
     def test_preset_copy_matches_params(self):
         self.assertIn('Res: 720p',self.s); self.assertNotIn('Workers:',self.s)
@@ -45,7 +45,7 @@ class TestRoot(unittest.TestCase):
     def setUpClass(cls): cls.s=read('templates/root.html')
     def test_settings_load_guard(self): self.assertIn('settingsLoaded',self.s)
     def test_class_colors_guard(self): self.assertIn('classColorsLoaded',self.s)
-    def test_restore_confirm(self): self.assertIn('确认恢复备份',self.s)
+    def test_restore_confirm(self): self.assertIn('Confirm restore',self.s)
     def test_import_default_merge(self): self.assertNotIn('value="replace" selected',self.s)
     def test_no_ghost_users(self): self.assertNotIn('<option value="annotator">annotator</option>',self.s)
     def test_qa_yield_not_fake100(self): self.assertNotIn('pass_rate || 100',self.s)

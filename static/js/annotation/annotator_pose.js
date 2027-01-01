@@ -103,11 +103,11 @@ class PoseAnnotator {
             data: JSON.stringify({ label: label, schema: schemaData, video_uuid: this.core.videoUuid }),
             success: function(res) {
                 if (!res.success) {
-                    console.warn("Failed to persist keypoint schema:", res.message); if (window.sysAlert) sysAlert("关键点 schema 保存失败：" + (res.message||""), "error");
+                    console.warn("Failed to persist keypoint schema:", res.message); if (window.sysAlert) sysAlert("Failed to save keypoint schema: " + (res.message||""), "error");
                 }
             },
             error: function(xhr, status, err) {
-                console.warn("Failed to persist keypoint schema:", err); if (window.sysAlert) sysAlert("关键点 schema 保存失败，请重试。", "error");
+                console.warn("Failed to persist keypoint schema:", err); if (window.sysAlert) sysAlert("Failed to save keypoint schema. Please retry.", "error");
             }
         });
     }

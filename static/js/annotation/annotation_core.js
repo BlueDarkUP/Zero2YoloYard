@@ -332,7 +332,7 @@ class AnnotationCore {
             ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
         }
         const badge = document.getElementById('save-state-badge');
-        if (badge) { badge.textContent = '加载中…'; badge.className = 'badge badge-secondary ml-2'; }
+        if (badge) { badge.textContent = 'Loading...'; badge.className = 'badge badge-secondary ml-2'; }
         this.selectedObjectId = null;
         this.history = [];
         this.historyIndex = -1;
