@@ -626,7 +626,12 @@ def label_video():
     if not task_uuid and video_uuid:
         tasks = database.get_tasks_for_video(video_uuid)
         if tasks:
-            task_uuid = tasks[0]['task_uuid']
+            # Quick entry: prefer a task assigned to me over silently
+            # entering the newest task (possibly someone else's slice).
+            _me = get_current_user()
+            current_username = (_me or {}).get('username', '')
+            mine = [t for t in tasks if t.get('assigned_to') == current_username]
+            task_uuid = (mine[0] if mine else tasks[0])['task_uuid']
         else:
             video = database.get_video_entity(video_uuid)
             if video:

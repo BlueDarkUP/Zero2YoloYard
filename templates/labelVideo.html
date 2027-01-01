@@ -570,10 +570,10 @@
                     <i class="bi bi-send-check mr-1"></i> SUBMIT QA
                 </button>
                 {% if current_user and current_user.role in ['admin', 'reviewer'] %}
-                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="Only pending-review tasks can be approved"{% else %}title="Certify and approve this task"{% endif %}>
+                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" title="Approve (prompts to submit first if not yet submitted)">
                     <i class="bi bi-check2"></i> APPROVE
                 </button>
-                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" {% if not (task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED') %}disabled title="Only pending-review tasks can be rejected"{% else %}title="Reject and return with feedback"{% endif %}>
+                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" title="Reject (prompts to submit first if not yet submitted)">
                     <i class="bi bi-x"></i> REJECT
                 </button>
                 {% endif %}
@@ -1496,6 +1496,11 @@
             if (typeof showToast === 'function') {
                 showToast(newState ? '⚡ SPEEDRUN MODE: ENABLED (Auto-next on tag)' : '⏸️ SPEEDRUN MODE: DISABLED', 2000);
             }
+            {% if not (current_user and current_user.role == 'admin') %}
+            // Non-admin: speedrun applies locally this session only;
+            // POST /api/settings is admin-only and would 403+rollback.
+            return;
+            {% endif %}
             $.ajax({
                 url: '/api/settings', type: 'POST', contentType: 'application/json',
                 data: JSON.stringify({ speedrun_auto_next: newState }),
@@ -4530,6 +4535,11 @@
 
     async function qaDecisionCurrentTask(decision) {
         const taskUuid = "{{ task_entity.task_uuid }}";
+        const _reviewStatus = "{{ task_entity.review_status }}", _taskStatus = "{{ task_entity.status }}";
+        if (_reviewStatus === 'APPROVED' || _taskStatus === 'COMPLETED') { window.sysAlert('Task is already approved and finalized.', 'info'); return; }
+        if (!(_reviewStatus === 'PENDING_REVIEW' || _taskStatus === 'SUBMITTED')) {
+            window.sysAlert('Task has not been submitted for review yet. Click SUBMIT QA first, then click APPROVE/REJECT.', 'warning'); return;
+        }
         let notes = "";
         if (decision === 'REJECTED') {
             notes = prompt("Rejection reason (required):", "");

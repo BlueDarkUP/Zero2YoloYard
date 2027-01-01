@@ -2500,12 +2500,12 @@
                         </td>
                         <td class="text-right">
                             <div class="btn-group btn-group-sm">
-                                <a href="/labelVideo?task_uuid=${t.task_uuid}" class="btn btn-xs btn-outline-primary" title="Launch Labeling Studio">
+                                <a href="/labelVideo?task_uuid=${t.task_uuid}" class="btn btn-xs btn-outline-primary" title="Open labeling page">
                                     <i class="bi bi-box-arrow-up-right"></i> Open
                                 </a>
                                 ${(t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
                                   ? `<button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
-                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" disabled title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`}
+                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`}
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
                                 </button>
@@ -3047,10 +3047,10 @@
                         const isReady = video.status === 'READY';
                         let actions = '';
                         if (isReady) {
-                            actions += `<a class="btn btn-sm btn-primary btn-annotate-video mr-1" href="/labelVideo?video_uuid=${video.video_uuid}" title="Annotate"><i class="bi bi-pencil-square"></i> Annotate</a>`;
+                            actions += `<a class="btn btn-sm btn-primary btn-annotate-video mr-1" href="/labelVideo?video_uuid=${video.video_uuid}" title="Quick Annotate: opens labeling page (prefers your assigned task; creates a full-frame task if none exist)"><i class="bi bi-pencil-square"></i> Quick Annotate</a>`;
                             actions += `<button class="btn btn-sm btn-outline-info btn-import-frames mr-1" data-uuid="${video.video_uuid}" title="IMPORT FRAMES" aria-label="Import frames"><i class="bi bi-images"></i></button>`;
                             actions += `<button class="btn btn-sm btn-outline-warning btn-pre-annotate mr-1" data-uuid="${video.video_uuid}" data-frame-count="${video.frame_count}" data-labeled-count="${video.labeled_frame_count}" title="AUTO-LABEL" aria-label="Auto-label"><i class="bi bi-robot"></i></button>`;
-                            actions += `<button class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${escapeHtml(video.description)}" data-framecount="${video.frame_count}" title="TASKS" aria-label="Tasks"><i class="bi bi-list-check"></i></button>`;
+                            actions += `<button class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${escapeHtml(video.description)}" data-framecount="${video.frame_count}" title="Tasks / Assign: assign frame slices and run submit/review workflow" aria-label="Tasks / Assign"><i class="bi bi-list-check"></i> Tasks/Assign</button>`;
                         } else {
                             actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready (${escapeHtml(video.status)})"><i class="bi bi-pencil-square"></i> Annotate</button>`;
                             actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready"><i class="bi bi-images"></i></button>`;
@@ -3189,6 +3189,13 @@
         window.refreshVideos = refreshVideos; window.refreshDatasets = refreshDatasets; window.refreshModels = refreshModels;
 
         function loadSettings() {
+            if (CURRENT_ROLE !== 'admin') {
+                // Settings are admin-only on the backend; non-admins get a
+                // quiet read-only state instead of a scary 403 SYS_ERROR.
+                $('#btn-save-settings').prop('disabled', true).attr('title', 'Settings are admin-only');
+                $('#settings-save-hint').text('Settings are admin-only (read-only for this account)');
+                return;
+            }
             $('#btn-save-settings').prop('disabled', true).attr('title', 'Loading settings...');
             $.get('/api/settings', function(data) {
                 if (data.success) {
@@ -3284,10 +3291,12 @@
                     $('#use-mirror-switch').prop('checked', s.use_mirror_acceleration !== false);
 
                     loadClassColorManager();
+                    setSettingsDirty(false); // fill triggers input events; not user edits
                 } else {
                     window.sysAlert('Failed to load settings; saving disabled to prevent overwriting config: ' + (data.message || ''), 'error');
                 }
             }).fail(function(xhr) {
+                if (xhr.status === 403) { $('#settings-save-hint').text('Settings are admin-only (read-only for this account)'); return; }
                 window.sysAlert('Failed to load settings (HTTP ' + xhr.status + '); saving disabled. Please refresh.', 'error');
                 $('#settings-save-hint').text('⚠ Settings not loaded; saving disabled');
             });
@@ -3858,7 +3867,7 @@
                                 <td class="align-middle font-monospace">${task.start_frame} - ${task.end_frame}</td>
                                 <td class="align-middle text-muted small">${escapeHtml(task.description || '-')}</td>
                                 <td class="align-middle text-right">
-                                    <a href="/labelVideo?task_uuid=${task.task_uuid}" class="btn btn-sm btn-primary" title="EXECUTE"><i class="bi bi-pencil-square"></i></a>
+                                    <a href="/labelVideo?task_uuid=${task.task_uuid}" class="btn btn-sm btn-primary" title="Open this task (frame range & assignee shown in row)"><i class="bi bi-pencil-square"></i> Open Task</a>
                                     <button class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>
                                 </td>
                             </tr>`;

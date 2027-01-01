@@ -2227,9 +2227,12 @@ def review_task(task_uuid, operator, decision, notes=None):
             raise ValueError("Task is already approved and finalized.")
         if curr_status != 'SUBMITTED' and curr_review != 'PENDING_REVIEW':
             raise ValueError("Task must be submitted for review before it can be approved or rejected.")
-        if assigned_to and operator == assigned_to:
-            raise PermissionError("Self-review is not allowed.")
         op_row = conn.execute(text("SELECT role FROM users WHERE username = :u"), {"u": operator}).fetchone()
+        op_role = op_row[0] if op_row else None
+        # Admin may review own task (single-user installs would otherwise
+        # deadlock: implicit quick-annotate tasks are assigned to admin).
+        if assigned_to and operator == assigned_to and op_role != 'admin':
+            raise PermissionError("Self-review is not allowed. Ask another reviewer or use an admin account.")
         if op_row and op_row[0] not in ('admin', 'reviewer'):
             raise PermissionError("Only reviewers or admins can review tasks.")
 
