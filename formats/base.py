@@ -151,6 +151,74 @@ def image_size(path: Optional[str]) -> Tuple[int, int]:
         return 0, 0
 
 
+def resolve_export_ext(options: Optional[Dict[str, Any]] = None) -> str:
+    """Return the configured export image extension ('.jpg'/'.png'/'.webp').
+
+    Delegates to exporters.base.export_image_extension (explicit option,
+    then nested export_options, then the saved setting) via a lazy import so
+    importing formats alone does not pull in the exporters package.  Falls
+    back to parsing the options dict directly if exporters is unavailable.
+    """
+    try:
+        from exporters.base import export_image_extension
+        return export_image_extension(options)
+    except Exception:
+        fmt = None
+        if isinstance(options, dict):
+            fmt = options.get("export_image_format")
+            if not fmt and isinstance(options.get("export_options"), dict):
+                fmt = options["export_options"].get("export_image_format")
+        fmt = str(fmt or "jpg").lower().lstrip(".")
+        return "." + (fmt if fmt in ("jpg", "png", "webp") else "jpg")
+
+
+def copy_image_as(src: str, dst: str) -> None:
+    """Copy src to dst, transcoding when the extension implies another format.
+
+    The destination extension is authoritative: a '.png' dst always holds
+    real PNG bytes, never copied JPEG bytes under a PNG name.
+    """
+    try:
+        from exporters.base import copy_export_image
+    except Exception:
+        copy_export_image = None
+    if copy_export_image is not None:
+        try:
+            copy_export_image(src, dst)
+            return
+        except Exception:
+            # copy_export_image transcodes via cv2; in an environment
+            # without it, fall through to the Pillow path below instead of
+            # failing an otherwise plain format conversion.
+            if os.path.exists(dst):
+                os.remove(dst)
+    src_ext = os.path.splitext(src)[1].lower()
+    dst_ext = os.path.splitext(dst)[1].lower()
+    if src_ext == dst_ext or (src_ext in (".jpg", ".jpeg") and dst_ext in (".jpg", ".jpeg")):
+        import shutil
+        shutil.copy2(src, dst)
+        return
+    from PIL import Image
+    with Image.open(src) as img:
+        if dst_ext in (".jpg", ".jpeg") and img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.save(dst)
+
+
+def warn_locked_image_format(exporter: Any, options: Optional[Dict[str, Any]],
+                             locked_ext: str, format_name: str) -> None:
+    """Record a warning when a spec-locked format ignores the image setting."""
+    wanted = resolve_export_ext(options)
+    if wanted != locked_ext:
+        warnings = getattr(exporter, "last_warnings", None)
+        if warnings is None:
+            warnings = exporter.last_warnings = []
+        warnings.append(
+            f"{format_name} always exports images as {locked_ext} per its "
+            f"specification; the export image format setting ({wanted}) was ignored."
+        )
+
+
 class BaseImporter(ABC):
     key: str = ""
     display_name: str = ""

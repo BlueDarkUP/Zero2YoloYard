@@ -1267,6 +1267,9 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         for vu in video_uuids:
             attribute_schemas.update(database.get_all_class_attribute_schemas(video_uuid=vu))
 
+        export_image_format = (export_options.get('export_image_format')
+                               if export_options.get('export_image_format') in ('jpg', 'png', 'webp')
+                               else settings_manager.load_settings().get('export_image_format', 'jpg'))
         try:
             exporter = ExporterRegistry.get(export_format)
         except ValueError:
@@ -1284,7 +1287,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                     augmentation_options=augmentation_options,
                     export_options=export_options,
                     multilabel_strategy=export_options.get('multilabel_strategy', 'first'),
-                    export_image_format=(export_options.get('export_image_format') if export_options.get('export_image_format') in ('jpg', 'png', 'webp') else settings_manager.load_settings().get('export_image_format', 'jpg'))
+                    export_image_format=export_image_format
                 )
             finally:
                 export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
@@ -1303,6 +1306,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                     test_percent=test_percent,
                     augmentation_options=augmentation_options,
                     export_options=export_options,
+                    export_image_format=export_image_format,
                     attribute_schemas=attribute_schemas,
                     annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
                 )

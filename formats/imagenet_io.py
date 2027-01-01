@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    resolve_export_ext,
     ImportBundle,
     ImportedFrame,
     ImportedSequence,
@@ -179,6 +181,7 @@ class ImageNetExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         from .base import is_multi_video, unique_frame_stem
         save_media = bool(options.get("save_media", True))
         os.makedirs(export_dir, exist_ok=True)
@@ -203,11 +206,11 @@ class ImageNetExporter(BaseFormatExporter):
                 except Exception:
                     image_path = None
             if image_path and os.path.exists(image_path):
-                ext = os.path.splitext(image_path)[1].lower() or ".jpg"
+                ext = resolve_export_ext(options)
                 stem = unique_frame_stem(frame_info, idx, multi_video=multi, pad=8, prefix="")
                 dest = _safe_join_under(target_dir, f"{stem}{ext}")
                 if not os.path.exists(dest):
-                    shutil.copy2(image_path, dest)
+                    copy_image_as(image_path, dest)
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
 
@@ -219,6 +222,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         from .base import is_multi_video, unique_frame_stem
         save_media = bool(options.get("save_media", True))
         images_dir = _safe_join_under(export_dir, "images")
@@ -241,9 +245,12 @@ class ImageNetTxtExporter(BaseFormatExporter):
                 except Exception:
                     image_path = None
             stem = unique_frame_stem(frame_info, idx, multi_video=multi, pad=8, prefix="")
-            rel = f"images/{stem}.jpg"
+            ext = resolve_export_ext(options)
+            rel = f"images/{stem}{ext}"
             if save_media and image_path and os.path.exists(image_path):
-                shutil.copy2(image_path, _safe_join_under(export_dir, "images", f"{stem}.jpg"))
+                dest = _safe_join_under(export_dir, "images", f"{stem}{ext}")
+                if not os.path.exists(dest):
+                    copy_image_as(image_path, dest)
             lines.append(f"{rel} {cls}")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))

@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -185,6 +187,8 @@ class MotExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
+        warn_locked_image_format(self, options, ".jpg", "MOTChallenge")
         os.makedirs(os.path.join(export_dir, "gt"), exist_ok=True)
         os.makedirs(os.path.join(export_dir, "img1"), exist_ok=True)
         save_media = bool(options.get("save_media", True))
@@ -230,9 +234,11 @@ class MotExporter(BaseFormatExporter):
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
+                    # MOT img1 is JPEG by specification (seqinfo imExt=.jpg):
+                    # transcode for real instead of copying other bytes in.
                     dest = os.path.join(export_dir, "img1", f"{out_frame_num + 1:06d}.jpg")
                     if not os.path.exists(dest):
-                        shutil.copy2(image_path, dest)
+                        copy_image_as(image_path, dest)
         rows.sort(key=lambda r: (r[0], r[1]))
         with open(os.path.join(export_dir, "gt", "gt.txt"), "w", encoding="utf-8", newline="") as fh:
             writer = csv.writer(fh)

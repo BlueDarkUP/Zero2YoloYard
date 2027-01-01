@@ -426,6 +426,168 @@ def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     return []
 
 
+def _parse_ring(points: Any) -> Optional[List[Tuple[float, float]]]:
+    """Parse a point ring into finite (x, y) tuples, or None if malformed."""
+    if not isinstance(points, (list, tuple)):
+        return None
+    ring = []
+    for point in points:
+        if isinstance(point, dict):
+            raw = (point.get("x"), point.get("y"))
+        elif isinstance(point, (list, tuple)) and len(point) >= 2:
+            raw = (point[0], point[1])
+        else:
+            return None
+        if any(isinstance(v, bool) for v in raw):
+            return None
+        try:
+            x, y = float(raw[0]), float(raw[1])
+        except (TypeError, ValueError):
+            return None
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        ring.append((x, y))
+    return ring
+
+
+def _clean_ring(ring: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """Drop consecutive duplicates and a repeated closing point.
+
+    Historical rings may carry either; they do not change the shape, so
+    validation judges the effective ring instead of rejecting on sight.
+    """
+    cleaned = []
+    for point in ring:
+        if not cleaned or point != cleaned[-1]:
+            cleaned.append(point)
+    if len(cleaned) > 1 and cleaned[0] == cleaned[-1]:
+        cleaned.pop()
+    return cleaned
+
+
+def _ring_is_degenerate(ring: List[Tuple[float, float]]) -> bool:
+    """True when the ring encloses (numerically) zero area."""
+    if len(ring) < 3:
+        return True
+    area2 = 0.0
+    for i in range(len(ring)):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % len(ring)]
+        area2 += x1 * y2 - x2 * y1
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    diag2 = (max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2
+    return abs(area2) <= 1e-9 * max(1.0, diag2)
+
+
+def _hull_area_is_degenerate(points: List[Tuple[float, float]]) -> bool:
+    """True when the points' convex hull encloses (numerically) zero area.
+
+    Order-independent, unlike shoelace on the stored sequence: cuboid/OBB
+    corner order varies by producer (CVAT front face vs KITTI projection
+    loops), and a crossed ordering would cancel real area.
+    """
+    unique = sorted(set(points))
+    if len(unique) < 3:
+        return True
+
+    def _cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower = []
+    for point in unique:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], point) <= 0:
+            lower.pop()
+        lower.append(point)
+    upper = []
+    for point in reversed(unique):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], point) <= 0:
+            upper.pop()
+        upper.append(point)
+    hull = lower[:-1] + upper[:-1]
+    if len(hull) < 3:
+        return True
+    area2 = 0.0
+    for i in range(len(hull)):
+        x1, y1 = hull[i]
+        x2, y2 = hull[(i + 1) % len(hull)]
+        area2 += x1 * y2 - x2 * y1
+    xs = [p[0] for p in unique]
+    ys = [p[1] for p in unique]
+    diag2 = (max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2
+    return abs(area2) <= 1e-9 * max(1.0, diag2)
+
+
+def _orientation(a, b, c) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _segments_intersect(p1, p2, p3, p4) -> bool:
+    eps = 1e-9
+    d1 = _orientation(p3, p4, p1)
+    d2 = _orientation(p3, p4, p2)
+    d3 = _orientation(p1, p2, p3)
+    d4 = _orientation(p1, p2, p4)
+    if ((d1 > eps and d2 < -eps) or (d1 < -eps and d2 > eps)) and \
+            ((d3 > eps and d4 < -eps) or (d3 < -eps and d4 > eps)):
+        return True
+
+    def _on_segment(a, b, c) -> bool:  # b collinear with a-c: within bounds?
+        return (min(a[0], c[0]) - eps <= b[0] <= max(a[0], c[0]) + eps and
+                min(a[1], c[1]) - eps <= b[1] <= max(a[1], c[1]) + eps)
+
+    return ((abs(d1) <= eps and _on_segment(p3, p1, p4)) or
+            (abs(d2) <= eps and _on_segment(p3, p2, p4)) or
+            (abs(d3) <= eps and _on_segment(p1, p3, p2)) or
+            (abs(d4) <= eps and _on_segment(p1, p4, p2)))
+
+
+def _ring_self_intersects(ring: List[Tuple[float, float]]) -> bool:
+    n = len(ring)
+    segments = [(ring[i], ring[(i + 1) % n]) for i in range(n)]
+    boxes = [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+             for a, b in segments]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if j == i + 1 or (i == 0 and j == n - 1):
+                continue  # adjacent segments legitimately share a vertex
+            bi, bj = boxes[i], boxes[j]
+            if bi[2] < bj[0] or bj[2] < bi[0] or bi[3] < bj[1] or bj[3] < bi[1]:
+                continue
+            if _segments_intersect(segments[i][0], segments[i][1],
+                                   segments[j][0], segments[j][1]):
+                return True
+    return False
+
+
+def _validate_holes(holes: Any) -> List[str]:
+    """Structural hole validation: the minimum safe set.
+
+    Rejects only what is unambiguously broken (not a list of rings, a ring
+    with fewer than 3 effective points, non-finite/non-numeric coordinates,
+    zero area, self-intersection).  Relations between a hole and the outer
+    ring (or other holes) are deliberately not checked: historical frames
+    may carry such holes, and rejecting them would make the whole frame
+    unsavable instead of letting the user repair the shape.
+    """
+    errors = []
+    if not isinstance(holes, (list, tuple)):
+        return ["holes must be a list of point rings"]
+    for index, hole in enumerate(holes):
+        ring = _parse_ring(hole)
+        if ring is None:
+            errors.append(f"hole {index} must be a list of finite numeric points")
+            continue
+        ring = _clean_ring(ring)
+        if len(ring) < 3:
+            errors.append(f"hole {index} requires at least 3 points")
+        elif _ring_self_intersects(ring):
+            errors.append(f"hole {index} must not self-intersect")
+        elif _ring_is_degenerate(ring):
+            errors.append(f"hole {index} must have positive area")
+    return errors
+
+
 class AnnotationObject:
     def __init__(self, id: str, type: str, label: str, bbox: Optional[List[float]] = None,
                  points: Optional[List[List[float]]] = None, polygon: Optional[List[List[float]]] = None,
@@ -630,6 +792,8 @@ class AnnotationObject:
         elif t == "polygon":
             if not self.points or len(self.points) < 3:
                 errors.append("polygon requires at least 3 points")
+            if self.holes is not None and self.holes != []:
+                errors.extend(_validate_holes(self.holes))
         elif t == "polyline":
             if not self.points or len(self.points) < 2:
                 errors.append("polyline requires at least 2 points")
@@ -640,9 +804,36 @@ class AnnotationObject:
             if not self.points or len(self.points) < 8:
                 if not (self.cuboid and (self.cuboid.get("location") or self.cuboid.get("center"))):
                     errors.append("cuboid requires 8 projected points or 3D location/dimensions")
+            if self.points and len(self.points) >= 8:
+                ring = _parse_ring(self.points[:8])
+                if ring is None:
+                    errors.append("cuboid points must be finite numeric coordinates")
+                elif len(set(ring[:4])) < 4 or _hull_area_is_degenerate(ring[:4]):
+                    errors.append("cuboid front face must have positive area")
+            dims = None
+            if isinstance(self.cuboid, dict):
+                dims = (self.cuboid.get("dimensions") or self.cuboid.get("scale")
+                        or self.cuboid.get("size"))
+            if dims:
+                valid_dims = False
+                if isinstance(dims, (list, tuple)) and len(dims) >= 3 and \
+                        not any(isinstance(v, bool) for v in dims[:3]):
+                    try:
+                        valid_dims = all(math.isfinite(float(v)) and float(v) > 0
+                                         for v in dims[:3])
+                    except (TypeError, ValueError):
+                        valid_dims = False
+                if not valid_dims:
+                    errors.append("cuboid dimensions must be three positive numbers")
         elif t == "obb":
             if not self.points or len(self.points) < 4:
                 errors.append("obb requires 4 corners")
+            else:
+                ring = _parse_ring(self.points[:4])
+                if ring is None:
+                    errors.append("obb corners must be finite numeric coordinates")
+                elif len(set(ring)) < 4 or _hull_area_is_degenerate(ring):
+                    errors.append("obb must have positive area")
         if not str(self.label or "").strip():
             errors.append("label is required")
         elif not is_valid_class_label(self.label):

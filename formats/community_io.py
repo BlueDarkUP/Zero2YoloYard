@@ -18,6 +18,8 @@ from annotation_model import (
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    resolve_export_ext,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -134,6 +136,7 @@ class ViaExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
         save_media = bool(options.get("save_media", True))
         if save_media:
@@ -150,13 +153,17 @@ class ViaExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
-            filename = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
-                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
+            ext = resolve_export_ext(options)
+            if multi:
+                filename = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
+            elif image_path:
+                filename = os.path.splitext(os.path.basename(image_path))[0] + ext
+            else:
+                filename = f"frame_{frame_number:06d}{ext}"
+            dest = os.path.join(export_dir, "images", filename)
             if save_media and image_path and os.path.exists(image_path):
-                dest = os.path.join(export_dir, "images", filename)
                 if not os.path.exists(dest):
-                    shutil.copy2(image_path, dest)
+                    copy_image_as(image_path, dest)
             regions = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -176,10 +183,18 @@ class ViaExporter(BaseFormatExporter):
             height = int(frame_info.get("height") or 0)
             if image_path and (not width or not height):
                 width, height = image_size(image_path)
-            key = f"{filename}{os.path.getsize(image_path) if image_path and os.path.exists(image_path) else 0}"
+            # VIA keys entries by filename+size; after transcoding the size
+            # must be the exported file's size, not the source's.
+            if save_media and os.path.exists(dest):
+                file_size = os.path.getsize(dest)
+            elif image_path and os.path.exists(image_path):
+                file_size = os.path.getsize(image_path)
+            else:
+                file_size = 0
+            key = f"{filename}{file_size}"
             metadata[key] = {
                 "filename": filename,
-                "size": (os.path.getsize(image_path) if image_path and os.path.exists(image_path) else 0),
+                "size": file_size,
                 "regions": regions,
                 "file_attributes": {},
             }
@@ -324,6 +339,7 @@ class SuperviselyExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         img_dir = os.path.join(export_dir, "img")
         ann_dir = os.path.join(export_dir, "ann")
         os.makedirs(img_dir, exist_ok=True)
@@ -345,9 +361,11 @@ class SuperviselyExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
+            ext = resolve_export_ext(options)
             if save_media and image_path and os.path.exists(image_path):
-                shutil.copy2(image_path, os.path.join(img_dir, stem + ext))
+                dest = os.path.join(img_dir, stem + ext)
+                if not os.path.exists(dest):
+                    copy_image_as(image_path, dest)
             width = int(frame_info.get("width") or 0)
             height = int(frame_info.get("height") or 0)
             if image_path and (not width or not height):
@@ -461,6 +479,7 @@ class CsvExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
         save_media = bool(options.get("save_media", True))
         if save_media:
@@ -477,13 +496,17 @@ class CsvExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
-            name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
-                    if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
+            ext = resolve_export_ext(options)
+            if multi:
+                name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
+            elif image_path:
+                name = os.path.splitext(os.path.basename(image_path))[0] + ext
+            else:
+                name = f"frame_{frame_number:06d}{ext}"
             if save_media and image_path and os.path.exists(image_path):
                 dest = os.path.join(export_dir, "images", name)
                 if not os.path.exists(dest):
-                    shutil.copy2(image_path, dest)
+                    copy_image_as(image_path, dest)
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
@@ -568,6 +591,7 @@ class Z2YYJsonExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
         save_media = bool(options.get("save_media", True))
         images_dir = os.path.join(export_dir, "images")
@@ -600,11 +624,13 @@ class Z2YYJsonExporter(BaseFormatExporter):
                     image_path = None
             if image_path and os.path.exists(image_path):
                 stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
-                image_name = f"images/{stem}{os.path.splitext(image_path)[1].lower() or '.jpg'}"
+                # Reference name uses the export extension even when media
+                # is not copied, so it matches a later media export.
+                image_name = f"images/{stem}{resolve_export_ext(options)}"
                 if save_media:
                     dest = os.path.join(export_dir, image_name)
                     if not os.path.exists(dest):
-                        shutil.copy2(image_path, dest)
+                        copy_image_as(image_path, dest)
             payload["frames"].append({
                 "frame_number": idx if multi else frame_number,
                 "source_frame_number": frame_number,

@@ -11,6 +11,8 @@ from annotation_model import cuboid3d_corners
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -317,6 +319,8 @@ class KittiExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
+        warn_locked_image_format(self, options, ".png", "KITTI")
         from annotation_model import AnnotationData
         from .base import is_multi_video, unique_frame_stem
         multi = is_multi_video(frames_data)
@@ -351,10 +355,11 @@ class KittiExporter(BaseFormatExporter):
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
-                    ext = os.path.splitext(image_path)[1].lower() or ".png"
-                    dest = os.path.join(image_dir, f"{stem}{ext}")
+                    # KITTI image_2 is PNG by specification: transcode for
+                    # real instead of dropping JPEG bytes into image_2.
+                    dest = os.path.join(image_dir, f"{stem}.png")
                     if not os.path.exists(dest):
-                        shutil.copy2(image_path, dest)
+                        copy_image_as(image_path, dest)
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(class_list))
 

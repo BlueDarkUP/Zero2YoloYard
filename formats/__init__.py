@@ -399,6 +399,21 @@ def export_dataset(format_key: str, export_dir: str, frames_data: List[Dict[str,
             ann.sanitize_non_finite()
     exporter = get_exporter(format_key)
     exporter.export(export_dir, frames_data, class_list, **options)
+    # Datumaro-backed long-tail formats keep their own media handling and do
+    # not honor the export image format setting; say so instead of silently
+    # ignoring it.  Appended after export because the exporter resets
+    # last_warnings at the start of its run.
+    if format_key not in NATIVE_EXPORTERS:
+        nested = options.get("export_options") if isinstance(options.get("export_options"), dict) else {}
+        if options.get("export_image_format") or nested.get("export_image_format"):
+            warnings = getattr(exporter, "last_warnings", None)
+            if warnings is None:
+                warnings = exporter.last_warnings = []
+            warnings.append(
+                f"Format '{format_key}' is provided by Datumaro and does not "
+                "honor the export image format setting; images keep the "
+                "format Datumaro writes for this format."
+            )
 
 
 __all__ = [

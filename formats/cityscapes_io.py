@@ -10,6 +10,8 @@ from typing import Any, Dict, List, Optional
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -119,6 +121,8 @@ class CityscapesExporter(BaseFormatExporter):
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
+        warn_locked_image_format(self, options, ".png", "Cityscapes")
         from annotation_model import AnnotationData
         from .base import is_multi_video, unique_frame_stem
         split = _safe_path_segment(options.get("split_name") or "train", "train")
@@ -179,9 +183,11 @@ class CityscapesExporter(BaseFormatExporter):
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
+                    # leftImg8bit is PNG by specification: transcode for
+                    # real instead of copying JPEG bytes under a .png name.
                     dest = _safe_join_under(img_dir, stem + "_leftImg8bit.png")
                     if not os.path.exists(dest):
-                        shutil.copy2(image_path, dest)
+                        copy_image_as(image_path, dest)
         with open(_safe_join_under(export_dir, "label_colors.txt"), "w", encoding="utf-8") as fh:
             for name in class_list:
                 color = colors.get(name)

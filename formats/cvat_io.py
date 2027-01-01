@@ -26,6 +26,8 @@ from annotation_model import (
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    copy_image_as,
+    resolve_export_ext,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -715,9 +717,13 @@ class CvatXmlExporter(BaseFormatExporter):
                 image_path = _frame_path(frame_info)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
-                ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
-                name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
-                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
+                ext = resolve_export_ext(options)
+                if multi:
+                    name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
+                elif image_path:
+                    name = os.path.splitext(os.path.basename(image_path))[0] + ext
+                else:
+                    name = f"frame_{frame_number:06d}{ext}"
                 image_elem = ET.SubElement(root, "image", {
                     "id": str(idx if multi else frame_number), "name": name,
                     "width": str(width or 0), "height": str(height or 0),
@@ -725,7 +731,7 @@ class CvatXmlExporter(BaseFormatExporter):
                 if save_media and image_path and os.path.exists(image_path):
                     dest = os.path.join(images_dir, name)
                     if not os.path.exists(dest):
-                        shutil.copy2(image_path, dest)
+                        copy_image_as(image_path, dest)
                 for obj in _objects(frame_info):
                     elem = _object_to_xml_element(obj)
                     if elem is not None:
@@ -759,6 +765,10 @@ class CvatJsonExporter(BaseFormatExporter):
         video_mode = mode == "video" or (mode == "auto" and any(
             obj.track_id is not None for frame in frames_data for obj in _objects(frame)))
         schemas = options.get("attribute_schemas") or {}
+        save_media = bool(options.get("save_media", True))
+        images_dir = os.path.join(export_dir, "images")
+        if save_media and not video_mode:
+            os.makedirs(images_dir, exist_ok=True)
         payload: Dict[str, Any] = {
             "version": "1.1",
             "name": options.get("name") or "z2yy_export",
@@ -804,9 +814,17 @@ class CvatJsonExporter(BaseFormatExporter):
                 height = int(frame_info.get("height") or 0)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
-                ext = os.path.splitext(image_path)[1].lower() if image_path else ".jpg"
-                name = (f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext or '.jpg'}"
-                        if multi else (os.path.basename(image_path) if image_path else f"frame_{frame_number:06d}.jpg"))
+                ext = resolve_export_ext(options)
+                if multi:
+                    name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
+                elif image_path:
+                    name = os.path.splitext(os.path.basename(image_path))[0] + ext
+                else:
+                    name = f"frame_{frame_number:06d}{ext}"
+                if save_media and image_path and os.path.exists(image_path):
+                    dest = os.path.join(images_dir, name)
+                    if not os.path.exists(dest):
+                        copy_image_as(image_path, dest)
                 payload["images"].append({
                     "id": out_frame_id,
                     "name": name,
