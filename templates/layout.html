@@ -351,7 +351,7 @@
                 <!-- User Profile Dropdown Pill / Sign In Action -->
                 {% if current_user %}
                 <div class="dropdown mr-3">
-                    <button class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); outline: none; box-shadow: none;">
+                    <button type="button" class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); outline: none; box-shadow: none;">
                         <div class="d-flex align-items-center justify-content-center mr-2" style="width: 22px; height: 22px; border-radius: 50%; background: var(--bg-surface-hover); border: 1px solid var(--border-highlight); font-size: 0.72rem; color: var(--color-primary-accent);">
                             <i class="bi bi-person-fill"></i>
                         </div>
@@ -383,7 +383,7 @@
                         </a>
                         {% endif %}
                         <div class="dropdown-divider my-1" style="border-color: var(--border-color) !important;"></div>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="javascript:void(0)" onclick="openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
                         </a>
                         <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">

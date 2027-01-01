@@ -389,14 +389,14 @@
             <div class="tab-pane active" id="videos" role="tabpanel">
             <div class="d-flex justify-content-end mb-3" style="gap: 8px;">
                 {% if current_user and current_user.role == 'admin' %}
-                <button class="btn btn-outline-info" data-toggle="modal" data-target="#importAnnotationsModal">
+                <button type="button" class="btn btn-outline-info" data-toggle="modal" data-target="#importAnnotationsModal">
                     <i class="bi bi-box-arrow-in-down mr-2"></i>IMPORT_ANNOTATIONS
                 </button>
-                <button class="btn btn-outline-secondary" data-toggle="modal" data-target="#backupRestoreModal">
+                <button type="button" class="btn btn-outline-secondary" data-toggle="modal" data-target="#backupRestoreModal">
                     <i class="bi bi-archive mr-2"></i>BACKUP_&_RESTORE
                 </button>
                 {% endif %}
-                <button class="btn btn-primary" data-toggle="modal" data-target="#uploadVideoModal">
+                <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#uploadVideoModal">
                     <i class="bi bi-plus-lg mr-2"></i>INIT_NEW_STREAM
                 </button>
             </div>
@@ -439,7 +439,7 @@
 
         <div class="tab-pane" id="datasets" role="tabpanel">
             <div class="d-flex justify-content-end mb-3">
-                <button class="btn btn-primary" data-toggle="modal" data-target="#createDatasetModal">
+                <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#createDatasetModal">
                     <i class="bi bi-cpu mr-2"></i>COMPILE_DATASET
                 </button>
             </div>
@@ -479,7 +479,7 @@
 
         <div class="tab-pane" id="models" role="tabpanel">
             <div class="d-flex justify-content-end mb-3">
-                <button class="btn btn-primary" data-toggle="modal" data-target="#importModelModal">
+                <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#importModelModal">
                     <i class="bi bi-hdd-network mr-2"></i>LOAD_MODEL
                 </button>
             </div>
@@ -527,11 +527,11 @@
                     <p class="text-muted small mb-0 font-monospace">Multi-stage QA validation, reject/approval feedback loops, &amp; annotator telemetry</p>
                 </div>
                 <div class="d-flex align-items-center mt-3 mt-md-0" style="gap: 10px;">
-                    <button class="btn btn-sm btn-outline-secondary d-flex align-items-center" onclick="loadQaDashboardData(true)" title="Refresh QA Telemetry">
+                    <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center" onclick="loadQaDashboardData(true)" title="Refresh QA Telemetry">
                         <i class="bi bi-arrow-clockwise mr-1" id="qa-refresh-icon"></i> REFRESH
                     </button>
                     {% if current_user and current_user.role in ['admin', 'reviewer'] %}
-                    <button class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createQaTaskModal">
+                    <button type="button" class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createQaTaskModal">
                         <i class="bi bi-plus-circle mr-2"></i> NEW QA ASSIGNMENT
                     </button>
                     {% endif %}
@@ -688,7 +688,7 @@
                 </div>
                 {% if current_user and current_user.role == 'admin' %}
                 <div class="d-flex align-items-center mt-3 mt-md-0">
-                    <button class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createUserModal">
+                    <button type="button" class="btn btn-sm btn-primary d-flex align-items-center font-weight-bold" data-toggle="modal" data-target="#createUserModal">
                         <i class="bi bi-person-plus-fill mr-2"></i> CREATE NEW USER
                     </button>
                 </div>
@@ -701,7 +701,7 @@
                         <span class="font-weight-bold text-main" style="font-size: 0.92rem;">Active Organization Members</span>
                         <span class="badge badge-secondary font-monospace" id="team-user-count-badge">0</span>
                     </div>
-                    <button class="btn btn-xs btn-outline-secondary" onclick="loadTeamUsersData(true)">
+                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="loadTeamUsersData(true)">
                         <i class="bi bi-arrow-clockwise"></i> Refresh
                     </button>
                 </div>
@@ -3247,21 +3247,21 @@
                         let actions = '';
                         if (isReady) {
                             actions += `<a class="btn btn-sm btn-primary btn-annotate-video mr-1" href="/labelVideo?video_uuid=${video.video_uuid}" title="Quick Annotate: opens labeling page (prefers your assigned task; creates a full-frame task if none exist)"><i class="bi bi-pencil-square"></i> Quick Annotate</a>`;
-                            actions += `<button class="btn btn-sm btn-outline-info btn-import-frames mr-1" data-uuid="${video.video_uuid}" title="IMPORT FRAMES" aria-label="Import frames"><i class="bi bi-images"></i></button>`;
-                            actions += `<button class="btn btn-sm btn-outline-warning btn-pre-annotate mr-1" data-uuid="${video.video_uuid}" data-frame-count="${video.frame_count}" data-labeled-count="${video.labeled_frame_count}" title="AUTO-LABEL" aria-label="Auto-label"><i class="bi bi-robot"></i></button>`;
-                            actions += `<button class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${escapeHtml(video.description)}" data-framecount="${video.frame_count}" title="Tasks / Assign: assign frame slices and run submit/review workflow" aria-label="Tasks / Assign"><i class="bi bi-list-check"></i> Tasks/Assign</button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-info btn-import-frames mr-1" data-uuid="${video.video_uuid}" title="IMPORT FRAMES" aria-label="Import frames"><i class="bi bi-images"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-warning btn-pre-annotate mr-1" data-uuid="${video.video_uuid}" data-frame-count="${video.frame_count}" data-labeled-count="${video.labeled_frame_count}" title="AUTO-LABEL" aria-label="Auto-label"><i class="bi bi-robot"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${escapeHtml(video.description)}" data-framecount="${video.frame_count}" title="Tasks / Assign: assign frame slices and run submit/review workflow" aria-label="Tasks / Assign"><i class="bi bi-list-check"></i> Tasks/Assign</button>`;
                         } else {
-                            actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready (${escapeHtml(video.status)})"><i class="bi bi-pencil-square"></i> Annotate</button>`;
-                            actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready"><i class="bi bi-images"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready (${escapeHtml(video.status)})"><i class="bi bi-pencil-square"></i> Annotate</button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-secondary mr-1" disabled title="Video not ready"><i class="bi bi-images"></i></button>`;
                         }
                         if (video.status === 'FAILED') {
                             actions += `<span class="small text-danger mr-1" title="${escapeHtml(video.status_message || '')}">See status column</span>`;
                         }
                         if (['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS', 'EXTRACTING', 'PROCESSING', 'PENDING'].includes(video.status)) {
-                            actions += `<button class="btn btn-sm btn-danger btn-cancel-task mr-1" data-uuid="${video.video_uuid}" title="ABORT"><i class="bi bi-stop-circle"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-danger btn-cancel-task mr-1" data-uuid="${video.video_uuid}" title="ABORT"><i class="bi bi-stop-circle"></i></button>`;
                         }
                         const busy = !['READY', 'FAILED'].includes(video.status);
-                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" data-name="${escapeHtml(video.description)}" ${busy ? 'disabled title="Cannot delete while processing; cancel task first"' : 'title="PURGE"'} aria-label="Delete video"><i class="bi bi-trash"></i></button>`;
+                        actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" data-name="${escapeHtml(video.description)}" ${busy ? 'disabled title="Cannot delete while processing; cancel task first"' : 'title="PURGE"'} aria-label="Delete video"><i class="bi bi-trash"></i></button>`;
 
                         const progress = `${video.extracted_frame_count || 0} / ${video.frame_count || '?'}`;
                         const statusHtml = getStatusBadge(video.status, video.status_message);
@@ -3327,14 +3327,14 @@
                     data.datasets.forEach(dataset => {
                         let actions = '';
                         if (dataset.status === 'READY') {
-                            actions += `<button onclick="downloadDatasetFile('/downloadDataset/${dataset.dataset_uuid}', '${(dataset.description || 'dataset').replace(/'/g, "\\'")}' + '.zip')" class="btn btn-sm btn-outline-success mr-1" title="DOWNLOAD" aria-label="Download dataset"><i class="bi bi-download"></i></button>`;
+                            actions += `<button type="button" onclick="downloadDatasetFile('/downloadDataset/${dataset.dataset_uuid}', '${(dataset.description || 'dataset').replace(/'/g, "\\'")}' + '.zip')" class="btn btn-sm btn-outline-success mr-1" title="DOWNLOAD" aria-label="Download dataset"><i class="bi bi-download"></i></button>`;
                             actions += `<a href="/datasetAnalysis/${dataset.dataset_uuid}" class="btn btn-sm btn-outline-info mr-1" title="ANALYZE" aria-label="Analyze dataset"><i class="bi bi-bar-chart-line"></i></a>`;
-                            actions += `<button class="btn btn-sm btn-outline-secondary btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RECOMPILE"><i class="bi bi-arrow-repeat"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-secondary btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RECOMPILE"><i class="bi bi-arrow-repeat"></i></button>`;
                         } else if (dataset.status === 'FAILED') {
-                            actions += `<button class="btn btn-sm btn-outline-warning btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RETRY"><i class="bi bi-arrow-repeat"></i></button>`;
+                            actions += `<button type="button" class="btn btn-sm btn-outline-warning btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RETRY"><i class="bi bi-arrow-repeat"></i></button>`;
                         }
                         const deleteDisabled = !['READY', 'FAILED'].includes(dataset.status);
-                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="${deleteDisabled ? 'Dataset is still processing' : 'DELETE'}" aria-label="Delete dataset" ${deleteDisabled ? 'disabled' : ''}><i class="bi bi-trash"></i></button>`;
+                        actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="${deleteDisabled ? 'Dataset is still processing' : 'DELETE'}" aria-label="Delete dataset" ${deleteDisabled ? 'disabled' : ''}><i class="bi bi-trash"></i></button>`;
 
                         let videosCount = 0, classes = '';
                         try { videosCount = JSON.parse(dataset.video_uuids || '[]').length; } catch (e) {}
@@ -3385,7 +3385,7 @@
                                 <td class="align-middle text-muted small font-monospace cell-truncate" title="${escapeHtml(model.label_filename || 'N/A')}">${escapeHtml(model.label_filename || 'N/A')}</td>
                                 <td class="align-middle text-muted small font-monospace">${createdDate}</td>
                                 <td class="align-middle text-right">
-                                    <button class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="Delete model" aria-label="Delete model"><i class="bi bi-trash"></i></button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="Delete model" aria-label="Delete model"><i class="bi bi-trash"></i></button>
                                 </td>
                             </tr>`;
                     });
@@ -4123,7 +4123,7 @@
                                 <td class="align-middle text-muted small">${escapeHtml(task.description || '-')}</td>
                                 <td class="align-middle text-right">
                                     <a href="/labelVideo?task_uuid=${task.task_uuid}" class="btn btn-sm btn-primary" title="Open this task (frame range & assignee shown in row)"><i class="bi bi-pencil-square"></i> Open Task</a>
-                                    <button class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>
+                                    <button type="button" class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>
                                 </td>
                             </tr>`;
                         taskListBody.append(row);
@@ -4341,7 +4341,7 @@
                         } else {
                             statusHtml = `
                                 <div id="dl-container-${m.id}" class="d-flex align-items-center justify-content-end w-100">
-                                    <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${m.id}" style="background: var(--color-info-bg); color: var(--color-info-text); border: 1px solid var(--color-info-border); font-size: 0.7rem; letter-spacing: 0.05em;"><i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD</button>
+                                    <button type="button" class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${m.id}" style="background: var(--color-info-bg); color: var(--color-info-text); border: 1px solid var(--color-info-border); font-size: 0.7rem; letter-spacing: 0.05em;"><i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD</button>
                                 </div>
                             `;
                         }
@@ -4460,7 +4460,7 @@
                             delete activePolls[modelId];
                             window.sysAlert('Error downloading ' + modelId + ': ' + res.status.message, 'error');
                             container.html(`
-                                <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: var(--color-danger-bg); color: var(--color-danger-text); border: 1px solid var(--color-danger-border); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
+                                <button type="button" class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: var(--color-danger-bg); color: var(--color-danger-text); border: 1px solid var(--color-danger-border); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
                             `);
                             if (isThisMobilenet) {
                                 const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">ERROR</span>`;
@@ -4714,9 +4714,9 @@
                     const $actions = $('<div class="flex-shrink-0">');
                     if (b.status === 'READY' || b.status === 'RESTORED') {
                         $actions.append($('<a class="btn btn-xs btn-outline-success mr-1" target="_blank">').attr('href', '/api/backup/' + b.backup_uuid + '/download').text('Download'));
-                        $actions.append($('<button class="btn btn-xs btn-outline-danger mr-1 btn-restore-archive">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('RESTORE'));
+                        $actions.append($('<button type="button" class="btn btn-xs btn-outline-danger mr-1 btn-restore-archive">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('RESTORE'));
                     }
-                    $actions.append($('<button class="btn btn-xs btn-outline-danger btn-delete-backup">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('Delete'));
+                    $actions.append($('<button type="button" class="btn btn-xs btn-outline-danger btn-delete-backup">').attr('data-uuid', b.backup_uuid).attr('data-name', b.description || b.scope || b.backup_uuid).text('Delete'));
                     $row.append($actions);
                     $list.append($row);
                 });

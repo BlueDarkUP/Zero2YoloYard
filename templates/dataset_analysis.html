@@ -209,7 +209,7 @@
                             <input type="checkbox" class="custom-control-input" id="enable-color-check" checked>
                             <label class="custom-control-label font-weight-bold small text-uppercase text-muted" for="enable-color-check">Strict Color Check</label>
                         </div>
-                        <button class="btn btn-sm btn-primary text-uppercase" id="run-consistency-check-btn">
+                        <button type="button" class="btn btn-sm btn-primary text-uppercase" id="run-consistency-check-btn">
                             <i class="bi bi-search mr-1"></i> Initiate Scan
                         </button>
                     </div>
@@ -357,7 +357,7 @@
                                 <option value="iou_high">HIGH_OVERLAP (IoU > 0.95)</option>
                                 <option value="consistency_outliers" hidden style="color: var(--color-danger); font-weight: bold;">AI_REVIEW_OUTLIERS</option>
                             </select>
-                            <button id="reset-filter-btn" class="btn btn-sm btn-outline-secondary" disabled><i class="bi bi-x-lg"></i> RESET</button>
+                            <button type="button" id="reset-filter-btn" class="btn btn-sm btn-outline-secondary" disabled><i class="bi bi-x-lg"></i> RESET</button>
                         </div>
                     </div>
                     <div class="card-body p-0">
@@ -1169,7 +1169,7 @@ $(document).ready(function() {
                     samplePoolData = sampleImages.map(img => ({ video_uuid: img.video_uuid, frame_number: img.frame }));
 
                     sampleImages.forEach((img, index) => {
-                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
+                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button" alt="Augmentation source preview">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
                         if (index === 0) thumb.addClass('active');
                         sourceSelector.append(thumb);
                     });
@@ -1240,7 +1240,7 @@ $(document).ready(function() {
                     samplePoolData = sampleImages.map(img => ({ video_uuid: img.video_uuid, frame_number: img.frame }));
 
                     sampleImages.forEach((img, index) => {
-                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
+                        const thumb = $('<img class="aug-preview-source-img" tabindex="0" role="button" alt="Augmentation source preview">').attr('src', img.original_url).attr('alt', 'Source frame ' + img.frame).attr('data-video-uuid', img.video_uuid).attr('data-frame-number', img.frame);
                         if (index === 0) thumb.addClass('active');
                         sourceSelector.append(thumb);
                     });

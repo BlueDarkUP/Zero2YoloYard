@@ -572,49 +572,49 @@
                 </div>
             </div>
             <div class="d-flex align-items-center border px-2 mx-1" style="height: 30px; flex: 0 0 auto; background: var(--bg-input); border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
-                <button class="btn btn-sm btn-link text-secondary p-0 mr-2" aria-label="Previous frame" title="Previous frame [A]" onclick="document.getElementById('frame-slider').stepDown(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="width: 24px; height: 24px;"><i class="bi bi-caret-left-fill"></i></button>
+                <button type="button" class="btn btn-sm btn-link text-secondary p-0 mr-2" aria-label="Previous frame" title="Previous frame [A]" onclick="document.getElementById('frame-slider').stepDown(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="width: 24px; height: 24px;"><i class="bi bi-caret-left-fill"></i></button>
                 <span class="font-weight-bold mx-2 text-monospace text-main" style="min-width: 76px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums;">
                     <span id="frame-number-display" class="text-main">{{ task_entity.start_frame }}</span> <span class="text-muted">/</span> {{ task_entity.end_frame }}
                 </span>
-                <button class="btn btn-sm btn-link text-secondary p-0 ml-2" aria-label="Next frame" title="Next frame [D]" onclick="document.getElementById('frame-slider').stepUp(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="width: 24px; height: 24px;"><i class="bi bi-caret-right-fill"></i></button>
+                <button type="button" class="btn btn-sm btn-link text-secondary p-0 ml-2" aria-label="Next frame" title="Next frame [D]" onclick="document.getElementById('frame-slider').stepUp(); document.getElementById('frame-slider').dispatchEvent(new Event('input'));" style="width: 24px; height: 24px;"><i class="bi bi-caret-right-fill"></i></button>
                 <input type="number" id="frame-jump-input" class="form-control form-control-sm ml-2" style="width: 64px; height: 24px;" placeholder="Frame" aria-label="Jump to frame" min="{{ task_entity.start_frame }}" max="{{ task_entity.end_frame }}">
                 <span id="save-state-badge" class="badge badge-secondary ml-2" title="Save status">—</span>
             </div>
             <div class="d-flex align-items-center" style="flex: 0 0 auto; gap: 6px;">
-                <button id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-3 mr-2">
+                <button type="button" id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-3 mr-2">
                     Save Changes
                 </button>
 
                 <!-- QA Workflow Buttons -->
-                <button id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" {% if task_entity.review_status in ['APPROVED','PENDING_REVIEW'] or task_entity.status == 'SUBMITTED' %}disabled title="Already submitted/approved"{% else %}title="Submit completed frames for QA Review"{% endif %}>
+                <button type="button" id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" {% if task_entity.review_status in ['APPROVED','PENDING_REVIEW'] or task_entity.status == 'SUBMITTED' %}disabled title="Already submitted/approved"{% else %}title="Submit completed frames for QA Review"{% endif %}>
                     <i class="bi bi-send-check mr-1"></i> SUBMIT QA
                 </button>
                 {% if current_user and current_user.role in ['admin', 'reviewer'] %}
-                <button id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" title="Approve (prompts to submit first if not yet submitted)">
+                <button type="button" id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" title="Approve (prompts to submit first if not yet submitted)">
                     <i class="bi bi-check2"></i> APPROVE
                 </button>
-                <button id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" title="Reject (prompts to submit first if not yet submitted)">
+                <button type="button" id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" title="Reject (prompts to submit first if not yet submitted)">
                     <i class="bi bi-x"></i> REJECT
                 </button>
                 {% endif %}
 
-                <button id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-1 px-3 font-monospace" title="Speedrun auto-next (global setting, affects all tasks)">
+                <button type="button" id="btn-toggle-speedrun" class="btn btn-sm btn-outline-warning font-weight-bold ml-1 px-3 font-monospace" title="Speedrun auto-next (global setting, affects all tasks)">
                     <i class="bi bi-lightning-charge-fill"></i> <span id="speedrun-status-text" class="toolbar-aux-label">SPEEDRUN: …</span>
                 </button>
-                <button id="btn-toggle-canvas-filters" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" title="Live Visual Image Filters (Brightness, Contrast, Saturation, Invert)">
+                <button type="button" id="btn-toggle-canvas-filters" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" title="Live Visual Image Filters (Brightness, Contrast, Saturation, Invert)">
                     <i class="bi bi-brightness-high"></i> <span class="toolbar-aux-label">FILTERS</span>
                 </button>
-                <button id="btn-toggle-crosshair" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" aria-pressed="false" title="Toggle Full-Screen Crosshair Guidelines [H]">
+                <button type="button" id="btn-toggle-crosshair" class="btn btn-sm btn-outline-secondary font-weight-bold ml-1 px-2 font-monospace" aria-pressed="false" title="Toggle Full-Screen Crosshair Guidelines [H]">
                     <i class="bi bi-crosshair"></i> <span class="toolbar-aux-label">CROSSHAIR</span>
                 </button>
                 {% if video_entity.annotation_type == 'classification' %}
-                <button id="btn-open-clip-zeroshot" class="btn btn-sm btn-outline-primary font-weight-bold ml-2 px-3 font-monospace" title="Run CLIP Zero-Shot Pre-Annotation">
+                <button type="button" id="btn-open-clip-zeroshot" class="btn btn-sm btn-outline-primary font-weight-bold ml-2 px-3 font-monospace" title="Run CLIP Zero-Shot Pre-Annotation">
                     <i class="bi bi-robot"></i> <span class="toolbar-aux-label">CLIP ZERO-SHOT</span>
                 </button>
-                <button id="btn-open-visual-clustering" class="btn btn-sm btn-outline-info font-weight-bold ml-2 px-3 font-monospace" title="K-Means Unsupervised Feature Clustering">
+                <button type="button" id="btn-open-visual-clustering" class="btn btn-sm btn-outline-info font-weight-bold ml-2 px-3 font-monospace" title="K-Means Unsupervised Feature Clustering">
                     <i class="bi bi-diagram-3"></i> <span class="toolbar-aux-label">VISUAL CLUSTERING</span>
                 </button>
-                <button id="btn-toggle-ambiguous-filter" class="btn btn-sm btn-outline-warning font-weight-bold ml-2 px-3 font-monospace" title="Filter and review ambiguous frames">
+                <button type="button" id="btn-toggle-ambiguous-filter" class="btn btn-sm btn-outline-warning font-weight-bold ml-2 px-3 font-monospace" title="Filter and review ambiguous frames">
                     <i class="bi bi-exclamation-diamond-fill"></i> <span class="toolbar-aux-label">DISAMB</span> (<span id="ambiguous-count-badge">0</span>)
                 </button>
                 {% endif %}
@@ -640,7 +640,7 @@
                 <input type="checkbox" class="custom-control-input" id="check-filter-invert">
                 <label class="custom-control-label font-monospace text-muted" for="check-filter-invert">INVERT</label>
             </div>
-            <button id="btn-reset-canvas-filters" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2">
+            <button type="button" id="btn-reset-canvas-filters" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2">
                 <i class="bi bi-arrow-counterclockwise"></i> RESET
             </button>
         </div>
@@ -699,13 +699,13 @@
             <!-- Keyframe Progress Bar & CVAT Track Controls -->
             <div class="d-flex justify-content-between align-items-center" style="height: 22px;">
                 <div class="d-flex align-items-center" style="gap: 5px;">
-                    <button id="btn-prev-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Previous Keyframe [Hotkeys: [ or Shift+A]">
+                    <button type="button" id="btn-prev-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Previous Keyframe [Hotkeys: [ or Shift+A]">
                         <i class="bi bi-chevron-bar-left"></i> PREV KF
                     </button>
-                    <button id="btn-next-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Next Keyframe [Hotkeys: ] or Shift+D]">
+                    <button type="button" id="btn-next-keyframe" class="btn btn-xs btn-outline-secondary font-monospace py-0 px-2" title="Jump to Next Keyframe [Hotkeys: ] or Shift+D]">
                         NEXT KF <i class="bi bi-chevron-bar-right"></i>
                     </button>
-                    <button id="btn-auto-interpolate-track" class="btn btn-xs btn-outline-info font-monospace py-0 px-2 ml-2" title="CVAT Track Gap Fill: Automatically linearly interpolate intermediate frames between keyframes">
+                    <button type="button" id="btn-auto-interpolate-track" class="btn btn-xs btn-outline-info font-monospace py-0 px-2 ml-2" title="CVAT Track Gap Fill: Automatically linearly interpolate intermediate frames between keyframes">
                         <i class="bi bi-bezier2 mr-1"></i> INTERPOLATE TRACK
                     </button>
                 </div>
@@ -777,8 +777,8 @@
                     <label class="custom-control-label small text-muted text-uppercase font-weight-bold" for="dataset-find-use-color">Strict Color Match <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="color_match"></i></label>
                 </div>
                 <div class="d-flex justify-content-between">
-                    <button id="find-from-dataset-btn" class="btn btn-xs btn-outline-info w-50 mr-1 text-truncate info-trigger" data-key="find_sim"><i class="bi bi-search"></i> Find Sim</button>
-                    <button id="edit-class-prompt-btn" class="btn btn-xs btn-outline-warning w-50 ml-1 text-truncate info-trigger" data-key="edit_prompt"><i class="bi bi-cpu"></i> Edit Prompt</button>
+                    <button type="button" id="find-from-dataset-btn" class="btn btn-xs btn-outline-info w-50 mr-1 text-truncate info-trigger" data-key="find_sim"><i class="bi bi-search"></i> Find Sim</button>
+                    <button type="button" id="edit-class-prompt-btn" class="btn btn-xs btn-outline-warning w-50 ml-1 text-truncate info-trigger" data-key="edit_prompt"><i class="bi bi-cpu"></i> Edit Prompt</button>
                 </div>
             </div>
         </div>
@@ -814,8 +814,8 @@
             <small class="bbox-id text-muted ml-2 text-monospace" style="font-size: 0.65em; opacity: 0.7;"></small>
         </div>
         <div class="bbox-controls flex-shrink-0">
-            <button class="btn btn-xs btn-link text-info p-0 interpolate-btn mr-2 info-trigger" data-key="interpolate" style="width: 22px; height: 22px;"><i class="bi bi-bezier2" style="font-size: 14px;"></i></button>
-            <button class="btn btn-xs btn-link text-danger p-0 delete-bbox-btn" title="Delete" style="width: 22px; height: 22px;"><i class="bi bi-x-lg" style="font-size: 14px;"></i></button>
+            <button type="button" class="btn btn-xs btn-link text-info p-0 interpolate-btn mr-2 info-trigger" data-key="interpolate" style="width: 22px; height: 22px;"><i class="bi bi-bezier2" style="font-size: 14px;"></i></button>
+            <button type="button" class="btn btn-xs btn-link text-danger p-0 delete-bbox-btn" title="Delete" style="width: 22px; height: 22px;"><i class="bi bi-x-lg" style="font-size: 14px;"></i></button>
         </div>
     </li>
 </template>
@@ -1392,10 +1392,10 @@
                                 <select class="form-control form-control-sm font-monospace mr-2 cluster-tag-select" style="width: 180px;" data-cluster="${clusterId}">
                                     ${classOptionsHtml}
                                 </select>
-                                <button class="btn btn-sm btn-info font-monospace btn-apply-cluster-tag mr-2" data-cluster="${clusterId}">
+                                <button type="button" class="btn btn-sm btn-info font-monospace btn-apply-cluster-tag mr-2" data-cluster="${clusterId}">
                                     <i class="bi bi-check2-all"></i> TAG ALL
                                 </button>
-                                <button class="btn btn-sm btn-outline-warning font-monospace btn-flag-cluster-ambiguous" data-cluster="${clusterId}" title="Flag cluster images as Ambiguous">
+                                <button type="button" class="btn btn-sm btn-outline-warning font-monospace btn-flag-cluster-ambiguous" data-cluster="${clusterId}" title="Flag cluster images as Ambiguous">
                                     <i class="bi bi-exclamation-triangle"></i> FLAG AMBIGUOUS
                                 </button>
                             </div>
@@ -2228,7 +2228,7 @@
                         </div>
                         <div class="d-flex align-items-center flex-shrink-0 ml-1">
                             ${keyBadge}
-                            <button class="btn btn-xs btn-link text-muted p-0 ml-2 delete-class-btn" title="Delete Class" aria-label="Delete class ${escA(className)}" data-class="${escA(className)}">
+                            <button type="button" class="btn btn-xs btn-link text-muted p-0 ml-2 delete-class-btn" title="Delete Class" aria-label="Delete class ${escA(className)}" data-class="${escA(className)}">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -4135,7 +4135,7 @@
             $.get('/listClasses', { video_uuid: videoUuid }, function(response) {
                 if (!response || !response.success) {
                     window.sysAlert('Failed to load class list. Please refresh.', 'error');
-                    $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
+                    $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button type="button" class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                     resizeCanvas(); frameSlider.trigger('input');
                     return;
                 }
@@ -4163,7 +4163,7 @@
                 }
             }).fail(function() {
                 window.sysAlert('Failed to load class list. Please refresh.', 'error');
-                $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
+                $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button type="button" class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                 resizeCanvas(); frameSlider.trigger('input');
             });
         }
