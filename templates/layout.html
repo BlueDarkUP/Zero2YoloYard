@@ -389,8 +389,8 @@
                         <a class="dropdown-item py-2 d-flex align-items-center text-main" href="javascript:void(0)" onclick="openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
                         </a>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/api/auth/logout" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
-                            <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User / 切换用户
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                            <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User
                         </a>
                         <a class="dropdown-item py-2 d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
@@ -451,6 +451,8 @@
             const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
             const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
             document.documentElement.setAttribute('data-theme', newTheme);
+            const themeBtn = document.getElementById('theme-toggle-btn');
+            if (themeBtn) themeBtn.setAttribute('aria-pressed', newTheme === 'dark' ? 'true' : 'false');
             try {
                 localStorage.setItem('z2y_theme', newTheme);
                 const meta = document.querySelector('meta[name="color-scheme"]');
@@ -462,6 +464,7 @@
         document.addEventListener("DOMContentLoaded", () => {
             const themeBtn = document.getElementById('theme-toggle-btn');
             if (themeBtn) {
+                themeBtn.setAttribute('aria-pressed', document.documentElement.getAttribute('data-theme') === 'dark' ? 'true' : 'false');
                 themeBtn.addEventListener('click', window.toggleTheme);
             }
         });
@@ -630,19 +633,59 @@
             }
         })();
 
-        (function heartbeat() {
+        // Connection state machine (DS-S04): ONLINE / DEGRADED / OFFLINE / 401 EXPIRED.
+        window.__z2yConnState = 'CHECKING';
+        let __z2yFailStreak = 0;
+        let __z2ySessionModalShown = false;
+        function setConnState(state, latencyMs) {
+            window.__z2yConnState = state;
+            const map = {
+                ONLINE:   ['var(--color-success)', 'Connected', 'ONLINE'],
+                DEGRADED: ['var(--color-warning)', 'Reconnecting', 'DEGRADED'],
+                OFFLINE:  ['var(--color-danger)', 'Disconnected', 'OFFLINE'],
+                EXPIRED:  ['var(--color-warning)', 'Session Expired', 'AUTH REQ']
+            };
+            const m = map[state]; if (!m) return;
+            ['nav-conn-dot', 'sys-conn-dot'].forEach(id => { const el = document.getElementById(id); if (el) { el.style.backgroundColor = m[0]; el.style.boxShadow = '0 0 8px ' + m[0]; } });
+            const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = m[1];
+            const sys = document.getElementById('sys-conn-text'); if (sys) sys.innerText = m[2];
+            const lat = document.getElementById('sys-latency');
+            if (lat) lat.innerText = (typeof latencyMs === 'number') ? latencyMs + 'ms' : '\u2014';
+            const banner = document.getElementById('sys-offline-banner');
+            if (banner) banner.style.display = (state === 'OFFLINE') ? 'flex' : 'none';
+            const pulse = document.getElementById('sys-status-text');
+            if (pulse && state !== 'ONLINE') pulse.innerText = (state === 'OFFLINE') ? '// UPLINK_LOST' : '// RETRYING_UPLINK...';
+        }
+        window.__z2yShowSessionExpired = function() {
+            if (__z2ySessionModalShown) return;
+            if (window.location.pathname === '/login') return;
+            __z2ySessionModalShown = true;
+            const link = document.getElementById('sys-session-signin');
+            if (link) link.href = '/login?next=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
+            if (window.jQuery) $('#sysSessionExpiredModal').modal({ backdrop: 'static', keyboard: false, show: true });
+        };
+        window.__z2yHeartbeatNow = function() { heartbeat(); };
+        function heartbeat() {
             const t0 = performance.now();
-            fetch('/api/auth/me', {credentials: 'same-origin'}).then(() => {
+            fetch('/api/auth/me', {credentials: 'same-origin'}).then(resp => {
                 const ms = Math.round(performance.now() - t0);
-                const lat = document.getElementById('sys-latency'); if (lat) lat.innerText = ms + 'ms';
-                ['sys-conn-text'].forEach(id => { const el = document.getElementById(id); if (el) el.innerText = 'ONLINE'; });
-                const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = 'Connected';
+                if (resp.status === 401) {
+                    __z2yFailStreak = 0;
+                    setConnState('EXPIRED');
+                    window.__z2yShowSessionExpired();
+                    return;
+                }
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                __z2yFailStreak = 0;
+                setConnState(ms > 2000 ? 'DEGRADED' : 'ONLINE', ms);
+                setTimeout(heartbeat, 15000);
             }).catch(() => {
-                const lat = document.getElementById('sys-latency'); if (lat) lat.innerText = '—';
-                const el = document.getElementById('sys-conn-text'); if (el) el.innerText = 'OFFLINE';
-                const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = 'Disconnected';
-            }).finally(() => setTimeout(heartbeat, 15000));
-        })();
+                __z2yFailStreak += 1;
+                setConnState(__z2yFailStreak >= 2 ? 'OFFLINE' : 'DEGRADED');
+                setTimeout(heartbeat, 5000);
+            });
+        }
+        heartbeat();
     </script>
 
     <div class="modal fade" id="sysConfirmModal" tabindex="-1" role="dialog">
@@ -750,6 +793,26 @@
                         </button>
                     </div>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <div id="sys-offline-banner" role="alert" style="display:none;position:fixed;top:48px;left:0;right:0;height:30px;z-index:1025;background:var(--color-danger-fill,#b91c1c);color:#fff;font:500 12px var(--font-mono,monospace);align-items:center;justify-content:center;gap:12px;">
+        <span>Backend connection lost. Retrying automatically...</span>
+        <button type="button" class="btn btn-xs btn-outline-light" onclick="window.__z2yHeartbeatNow && window.__z2yHeartbeatNow()">Retry Now</button>
+    </div>
+
+    <div class="modal fade" id="sysSessionExpiredModal" tabindex="-1" role="dialog" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
+            <div class="modal-content">
+                <div class="modal-body text-center" style="padding:1.75rem 1.75rem 0.5rem;">
+                    <i class="bi bi-shield-lock" style="font-size:2rem;color:var(--color-warning);"></i>
+                    <p class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:0.92rem;line-height:1.65;">Session expired. Unsaved local changes stay in this tab until you sign in.</p>
+                </div>
+                <div class="modal-footer border-0 justify-content-center" style="padding:1.1rem 1.75rem 1.6rem;gap:0.6rem;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Stay (Copy/Review)</button>
+                    <a id="sys-session-signin" href="/login" class="btn btn-sm btn-primary">Sign In</a>
+                </div>
             </div>
         </div>
     </div>
@@ -871,7 +934,7 @@
             });
             $('#sysPromptBtn').off('click').on('click', function() { promptSettled = true; origSubmit(); });
             $('#sysPromptInput').off('keydown').on('keydown', function(e) {
-                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
+                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); promptSettled = true; submit(); }
             });
         };
 
@@ -990,7 +1053,6 @@
         };
 
         $(document).on('show.bs.modal', '.modal', function () {
-            document.documentElement.classList.add('modal-active-anim');
             const openCount = $('.modal.show').length;
             const newZ = 1050 + openCount * 20;
             $(this).css('z-index', newZ);
@@ -1000,18 +1062,10 @@
             }, 10);
         });
 
-        $(document).on('hide.bs.modal', '.modal', function () {
-            // Instantly start restoring the background at 0ms latency when close is triggered
-            if ($('.modal.show').length <= 1) {
-                document.documentElement.classList.remove('modal-active-anim');
-            }
-        });
-
         $(document).on('hidden.bs.modal', '.modal', function () {
             if ($('.modal.show').length > 0) {
                 $('body').addClass('modal-open');
-                document.documentElement.classList.add('modal-active-anim');
-            } else {
+                } else {
                 document.documentElement.classList.remove('modal-active-anim');
             }
         });
