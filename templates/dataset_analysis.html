@@ -130,7 +130,6 @@
         border: 1px solid var(--border-color);
         cursor: pointer;
         opacity: 0.6;
-        transition: all 0.2s;
         border-radius: var(--radius-sm);
     }
     .aug-preview-source-img.active, .aug-preview-source-img:hover {
@@ -379,10 +378,17 @@
 
 {% block scripts %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
 
 <script>
 $(document).ready(function() {
+    if (typeof Chart === 'undefined') {
+        document.querySelectorAll('canvas').forEach(function(c) {
+            const note = document.createElement('p');
+            note.className = 'text-muted text-center py-5';
+            note.textContent = 'Chart library unavailable offline; data tables and gallery still work.';
+            c.replaceWith(note);
+        });
+    }
     const datasetUuid = "{{ dataset.dataset_uuid }}";
     let originalAnalysisData = null;
     let fullGalleryData = [];
@@ -394,6 +400,7 @@ $(document).ready(function() {
     let analysisLoaded = false;
     let augDirty = false;
     let previewSeq = 0;
+    const ChartCtor = (typeof Chart !== 'undefined') ? Chart : function() { return { destroy: function() {} }; };
     const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function setAugDirty(v) { augDirty = v; window.__z2yDirty = v; }
     window.addEventListener('beforeunload', function(e) { if (augDirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -443,10 +450,7 @@ $(document).ready(function() {
         return {
             maintainAspectRatio: false,
             responsive: true,
-            animation: {
-                duration: 500,
-                easing: 'easeOutQuart'
-            },
+            animation: false,
             plugins: {
                 legend: { labels: { color: textColor, font: { family: 'JetBrains Mono', size: 10 } } },
                 tooltip: {
@@ -632,6 +636,7 @@ $(document).ready(function() {
             setChecked('#aug-mosaic-enabled', options.mosaic.enabled);
             setVal('#aug-mosaic-p', options.mosaic.p);
         }
+            if (window.refreshAugSummary) window.refreshAugSummary();
     }
 
     // Save Augmentation Settings
@@ -855,7 +860,7 @@ $(document).ready(function() {
             y: { min: 0, max: 1, reverse: true, title: { display: true, text: 'NORM Y' }}
         });
         options.plugins.legend.display = false;
-        charts.centerScatter = new Chart(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
+        charts.centerScatter = new ChartCtor(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
             type: 'scatter',
             data: { datasets: [{ label: 'Center', data: points, backgroundColor: getColor('scatter'), pointRadius: 2, pointHoverRadius: 4 }] },
             options: options
@@ -875,7 +880,7 @@ $(document).ready(function() {
             } else { resetGalleryFilter(); }
         };
         const ctx = document.getElementById('class-counts-chart');
-        charts.classCounts = new Chart(ctx, { type: 'bar', data: chartData, options: options });
+        charts.classCounts = new ChartCtor(ctx, { type: 'bar', data: chartData, options: options });
     }
 
     function renderKeypointVisibility(visibilityCounts) {
@@ -886,7 +891,7 @@ $(document).ready(function() {
         if(charts.objectsPerImage) charts.objectsPerImage.destroy();
         const options = getChartThemeOptions();
         options.scales.x.title.text = 'Keypoint State';
-        charts.objectsPerImage = new Chart($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
+        charts.objectsPerImage = new ChartCtor($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
     }
 
     function renderKeypointScatterPlot(coords) {
@@ -898,7 +903,7 @@ $(document).ready(function() {
         });
         options.plugins.legend.display = false;
         const pts = (coords || []).map(c => ({ x: c.x, y: c.y }));
-        charts.centerScatter = new Chart(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
+        charts.centerScatter = new ChartCtor(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
             type: 'scatter',
             data: { datasets: [{ label: 'Keypoint', data: pts, backgroundColor: getColor('scatter'), pointRadius: 2, pointHoverRadius: 4 }] },
             options: options
@@ -911,7 +916,7 @@ $(document).ready(function() {
         if(charts.objectsPerImage) charts.objectsPerImage.destroy();
         const options = getChartThemeOptions();
         options.scales.x.title.text = 'Tags / Image';
-        charts.objectsPerImage = new Chart($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
+        charts.objectsPerImage = new ChartCtor($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
     }
 
     function renderCoOccurrence(coOccurrence) {
@@ -926,7 +931,7 @@ $(document).ready(function() {
         const options = getChartThemeOptions();
         options.indexAxis = 'y';
         options.plugins.legend.display = false;
-        charts.centerScatter = new Chart(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
+        charts.centerScatter = new ChartCtor(document.getElementById('bbox-center-scatter-plot').getContext('2d'), {
             type: 'bar',
             data: chartData,
             options: options
@@ -939,14 +944,14 @@ $(document).ready(function() {
         if(charts.objectsPerImage) charts.objectsPerImage.destroy();
         const options = getChartThemeOptions();
         options.scales.x.title.text = 'Obj Count';
-        charts.objectsPerImage = new Chart($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
+        charts.objectsPerImage = new ChartCtor($('#objects-per-image-chart'), { type: 'bar', data: chartData, options: options });
     }
 
     function renderBrightness(data) {
         const histData = createHistogramData(data, 20, 0, 255);
         const chartData = { labels: histData.labels, datasets: [{ label: 'Images', data: histData.counts, backgroundColor: getColor('warning') }] };
         if(charts.brightness) charts.brightness.destroy();
-        charts.brightness = new Chart($('#brightness-chart'), { type: 'bar', data: chartData, options: getChartThemeOptions() });
+        charts.brightness = new ChartCtor($('#brightness-chart'), { type: 'bar', data: chartData, options: getChartThemeOptions() });
     }
 
     function renderAspectRatio(data, isClassification = false) {
@@ -967,7 +972,7 @@ $(document).ready(function() {
         if(charts.aspectRatio) charts.aspectRatio.destroy();
         const options = getChartThemeOptions();
         options.scales.x.title.text = isClassification ? 'Image W/H Ratio' : 'BBox W/H Ratio';
-        charts.aspectRatio = new Chart($('#aspect-ratio-chart'), { type: 'bar', data: chartData, options: options });
+        charts.aspectRatio = new ChartCtor($('#aspect-ratio-chart'), { type: 'bar', data: chartData, options: options });
     }
 
     function renderAnnotatorStats(stats) {
@@ -976,7 +981,7 @@ $(document).ready(function() {
         const imageCounts = users.map(u => stats[u].image_count);
         const chartData = { labels: users, datasets: [{ label: 'Frames', data: imageCounts, backgroundColor: getColor('info') }] };
         if(charts.annotator) charts.annotator.destroy();
-        charts.annotator = new Chart($('#annotator-chart'), { type: 'bar', data: chartData, options: getChartThemeOptions() });
+        charts.annotator = new ChartCtor($('#annotator-chart'), { type: 'bar', data: chartData, options: getChartThemeOptions() });
     }
 
     // --- DOM Optimized Gallery Rendering (Infinite Scroll + Batching) ---
@@ -998,7 +1003,7 @@ $(document).ready(function() {
     }
 
     function renderNextBatch() {
-        if (currentRenderIndex >= imagesToRender.length) return;
+        if (currentRenderIndex >= imagesToRender.length) { $('#gallery-load-more').hide(); return; }
 
         const gallery = $('#gallery');
         const fragment = document.createDocumentFragment();
@@ -1038,9 +1043,13 @@ $(document).ready(function() {
 
         gallery.append(fragment);
         currentRenderIndex = endIndex;
+        $('#gallery-load-more').toggle(currentRenderIndex < imagesToRender.length);
     }
 
     $('#gallery-load-more').on('click', renderNextBatch);
+    $(document).on('keydown', '.aug-preview-source-img', function(e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('click'); }
+    });
     // Infinite Scroll trigger
     $('#gallery').on('scroll', function() {
         const { scrollTop, scrollHeight, clientHeight } = this;
@@ -1108,7 +1117,7 @@ $(document).ready(function() {
         success: function(response) {
             if (response.success) {
                 $('#loading-indicator').hide();
-                $('#analysis-content').fadeIn();
+                $('#analysis-content').show();
 
                 originalAnalysisData = response;
                 fullGalleryData = response.gallery_images;

@@ -444,7 +444,6 @@
         if (p && parseFloat(p.value) === 0 && window.sysAlert) window.sysAlert('This augmentation is enabled with probability p=0, so it will not take effect.', 'warning');
       }
     }
-    if (e.target.classList && e.target.classList.contains('aug-reset-defaults')) {}
   });
   document.addEventListener('click', function(e){
     if (e.target.classList && e.target.classList.contains('aug-reset-defaults')) {
@@ -452,9 +451,16 @@
       document.querySelectorAll('.aug-option input[type=checkbox][id$="-enabled"]').forEach(function(b){
         b.checked = !!defaults[b.id]; b.dispatchEvent(new Event('change', {bubbles:true}));
       });
+      document.querySelectorAll('.aug-option input[type=range]').forEach(function(r){
+        r.value = r.defaultValue;
+        var disp = r.closest('div') && r.closest('div').querySelector('.aug-val-display, .val-display');
+        if (disp) disp.textContent = r.defaultValue;
+        r.dispatchEvent(new Event('input', {bubbles:true}));
+      });
       refreshAugSummary();
     }
   });
+  window.refreshAugSummary = refreshAugSummary;
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){refreshAugSummary();});
   else refreshAugSummary();
   setTimeout(refreshAugSummary, 800);
