@@ -10,8 +10,8 @@ from multiprocessing import Pool, cpu_count
 from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, missing_source_result,
-    unreadable_source_result, note_worker_skip,
-    flush_worker_skip_warnings,
+    unreadable_source_result, worker_error_result, note_worker_skip,
+    verify_worker_export,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject, obb_to_normalized_yolo
@@ -28,15 +28,16 @@ except ImportError:
 
 def process_obb_frame_worker(args):
     """Worker function for processing a single OBB frame (original or augmented)."""
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
-    _image_format = args[5] if len(args) > 5 else None
-
-    is_augmented = frame_info.get("type") == "augmented"
-    augment_pipeline = None
-    if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
-        augment_pipeline = build_augmentation_pipeline_for_keypoints(augmentation_options)
-
+    frame_info = {}
     try:
+        frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+        _image_format = args[5] if len(args) > 5 else None
+
+        is_augmented = frame_info.get("type") == "augmented"
+        augment_pipeline = None
+        if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
+            augment_pipeline = build_augmentation_pipeline_for_keypoints(augmentation_options)
+
         base_filename = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
         if is_augmented:
             base_filename = frame_info["augmented_id"]
@@ -162,7 +163,7 @@ def process_obb_frame_worker(args):
 
     except Exception as e:
         logging.error(f"Error processing OBB frame: {e}", exc_info=True)
-        return None
+        return worker_error_result(frame_info, e)
 
 
 @ExporterRegistry.register
@@ -243,12 +244,20 @@ class YoloObbExporter(BaseExporter):
             results = [process_obb_frame_worker(t) for t in all_tasks]
 
         skipped_seen = set()
-        ok_results = [r for r in results
-                      if not note_worker_skip(self, r, skipped_seen)]
-        flush_worker_skip_warnings(self, "YOLO-OBB")
-        processed_count = sum(1 for r in ok_results if r is not None)
-        total_obb_written = sum(r[0] for r in ok_results if isinstance(r, tuple) and r[0] > 0)
-        skipped_invalid_total = sum(r[1] for r in ok_results if isinstance(r, tuple) and r[1] > 0)
+        ok_results = []
+        skipped_count = 0
+        for r in results:
+            if note_worker_skip(self, r, skipped_seen):
+                skipped_count += 1
+            elif r is not None:
+                ok_results.append(r)
+        processed_count = len(ok_results)
+        # Raises on unaccounted results or when every frame failed,
+        # before data.yaml/classes.txt mark the export successful.
+        verify_worker_export(self, "YOLO-OBB", total_tasks,
+                             processed_count, skipped_count)
+        total_obb_written = sum(r[0] for r in ok_results if isinstance(r, tuple) and isinstance(r[0], int) and r[0] > 0)
+        skipped_invalid_total = sum(r[1] for r in ok_results if isinstance(r, tuple) and len(r) > 1 and isinstance(r[1], int) and r[1] > 0)
         if skipped_invalid_total > 0:
             self.last_warnings.append(
                 f"Skipped {skipped_invalid_total} incomplete/malformed OBB object(s) during YOLO-OBB export."

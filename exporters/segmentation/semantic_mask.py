@@ -15,8 +15,8 @@ except ImportError:
 from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, missing_source_result,
-    unreadable_source_result, note_worker_skip,
-    flush_worker_skip_warnings,
+    unreadable_source_result, worker_error_result, note_worker_skip,
+    verify_worker_export,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
@@ -106,9 +106,10 @@ def build_semantic_aug_pipeline(options):
 
 
 def process_semantic_frame_worker(args):
-    frame_info, target_img_dir, target_mask_dir, class_map, augmentation_options = args[:5]
-    _image_format = args[5] if len(args) > 5 else None
+    frame_info = {}
     try:
+        frame_info, target_img_dir, target_mask_dir, class_map, augmentation_options = args[:5]
+        _image_format = args[5] if len(args) > 5 else None
         is_augmented = frame_info.get("type") == "augmented"
         base_filename = (
             frame_info["augmented_id"]
@@ -172,9 +173,10 @@ def process_semantic_frame_worker(args):
         return dst_img_path
 
     except Exception as e:
-        logging.error(f"Error processing semantic frame {frame_info.get('frame_number')}: {e}")
+        ref = frame_info if isinstance(frame_info, dict) else {}
+        logging.error(f"Error processing semantic frame {ref.get('frame_number')}: {e}")
         logging.error(traceback.format_exc())
-        return None
+        return worker_error_result(frame_info, e)
 
 
 @ExporterRegistry.register
@@ -237,9 +239,15 @@ class SemanticMaskExporter(BaseExporter):
             results = list(executor.map(
                 process_semantic_frame_worker, all_tasks))
         skipped_seen = set()
+        skipped_count = 0
+        processed_count = 0
         for result in results:
-            note_worker_skip(self, result, skipped_seen)
-        flush_worker_skip_warnings(self, "semantic mask")
+            if note_worker_skip(self, result, skipped_seen):
+                skipped_count += 1
+            elif result:
+                processed_count += 1
+        verify_worker_export(self, "semantic mask", len(all_tasks),
+                             processed_count, skipped_count)
 
         # Write classes.txt
         classes_txt_path = os.path.join(export_dir, 'classes.txt')

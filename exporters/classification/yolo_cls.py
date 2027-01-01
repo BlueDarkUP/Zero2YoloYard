@@ -5,7 +5,7 @@ import random
 from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, note_missing_source_image,
-    flush_missing_source_image_warnings,
+    flush_missing_source_image_warnings, warn_class_folder_collisions,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
@@ -51,6 +51,11 @@ class YoloClassificationExporter(BaseExporter):
         )
 
         splits = [('train', train_data), ('val', val_data), ('test', test_data)]
+        # (original, folder) for every folder actually created, so
+        # sanitization collisions that merge distinct classes into
+        # one folder can be warned about instead of staying silent.
+        folder_pairs = [(name, _sanitize_class_name(name))
+                        for name in (class_list or [])]
 
         export_opts = options.get("export_options") or {}
         include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
@@ -61,6 +66,7 @@ class YoloClassificationExporter(BaseExporter):
                 os.makedirs(os.path.join(split_dir, _sanitize_class_name(class_name)), exist_ok=True)
             if include_unlabeled:
                 os.makedirs(os.path.join(split_dir, "_unlabeled"), exist_ok=True)
+                folder_pairs.append(("(unlabeled frames)", "_unlabeled"))
 
             for frame_info in split_frames:
                 base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
@@ -80,6 +86,7 @@ class YoloClassificationExporter(BaseExporter):
                         continue
                 elif len(tags) == 1:
                     target_cls = _sanitize_class_name(tags[0])
+                    folder_pairs.append((tags[0], target_cls))
                     target_dir = os.path.join(split_dir, target_cls)
                     os.makedirs(target_dir, exist_ok=True)
                     copy_export_image(src_img_path, os.path.join(target_dir, base_name))
@@ -87,12 +94,15 @@ class YoloClassificationExporter(BaseExporter):
                     # Multi-label (>1 tags)
                     if multilabel_strategy == "first":
                         target_cls = _sanitize_class_name(tags[0])
+                        folder_pairs.append((tags[0], target_cls))
                         target_dir = os.path.join(split_dir, target_cls)
                         os.makedirs(target_dir, exist_ok=True)
                         copy_export_image(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
                         composite_cls = "+".join(_sanitize_class_name(t) for t in sorted_tags)
+                        folder_pairs.append(("+".join(sorted_tags) + " (composite)",
+                                             composite_cls))
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
                         copy_export_image(src_img_path, os.path.join(target_dir, base_name))
@@ -102,6 +112,9 @@ class YoloClassificationExporter(BaseExporter):
                     elif multilabel_strategy == "duplicate":
                         # Legacy behavior: copy into each label directory
                         for target_cls in tags:
+                            folder_pairs.append(
+                                (target_cls,
+                                 _sanitize_class_name(target_cls)))
                             target_dir = os.path.join(split_dir, _sanitize_class_name(target_cls))
                             os.makedirs(target_dir, exist_ok=True)
                             copy_export_image(src_img_path, os.path.join(target_dir, base_name))
@@ -109,6 +122,8 @@ class YoloClassificationExporter(BaseExporter):
         flush_missing_source_image_warnings(
             self, "YOLO classification",
             detail="no image was copied (frame skipped)")
+        warn_class_folder_collisions(self, folder_pairs,
+                                     "YOLO classification")
         # Only remove completely empty split directories; keep all class subdirs inside
         # non-empty splits so class-to-index mapping stays aligned across train/val/test.
         for split_name, _ in splits:

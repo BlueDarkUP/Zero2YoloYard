@@ -10,8 +10,8 @@ from multiprocessing import Pool, cpu_count
 from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, exported_frame_size,
-    missing_source_result, unreadable_source_result, note_worker_skip,
-    flush_worker_skip_warnings,
+    missing_source_result, unreadable_source_result, worker_error_result,
+    note_worker_skip, verify_worker_export,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject
@@ -27,15 +27,16 @@ except ImportError:
 
 
 def process_seg_frame_worker(args):
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
-    _image_format = args[5] if len(args) > 5 else None
-
-    is_augmented = frame_info.get("type") == "augmented"
-    augment_pipeline = None
-    if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
-        augment_pipeline = build_augmentation_pipeline_for_keypoints(augmentation_options)
-
+    frame_info = {}
     try:
+        frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+        _image_format = args[5] if len(args) > 5 else None
+
+        is_augmented = frame_info.get("type") == "augmented"
+        augment_pipeline = None
+        if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
+            augment_pipeline = build_augmentation_pipeline_for_keypoints(augmentation_options)
+
         base_filename = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
         if is_augmented:
             base_filename = frame_info["augmented_id"]
@@ -128,9 +129,10 @@ def process_seg_frame_worker(args):
         return dst_img_path
 
     except Exception as e:
-        logging.error(f"Error processing seg frame {frame_info.get('frame_number')}: {e}")
+        ref = frame_info if isinstance(frame_info, dict) else {}
+        logging.error(f"Error processing seg frame {ref.get('frame_number')}: {e}")
         logging.error(traceback.format_exc())
-        return None
+        return worker_error_result(frame_info, e)
 
 
 @ExporterRegistry.register
@@ -201,17 +203,20 @@ class YoloSegmentationExporter(BaseExporter):
             )
 
         processed_count = 0
+        skipped_count = 0
         skipped_seen = set()
         with Pool(processes=safe_workers) as pool:
             for result in pool.imap_unordered(process_seg_frame_worker, all_tasks):
                 if note_worker_skip(self, result, skipped_seen):
+                    skipped_count += 1
                     continue
                 if result:
                     processed_count += 1
                     if processed_count % 50 == 0 and dataset_uuid:
                         progress_msg = f"Processed {processed_count}/{len(all_tasks)} segmentation images..."
                         database.update_dataset_status(dataset_uuid, status="PROCESSING", message=progress_msg)
-        flush_worker_skip_warnings(self, "YOLO segmentation")
+        verify_worker_export(self, "YOLO segmentation", len(all_tasks),
+                             processed_count, skipped_count)
 
         if yaml:
             yaml_content = {

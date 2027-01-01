@@ -17,8 +17,8 @@ except ImportError:
 from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, exported_frame_size,
-    missing_source_result, unreadable_source_result, note_worker_skip,
-    flush_worker_skip_warnings,
+    missing_source_result, unreadable_source_result, worker_error_result,
+    note_worker_skip, verify_worker_export,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
@@ -211,15 +211,16 @@ def build_augmentation_pipeline_for_keypoints(options):
     return A.Compose(transforms, keypoint_params=A.KeypointParams(format='xy', label_fields=['keypoint_labels'], remove_invisible=False))
 
 def process_frame_worker(args):
-    frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
-    _image_format = args[5] if len(args) > 5 else None
-
-    augment_pipeline = None
-    is_augmented = frame_info.get("type") == "augmented"
-    if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
-        augment_pipeline = build_augmentation_pipeline(augmentation_options)
-
+    frame_info = {}
     try:
+        frame_info, target_img_dir, target_lbl_dir, class_map, augmentation_options = args[:5]
+        _image_format = args[5] if len(args) > 5 else None
+
+        augment_pipeline = None
+        is_augmented = frame_info.get("type") == "augmented"
+        if is_augmented and augmentation_options and augmentation_options.get("enabled", False):
+            augment_pipeline = build_augmentation_pipeline(augmentation_options)
+
         if is_augmented:
             base_filename = frame_info["augmented_id"]
         else:
@@ -308,9 +309,10 @@ def process_frame_worker(args):
         return output_image_path
 
     except Exception as e:
-        logging.error(f"Error processing frame {frame_info.get('augmented_id') or frame_info.get('frame_number')}: {e}")
+        ref = frame_info if isinstance(frame_info, dict) else {}
+        logging.error(f"Error processing frame {ref.get('augmented_id') or ref.get('frame_number')}: {e}")
         logging.error(traceback.format_exc())
-        return None
+        return worker_error_result(frame_info, e)
 
 @ExporterRegistry.register
 class YoloDetectionExporter(BaseExporter):
@@ -375,17 +377,22 @@ class YoloDetectionExporter(BaseExporter):
                                            message=f"Processing {len(all_tasks)} images across {safe_workers} CPU cores...")
         
         processed_count = 0
+        skipped_count = 0
         skipped_seen = set()
         with Pool(processes=safe_workers) as pool:
             for result in pool.imap_unordered(process_frame_worker, all_tasks):
                 if note_worker_skip(self, result, skipped_seen):
+                    skipped_count += 1
                     continue
                 if result:
                     processed_count += 1
                     if processed_count % 50 == 0 and dataset_uuid:
                         progress_msg = f"Processed {processed_count}/{len(all_tasks)} images..."
                         database.update_dataset_status(dataset_uuid, status="PROCESSING", message=progress_msg)
-        flush_worker_skip_warnings(self, "YOLO detection")
+        # Raises on unaccounted results or when every frame failed,
+        # before data.yaml marks the export as successful.
+        verify_worker_export(self, "YOLO detection", len(all_tasks),
+                             processed_count, skipped_count)
 
         if yaml:
             yaml_content = {'path': f"../datasets/{os.path.basename(export_dir)}", 'train': 'images/train', 'val': 'images/val',

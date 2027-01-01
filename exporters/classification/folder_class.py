@@ -2,7 +2,9 @@ import os
 import re
 import shutil
 import random
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (BaseExporter, partition_dataset_frames,
+                    export_image_extension, copy_export_image,
+                    write_export_image, warn_class_folder_collisions)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -55,6 +57,10 @@ class FolderClassificationExporter(BaseExporter):
         written_paths = set()
         renamed_classes = set()
         unknown_classes = set()
+        # (original, folder) for every folder actually created; see
+        # warn_class_folder_collisions.
+        folder_pairs = [(name, _sanitize_class_name(name))
+                        for name in (class_list or [])]
         known_classes = set(class_list or [])
 
         def _copy(src, dst):
@@ -64,12 +70,14 @@ class FolderClassificationExporter(BaseExporter):
             written_paths.add(dst)
             copy_export_image(src, dst)
 
-        def _target_cls(tag):
+        def _target_cls(tag, record_folder=True):
             sanitized = _sanitize_class_name(tag)
             if sanitized != tag:
                 renamed_classes.add(f"{tag} -> {sanitized}")
             if known_classes and tag not in known_classes:
                 unknown_classes.add(tag)
+            if record_folder:
+                folder_pairs.append((tag, sanitized))
             return sanitized
 
         for split_name, split_frames in splits:
@@ -78,6 +86,7 @@ class FolderClassificationExporter(BaseExporter):
                 os.makedirs(os.path.join(split_dir, _sanitize_class_name(class_name)), exist_ok=True)
             if include_unlabeled:
                 os.makedirs(os.path.join(split_dir, "_unlabeled"), exist_ok=True)
+                folder_pairs.append(("(unlabeled frames)", "_unlabeled"))
 
             for frame_info in split_frames:
                 base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
@@ -111,7 +120,11 @@ class FolderClassificationExporter(BaseExporter):
                         _copy(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
-                        composite_cls = "+".join(_target_cls(t) for t in sorted_tags)
+                        composite_cls = "+".join(
+                            _target_cls(t, record_folder=False)
+                            for t in sorted_tags)
+                        folder_pairs.append(("+".join(sorted_tags) + " (composite)",
+                                             composite_cls))
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
                         _copy(src_img_path, os.path.join(target_dir, base_name))
@@ -164,6 +177,8 @@ class FolderClassificationExporter(BaseExporter):
                 "Class name(s) sanitized for folder names during folder_classification export: "
                 + ", ".join(sorted(renamed_classes)) + "."
             )
+        warn_class_folder_collisions(self, folder_pairs,
+                                     "folder_classification")
         if unknown_classes:
             self.last_warnings.append(
                 "Class label(s) not in the export class list were exported to their own folder(s) "

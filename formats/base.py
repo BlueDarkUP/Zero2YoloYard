@@ -450,23 +450,65 @@ def clean_numeric_attributes(attrs: Optional[Dict[str, Any]],
     """Copy of an attribute dict without non-finite float values.
 
     Attribute values are free-form, but an inf/nan float serializes as
-    the bare token ``inf`` in XML or invalid ``Infinity`` in JSON.
-    Such values are dropped (with one deduped warning per attribute
-    name) instead of corrupting the whole file; text values such as
-    the string 'inf' are legitimate and kept.
+    the bare token ``inf`` in XML or invalid ``Infinity``/``NaN`` in
+    JSON.  A top-level non-finite attribute is dropped; one nested in
+    a list/tuple/dict (at any depth) is replaced with None so the
+    container shape and positions survive, and a non-finite dict key
+    drops its entry (it would serialize as an ``Infinity`` JSON key).
+    Each affected attribute name warns once (deduped) instead of
+    corrupting the whole file; text values such as the string 'inf'
+    are legitimate and kept.  Containers are copied, never mutated,
+    and a self-referential container is cut to None rather than
+    recursing forever or emitting circular JSON.
     """
     import math
+
+    def warn(name: Any) -> None:
+        if exporter is None:
+            return
+        where = f" during {format_name} export" if format_name else ""
+        _append_warning(
+            exporter,
+            f"Non-finite numeric value(s) in attribute '{name}'{where} "
+            f"were dropped or replaced with null in the exported "
+            f"annotations.")
+
+    def clean(value: Any, name: Any, path: frozenset) -> Any:
+        if isinstance(value, float):
+            if math.isfinite(value):
+                return value
+            warn(name)
+            return None
+        if isinstance(value, dict):
+            if id(value) in path:
+                warn(name)
+                return None
+            path = path | {id(value)}
+            out: Dict[Any, Any] = {}
+            for key, item in value.items():
+                if isinstance(key, float) and not math.isfinite(key):
+                    warn(name)
+                    continue
+                out[key] = clean(item, name, path)
+            return out
+        if isinstance(value, (list, tuple)):
+            if id(value) in path:
+                warn(name)
+                return None
+            path = path | {id(value)}
+            items = [clean(item, name, path) for item in value]
+            return items if isinstance(value, list) else tuple(items)
+        return value
+
     cleaned: Dict[str, Any] = {}
     for name, value in (attrs or {}).items():
-        if isinstance(value, float) and not math.isfinite(value):
-            where = f" during {format_name} export" if format_name else ""
-            if exporter is not None:
-                _append_warning(
-                    exporter,
-                    f"Non-finite numeric attribute '{name}'{where} was "
-                    f"dropped from the exported annotations.")
+        if isinstance(name, float) and not math.isfinite(name):
+            warn(name)
             continue
-        cleaned[name] = value
+        if isinstance(value, float) and not math.isfinite(value):
+            warn(name)
+            continue
+        cleaned[name] = clean(value, name, frozenset())
     return cleaned
 
 

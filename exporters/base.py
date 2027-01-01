@@ -99,33 +99,68 @@ def flush_missing_source_image_warnings(exporter, format_name,
 # work in other processes, so a missing/unreadable source image cannot
 # call note_missing_source_image directly: the worker returns one of
 # these sentinels and the exporter aggregates them into last_warnings
-# instead of silently skipping the frame.
+# instead of silently skipping the frame.  Any other worker exception
+# likewise returns WORKER_ERROR_RESULT carrying the reason, never a
+# bare None that the exporter would silently drop.
 MISSING_SOURCE_RESULT = "__z2yy_missing_source__"
 UNREADABLE_SOURCE_RESULT = "__z2yy_unreadable_source__"
+WORKER_ERROR_RESULT = "__z2yy_worker_error__"
+
+
+def _frame_ref(frame_info):
+    if isinstance(frame_info, dict):
+        return frame_info.get("frame_number"), frame_info.get("video_uuid")
+    return None, None
 
 
 def missing_source_result(frame_info):
-    return (MISSING_SOURCE_RESULT, frame_info.get("frame_number"),
-            frame_info.get("video_uuid"))
+    frame_number, video_uuid = _frame_ref(frame_info)
+    return (MISSING_SOURCE_RESULT, frame_number, video_uuid)
 
 
 def unreadable_source_result(frame_info):
-    return (UNREADABLE_SOURCE_RESULT, frame_info.get("frame_number"),
-            frame_info.get("video_uuid"))
+    frame_number, video_uuid = _frame_ref(frame_info)
+    return (UNREADABLE_SOURCE_RESULT, frame_number, video_uuid)
+
+
+def worker_error_result(frame_info, exc):
+    """Sentinel for a non-missing-source worker failure, with reason."""
+    frame_number, video_uuid = _frame_ref(frame_info)
+    reason = f"{type(exc).__name__}: {exc}".strip()
+    if len(reason) > 300:
+        reason = reason[:297] + "..."
+    return (WORKER_ERROR_RESULT, frame_number, video_uuid, reason)
+
+
+def _worker_skip_entries(exporter, attr):
+    warnings = getattr(exporter, "last_warnings", None)
+    if warnings is None:
+        warnings = exporter.last_warnings = []
+    state = getattr(exporter, attr, None)
+    if state is None or state[0] is not warnings:
+        state = [warnings, []]
+        setattr(exporter, attr, state)
+    return state[1]
 
 
 def note_worker_skip(exporter, result, seen) -> bool:
     """Aggregate a worker skip sentinel; True when result was one.
 
     ``seen`` dedupes augmented copies of the same source frame so the
-    warning counts frames, not tasks.
+    warning counts frames, not tasks.  Callers must still count every
+    sentinel task for the processed-vs-tasks reconciliation in
+    verify_worker_export, deduped or not.
     """
-    if not (isinstance(result, tuple) and len(result) == 3
+    if not (isinstance(result, tuple) and len(result) in (3, 4)
             and result[0] in (MISSING_SOURCE_RESULT,
-                              UNREADABLE_SOURCE_RESULT)):
+                              UNREADABLE_SOURCE_RESULT,
+                              WORKER_ERROR_RESULT)):
         return False
-    kind, frame_number, video_uuid = result
-    key = (kind, video_uuid, frame_number)
+    kind, frame_number, video_uuid = result[:3]
+    reason = str(result[3]) if len(result) == 4 else ""
+    if kind == WORKER_ERROR_RESULT and len(result) != 4:
+        return False
+    key = (kind, video_uuid, frame_number, reason)
     if key in seen:
         return True
     seen.add(key)
@@ -134,39 +169,107 @@ def note_worker_skip(exporter, result, seen) -> bool:
     if kind == MISSING_SOURCE_RESULT:
         note_missing_source_image(exporter, frame_info)
     else:
-        warnings = getattr(exporter, "last_warnings", None)
-        if warnings is None:
-            warnings = exporter.last_warnings = []
-        state = getattr(exporter, "_unreadable_source_state", None)
-        if state is None or state[0] is not warnings:
-            state = [warnings, []]
-            exporter._unreadable_source_state = state
+        attr = ("_unreadable_source_state"
+                if kind == UNREADABLE_SOURCE_RESULT
+                else "_worker_error_state")
         label = f"frame {frame_number}"
         if video_uuid:
             label += f" (video {str(video_uuid)[:8]})"
-        state[1].append(label)
+        if reason:
+            label += f": {reason}"
+        _worker_skip_entries(exporter, attr).append(label)
     return True
 
 
 def flush_worker_skip_warnings(exporter, format_name):
-    """Emit aggregated missing/unreadable-source warnings."""
+    """Emit aggregated missing/unreadable-source/worker-error warnings."""
     from formats.base import flush_missing_source_image_warnings as _flush
     _flush(exporter, format_name,
            detail="no image or label was written (frame skipped)")
     warnings = getattr(exporter, "last_warnings", None)
-    state = getattr(exporter, "_unreadable_source_state", None)
-    if warnings is None or state is None or state[0] is not warnings \
-            or not state[1]:
+    if warnings is None:
         return
-    entries = state[1]
-    state[1] = []
-    shown = "; ".join(entries[:5])
-    if len(entries) > 5:
-        shown += f"; and {len(entries) - 5} more"
-    warnings.append(
-        f"Source image could not be read for {len(entries)} frame(s) "
-        f"during {format_name} export; no image or label was written "
-        f"(frame skipped) for: {shown}.")
+    for attr, template in (
+            ("_unreadable_source_state",
+             "Source image could not be read for {count} frame(s) "
+             "during {format} export; no image or label was written "
+             "(frame skipped) for: {shown}."),
+            ("_worker_error_state",
+             "Worker failed for {count} frame(s) during {format} "
+             "export; those frames were skipped (output missing or "
+             "incomplete) for: {shown}.")):
+        state = getattr(exporter, attr, None)
+        if state is None or state[0] is not warnings or not state[1]:
+            continue
+        entries = state[1]
+        state[1] = []
+        shown = "; ".join(entries[:5])
+        if len(entries) > 5:
+            shown += f"; and {len(entries) - 5} more"
+        warnings.append(template.format(count=len(entries),
+                                        format=format_name,
+                                        shown=shown))
+
+
+def verify_worker_export(exporter, format_name, total_tasks,
+                         processed_count, skipped_count):
+    """Reconcile worker results before writing any success marker.
+
+    Every task must be accounted for as processed or as an aggregated
+    skip (missing/unreadable/error sentinel); an unaccounted result
+    (e.g. a bare None from a worker) is a bug and must fail loudly
+    instead of silently dropping frames.  When tasks existed but none
+    processed, raise before the caller writes data.yaml/classes.txt,
+    so an all-failed export never looks successful.  An empty export
+    (no tasks) keeps its previous behavior.
+    """
+    flush_worker_skip_warnings(exporter, format_name)
+    if processed_count + skipped_count != total_tasks:
+        raise RuntimeError(
+            f"{format_name} export result count mismatch: "
+            f"{processed_count} processed + {skipped_count} skipped "
+            f"!= {total_tasks} task(s); frame(s) are unaccounted "
+            f"for or double-counted.")
+    if total_tasks > 0 and processed_count == 0:
+        warnings = getattr(exporter, "last_warnings", None) or []
+        suffix = f" ({'; '.join(warnings)})" if warnings else ""
+        raise ValueError(
+            f"{format_name} export failed: 0/{total_tasks} frame(s) "
+            f"were processed.{suffix}")
+
+
+def warn_class_folder_collisions(exporter, pairs, format_name):
+    """Warn when distinct class names sanitize to the same folder.
+
+    ``pairs`` is an iterable of (original, folder) for every folder
+    actually created (class list, exported tags, composite names,
+    reserved names such as _unlabeled).  Sanitizing is lossy
+    ('a/b' and 'a_b' both become 'a_b'); when two distinct classes
+    land in one folder they silently merge into a single class in
+    the exported dataset.  Comparison is case-insensitive because
+    the merge also happens on case-insensitive filesystems.
+    """
+    groups = {}
+    for original, folder in pairs:
+        entry = groups.setdefault(str(folder).casefold(),
+                                  ([], []))
+        if str(original) not in entry[0]:
+            entry[0].append(str(original))
+        if str(folder) not in entry[1]:
+            entry[1].append(str(folder))
+    warnings = getattr(exporter, "last_warnings", None)
+    if warnings is None:
+        warnings = exporter.last_warnings = []
+    for originals, folders in groups.values():
+        if len(originals) > 1:
+            shown = folders[0] if len(folders) == 1 else folders
+            message = (
+                f"Class labels {originals!r} all export to folder "
+                f"{shown!r} during {format_name} export after "
+                f"class-name sanitization; they are merged into a "
+                f"single class in the exported dataset.")
+            if message not in warnings:
+                warnings.append(message)
 
 
 def exported_frame_size(frame_info, image_path=None):

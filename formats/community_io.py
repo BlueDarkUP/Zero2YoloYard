@@ -213,8 +213,14 @@ class ViaExporter(BaseFormatExporter):
             "_via_img_metadata": metadata,
             "_via_attributes": {"region": {}, "file": {}},
         }
+        # allow_nan=False: nested attribute inf/nan is already cleaned
+        # above; anything else non-finite must fail loudly here rather
+        # than write invalid Infinity/NaN JSON.  Serialize first so a
+        # failure does not truncate a previous export.
+        text = json.dumps(payload, indent=2, ensure_ascii=False,
+                          allow_nan=False)
         with open(os.path.join(export_dir, "via_annotations.json"), "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write(text)
         flush_missing_source_image_warnings(self, "VIA")
         warn_invalid_image_format(self, options, media_copied)
 
