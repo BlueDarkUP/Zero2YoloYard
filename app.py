@@ -1066,10 +1066,13 @@ def delete_video():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
-    if video_uuid:
-        background_tasks.active_tasks.pop(video_uuid, None)
-        database.delete_video(video_uuid)
-        file_storage.delete_video_files(video_uuid)
+    if not video_uuid:
+        return jsonify({'success': False, 'message': 'video_uuid is required.'}), 400
+    if not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
+    background_tasks.active_tasks.pop(video_uuid, None)
+    database.delete_video(video_uuid)
+    file_storage.delete_video_files(video_uuid)
     return jsonify({'success': True})
 
 
@@ -1117,7 +1120,10 @@ def store_video_frame_bboxes_text():
         frame_number = int(frame_num_raw)
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
-    bboxes_text = validate_bboxes_text(data.get('bboxes_text'))
+    try:
+        bboxes_text = validate_bboxes_text(data.get('bboxes_text'))
+    except ValueError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 400
 
     user = get_current_user()
     username = user.get('username') if user else 'anonymous'
@@ -1356,6 +1362,10 @@ def delete_task():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     task_uuid = data.get('task_uuid')
+    if not task_uuid:
+        return jsonify({'success': False, 'message': 'task_uuid is required.'}), 400
+    if not database.get_task_entity(task_uuid):
+        return jsonify({'success': False, 'message': 'Task not found.'}), 404
     database.delete_task(task_uuid)
     return jsonify({'success': True})
 
@@ -1756,6 +1766,44 @@ def _apply_z_order_action(annotation_data, object_id, action, explicit_value=Non
         obj.z_order = i
     ann.objects = ordered
     return True, None
+
+
+@app.route('/api/frames/versions', methods=['POST'])
+def api_frames_versions():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    versions = {}
+    target_images = data.get('target_images')
+    if isinstance(target_images, list):
+        for item in target_images:
+            if not isinstance(item, dict):
+                continue
+            vu = item.get('video_uuid')
+            fn = item.get('frame_number')
+            if vu and fn is not None:
+                meta = database.get_frame_annotations_meta(vu, int(fn))
+                versions[f"{vu}:{int(fn)}"] = int(meta.get('version', 1)) if isinstance(meta, dict) else 1
+        return jsonify({'success': True, 'versions': versions})
+    vu = data.get('video_uuid')
+    if not vu:
+        return jsonify({'success': False, 'message': 'video_uuid or target_images is required.'}), 400
+    frame_numbers = data.get('frame_numbers')
+    if isinstance(frame_numbers, list):
+        for fn in frame_numbers:
+            meta = database.get_frame_annotations_meta(vu, int(fn))
+            versions[str(int(fn))] = int(meta.get('version', 1)) if isinstance(meta, dict) else 1
+    else:
+        min_f = data.get('start_frame')
+        max_f = data.get('end_frame')
+        for f in database.get_video_frames(vu):
+            fn = int(f['frame_number'])
+            if min_f is not None and fn < int(min_f):
+                continue
+            if max_f is not None and fn > int(max_f):
+                continue
+            versions[str(fn)] = int(f.get('version') or 1)
+    return jsonify({'success': True, 'versions': versions})
 
 
 @app.route('/api/annotations/zOrder', methods=['POST'])
@@ -2286,12 +2334,7 @@ def api_convert_annotation_shape():
                         label=lbl,
                         bbox=[float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])]
                     ))
-                seed_res = database.save_frame_annotations(video_uuid, int(frame_number), ann_data.to_json(), expected_version=conv_exp_ver)
-                if isinstance(seed_res, dict) and seed_res.get('conflict'):
-                    return jsonify(seed_res), 409
-                if isinstance(seed_res, dict) and seed_res.get('version'):
-                    conv_exp_ver = int(seed_res['version'])
-                ann_dict = database.get_frame_annotations(video_uuid, int(frame_number))
+                ann_dict = ann_data.to_dict()
 
         if not ann_dict:
             return jsonify({'success': False, 'message': 'Frame annotations not found.'}), 404
@@ -2366,6 +2409,8 @@ def add_class():
     video_uuid = data.get('video_uuid')
     if not label_name:
         return jsonify({'success': False, 'message': 'Label name cannot be empty.'}), 400
+    if video_uuid and not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
     database.add_class_label(label_name, video_uuid=video_uuid)
     return jsonify({'success': True})
 
@@ -2381,6 +2426,9 @@ def delete_class():
     video_uuid = data.get('video_uuid')
     if not label_name:
         return jsonify({'success': False, 'message': 'Label name is required.'}), 400
+    existing = database.get_all_class_labels(video_uuid=video_uuid)
+    if label_name not in existing:
+        return jsonify({'success': False, 'message': f"Class '{label_name}' not found."}), 404
     database.delete_class_label(label_name, video_uuid=video_uuid)
     return jsonify({'success': True})
 
@@ -3410,7 +3458,12 @@ def flag_ambiguous_cluster_route():
             return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
         data = {}
     target_images = data.get('target_images', [])
-    is_ambiguous = bool(data.get('is_ambiguous', True))
+    if 'is_ambiguous' in data:
+        is_ambiguous = bool(data.get('is_ambiguous'))
+    elif 'flag_status' in data:
+        is_ambiguous = bool(data.get('flag_status'))
+    else:
+        is_ambiguous = True
 
     if not target_images or not isinstance(target_images, list):
         return jsonify({'success': False, 'message': 'target_images must be a non-empty list.'}), 400
@@ -3653,6 +3706,8 @@ def prepare_to_start_tracking():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     video_uuid = data.get('video_uuid')
+    if not video_uuid or not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
     if background_tasks.active_tasks.get(video_uuid):
         return jsonify(
             {'success': False, 'message': 'Another task (extraction or tracking) is already running for this video.'})
@@ -3693,22 +3748,34 @@ def continue_tracking():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     tracker_uuid = data.get('tracker_uuid')
+    ct_vu = data.get('video_uuid')
+    fn_raw = data.get('frame_number')
+    if not tracker_uuid or not ct_vu or fn_raw is None:
+        return jsonify({'success': False, 'message': 'tracker_uuid, video_uuid and frame_number are required.'}), 400
+    try:
+        ct_fn = int(fn_raw)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
     session = background_tasks.tracking_sessions.get(tracker_uuid)
-    if session and session['status'] == 'RUNNING':
-        session['last_client_update'] = time.time()
-        session['bboxes_text'] = data.get('bboxes_text')
-        session['current_frame'] = int(data.get('frame_number')) + 1
-        ct_fn = int(data.get('frame_number'))
-        ct_vu = data.get('video_uuid')
-        try:
-            ct_exp = parse_strict_expected_version(data.get('expected_version'), required=True)
-        except ValueError as exc:
-            return jsonify({'success': False, 'message': str(exc)}), 400
-        ct_res = database.save_frame_bboxes(ct_vu, ct_fn, data.get('bboxes_text'), expected_version=ct_exp)
-        if isinstance(ct_res, dict) and ct_res.get('conflict'):
-            return jsonify(ct_res), 409
-        return jsonify({'success': True})
-    return jsonify({'success': False})
+    if not session or session.get('status') != 'RUNNING':
+        return jsonify({'success': False, 'message': 'Tracking session not found or not running.'}), 404
+    if session.get('video_uuid') and session.get('video_uuid') != ct_vu:
+        return jsonify({'success': False, 'message': 'Tracking session does not belong to this video.'}), 403
+    if not database.get_frame_row(ct_vu, ct_fn):
+        return jsonify({'success': False, 'message': 'Frame not found.'}), 404
+    try:
+        ct_exp = parse_strict_expected_version(data.get('expected_version'), required=True)
+    except ValueError as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 400
+    ct_res = database.save_frame_bboxes(ct_vu, ct_fn, data.get('bboxes_text'), expected_version=ct_exp)
+    if isinstance(ct_res, dict) and ct_res.get('conflict'):
+        return jsonify(ct_res), 409
+    if isinstance(ct_res, dict) and not ct_res.get('success', False):
+        return jsonify(ct_res), 404 if ct_res.get('not_found') else 400
+    session['last_client_update'] = time.time()
+    session['bboxes_text'] = data.get('bboxes_text')
+    session['current_frame'] = ct_fn + 1
+    return jsonify({'success': True})
 
 
 @app.route('/stopTracking', methods=['POST'])
@@ -3719,8 +3786,9 @@ def stop_tracking():
             return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
         _payload = {}
     tracker_uuid = _payload.get('tracker_uuid')
-    if tracker_uuid in background_tasks.tracking_sessions:
-        background_tasks.tracking_sessions[tracker_uuid]['stop_requested'] = True
+    if not tracker_uuid or tracker_uuid not in background_tasks.tracking_sessions:
+        return jsonify({'success': False, 'message': 'Tracker session not found.'}), 404
+    background_tasks.tracking_sessions[tracker_uuid]['stop_requested'] = True
     return jsonify({'success': True})
 
 

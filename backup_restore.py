@@ -581,6 +581,23 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
 
                     orig_frames = file_storage.get_frame_dir(old)
                     if has_frames_arc:
+                        arc_frame_count = sum(
+                            1 for n in namelist
+                            if n.startswith(f"data/frames/{old}/")
+                            and not info_by_name[n].is_dir()
+                            and info_by_name[n].file_size > 0
+                            and n.lower().endswith(_img_exts)
+                        )
+                        if os.path.isdir(orig_frames):
+                            local_frame_count = sum(
+                                1 for fn_name in os.listdir(orig_frames)
+                                if fn_name.lower().endswith(_img_exts)
+                            )
+                            if arc_frame_count < local_frame_count:
+                                warnings.append(
+                                    f"Backup contains {arc_frame_count} frame image(s) for video {old}, "
+                                    f"replacing {local_frame_count} existing local frame(s)."
+                                )
                         _stage_existing(orig_frames, f"frames/{old}")
                     elif os.path.isdir(orig_frames):
                         warnings.append(f"Backup contains no frame images for video {old}; preserved existing local frames.")
@@ -682,6 +699,9 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                                 fname = os.path.basename(arcname)
                                 if not fname:
                                     continue
+                                if not arcname.lower().endswith(_img_exts) or info_by_name[arcname].file_size == 0:
+                                    warnings.append(f"Skipped non-image or empty backup frame entry: {arcname}")
+                                    continue
                                 dest = file_storage.safe_join(file_storage.get_frame_dir(new), fname)
                                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                                 with open(dest, "wb") as fh:
@@ -725,12 +745,15 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         continue
                     sets = ", ".join(f"{k} = :{k}" for k in updates)
                     params = {**updates, "u": new, "fn": frame_number}
-                    conn.execute(
+                    upd_res = conn.execute(
                         database.text(f"UPDATE video_frames SET {sets} "
                                       f"WHERE video_uuid = :u AND frame_number = :fn"),
                         params
                     )
-                    annotation_count += 1
+                    if upd_res.rowcount > 0:
+                        annotation_count += 1
+                    else:
+                        warnings.append(f"Annotation for missing frame {old}#{frame_number} was skipped.")
 
                 # Rebuild derived labels/counts inside the same transaction
                 for old, new in video_map.items():

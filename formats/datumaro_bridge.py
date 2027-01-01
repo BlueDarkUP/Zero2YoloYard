@@ -509,6 +509,8 @@ class DatumaroExporter(BaseFormatExporter):
                 except Exception:
                     media_obj = None
             if media_obj is None:
+                if save_media:
+                    continue
                 width = int(frame.get("width") or 640)
                 height = int(frame.get("height") or 480)
                 media_obj = Image.from_numpy(np.zeros((height, width, 3), dtype=np.uint8))

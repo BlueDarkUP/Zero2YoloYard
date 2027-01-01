@@ -832,20 +832,50 @@ def delete_unlabeled_video_frames(video_uuid):
 
 
 def _recompute_labeled_count(conn, video_uuid):
-    return conn.execute(
-        text("""
-            SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
-            WHERE vf.video_uuid = :u 
-              AND (
-                  vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
-                  OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != '')
-                  OR (vf.tags IS NOT NULL AND vf.tags != '[]' AND TRIM(vf.tags) != '')
-                  OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != '' AND
-                      vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
-              )
-        """),
+    import json as _json
+    labeled_ids = {
+        r[0] for r in conn.execute(
+            text("SELECT DISTINCT fl.frame_id FROM frame_labels fl "
+                 "INNER JOIN video_frames vf ON fl.frame_id = vf.frame_id "
+                 "WHERE vf.video_uuid = :u"),
+            {"u": video_uuid}
+        ).fetchall()
+    }
+    rows = conn.execute(
+        text(
+            "SELECT frame_id, bboxes_text, tags, annotations_json "
+            "FROM video_frames WHERE video_uuid = :u "
+            "AND ("
+            "  (bboxes_text IS NOT NULL AND TRIM(bboxes_text) != '') "
+            "  OR (tags IS NOT NULL AND TRIM(tags) != '' AND TRIM(tags) != '[]') "
+            "  OR (annotations_json IS NOT NULL AND TRIM(annotations_json) != '')"
+            ")"
+        ),
         {"u": video_uuid}
-    ).scalar()
+    ).fetchall()
+    for fid, bt, tg, aj in rows:
+        if fid in labeled_ids:
+            continue
+        if bt and bt.strip():
+            labeled_ids.add(fid)
+            continue
+        if tg and tg.strip() and tg.strip() != '[]':
+            try:
+                tlist = _json.loads(tg)
+                if isinstance(tlist, list) and len(tlist) > 0:
+                    labeled_ids.add(fid)
+                    continue
+            except Exception:
+                labeled_ids.add(fid)
+                continue
+        if aj and aj.strip():
+            try:
+                parsed = _json.loads(aj)
+                if isinstance(parsed, dict) and (parsed.get('objects') or parsed.get('classifications')):
+                    labeled_ids.add(fid)
+            except Exception:
+                pass
+    return len(labeled_ids)
 
 
 def _format_bbox_line(obj):
@@ -1038,20 +1068,46 @@ def apply_atomic_frame_updates(updates, user='system'):
     versions = {}
     affected_videos = set()
 
+    # Group mutators by (video_uuid, frame_number) so multi-object/multi-track edits on
+    # the same frame inside one batch never self-conflict with their own CAS bump.
+    grouped = {}
+    order = []
+    for vu, fn, exp_ver, mutator_fn in updates:
+        key = (vu, int(fn))
+        if key not in grouped:
+            grouped[key] = {"exp_ver": exp_ver, "mutators": [mutator_fn]}
+            order.append(key)
+        else:
+            prev_exp = grouped[key]["exp_ver"]
+            if exp_ver is not None:
+                if prev_exp is None:
+                    grouped[key]["exp_ver"] = exp_ver
+                elif int(prev_exp) != int(exp_ver):
+                    return {
+                        "success": False,
+                        "conflict": True,
+                        "video_uuid": vu,
+                        "frame_number": int(fn),
+                        "message": f"Conflicting expected_version values ({prev_exp} vs {exp_ver}) for frame #{fn}."
+                    }
+            grouped[key]["mutators"].append(mutator_fn)
+
     try:
         with engine.begin() as conn:
-            for vu, fn, exp_ver, mutator_fn in updates:
+            for vu, fn in order:
+                exp_ver = grouped[(vu, fn)]["exp_ver"]
+                mutators = grouped[(vu, fn)]["mutators"]
                 row = conn.execute(
                     text('SELECT frame_id, annotations_json, bboxes_text, tags, version, last_modified_by '
                          'FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
-                    {"u": vu, "fn": int(fn)}
+                    {"u": vu, "fn": fn}
                 ).fetchone()
                 if not row:
                     raise _AtomicBatchAbort({
                         "success": False,
                         "not_found": True,
                         "video_uuid": vu,
-                        "frame_number": int(fn),
+                        "frame_number": fn,
                         "message": f"Frame {fn} of video {vu} not found."
                     })
                 m = row._mapping
@@ -1066,7 +1122,7 @@ def apply_atomic_frame_updates(updates, user='system'):
                         "success": False,
                         "conflict": True,
                         "video_uuid": vu,
-                        "frame_number": int(fn),
+                        "frame_number": fn,
                         "current_version": int(curr_ver),
                         "last_modified_by": curr_user,
                         "message": (
@@ -1089,9 +1145,15 @@ def apply_atomic_frame_updates(updates, user='system'):
                         except Exception:
                             pass
 
-                new_ann = mutator_fn(ann_data)
-                if new_ann is None:
-                    versions[(vu, int(fn))] = int(curr_ver)
+                new_ann = ann_data
+                any_changed = False
+                for mutator_fn in mutators:
+                    res_ann = mutator_fn(new_ann)
+                    if res_ann is not None:
+                        new_ann = res_ann
+                        any_changed = True
+                if not any_changed:
+                    versions[(vu, fn)] = int(curr_ver)
                     continue
 
                 val_errors = new_ann.validate()

@@ -54,9 +54,23 @@ def validate_bboxes_text(s):
         line_s = line.strip()
         if len(line_s) > 0:
             try:
+                raw_parts = line_s.split(',', 5)
+                if len(raw_parts) >= 5:
+                    rx1, ry1, rx2, ry2 = (float(raw_parts[0]), float(raw_parts[1]), float(raw_parts[2]), float(raw_parts[3]))
+                    if not all(np.isfinite([rx1, ry1, rx2, ry2])):
+                        raise ValueError("Non-finite coordinates are not allowed.")
+                    if rx1 < 0 or ry1 < 0 or rx2 <= rx1 or ry2 <= ry1:
+                        raise ValueError("BBox must have non-negative coordinates and positive area (x2 > x1, y2 > y1).")
+                    if not str(raw_parts[4] or "").strip():
+                        raise ValueError("BBox label cannot be empty.")
                 rects, labels, _ = convert_text_to_rects_and_labels(line_s)
                 if not rects or not labels:
                     raise ValueError("Line does not have valid rect coordinates and label.")
+                x1, y1, x2, y2 = rects[0]
+                if x1 < 0 or y1 < 0 or x2 <= x1 or y2 <= y1:
+                    raise ValueError("BBox must have non-negative coordinates and positive area (x2 > x1, y2 > y1).")
+                if not str(labels[0] or "").strip():
+                    raise ValueError("BBox label cannot be empty.")
             except Exception as e:
                 message = f"Error: Line '{line}' is not a valid bbox format. Details: {e}"
                 logging.critical(message)

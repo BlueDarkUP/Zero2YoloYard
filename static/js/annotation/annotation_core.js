@@ -378,10 +378,15 @@ class AnnotationCore {
             this._saveAbortControllers.delete(frameNum);
         }
         st.editGen += 1;
+        st.dismissedGen = st.editGen;
         st.conflictSnapshot = null;
         st.dirtySnapshot = null;
         st.lastError = null;
         st.status = 'clean';
+        st.loaded = false;
+        if (frameNum === this.currentFrame) {
+            this._canvasFrame = null;
+        }
         if (this._saveQueue) this._saveQueue.delete(frameNum);
         if (this._pendingSaves) this._pendingSaves.delete(frameNum);
         if (this._failedSaves) this._failedSaves.delete(frameNum);
@@ -501,12 +506,23 @@ class AnnotationCore {
                 if (st.editGen !== startGen || st.dirtySnapshot !== null) {
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
-                if (data.annotations) {
+                if (data.annotations !== undefined && data.annotations !== null) {
+                    let parsedAnn = null;
                     if (typeof data.annotations === 'string') {
-                        try { this.annotations = JSON.parse(data.annotations); } catch(e) {}
-                    } else if (typeof data.annotations === 'object') {
-                        this.annotations = data.annotations;
+                        parsedAnn = JSON.parse(data.annotations);
+                    } else {
+                        parsedAnn = data.annotations;
                     }
+                    if (!parsedAnn || typeof parsedAnn !== 'object' || Array.isArray(parsedAnn)) {
+                        throw new Error('Invalid annotations payload shape from server');
+                    }
+                    if (parsedAnn.objects !== undefined && !Array.isArray(parsedAnn.objects)) {
+                        throw new Error('Invalid annotations.objects shape from server');
+                    }
+                    if (parsedAnn.classifications !== undefined && !Array.isArray(parsedAnn.classifications)) {
+                        throw new Error('Invalid annotations.classifications shape from server');
+                    }
+                    this.annotations = parsedAnn;
                     if (!this.annotations.objects) this.annotations.objects = [];
                     if (!this.annotations.classifications) this.annotations.classifications = [];
                 } else {
@@ -637,7 +653,7 @@ class AnnotationCore {
                     };
                     if (controller) fetchOpts.signal = controller.signal;
                     const res = await fetch('/saveFrameAnnotations', fetchOpts);
-                    if (snapshot.fromConflictResolution && (st.editGen > snapshot.editGen || (controller && controller.signal && controller.signal.aborted))) {
+                    if (snapshot.fromConflictResolution && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
                         lastResult = { success: false, aborted: true, reason: 'dismissed' };
                         continue;
                     }
@@ -646,12 +662,14 @@ class AnnotationCore {
                     try { data = await res.json(); } catch(e) { parseErr = e; }
                     const validObj = Boolean(data && typeof data === 'object' && !Array.isArray(data));
                     if (res.status === 409 || (validObj && data.conflict)) {
-                        const msg = `⚠️ Concurrency Conflict: Frame #${saveFrame} was updated by ${data.last_modified_by || 'another user'} (v${data.current_version}). Reloading latest annotations...`;
-                        if (data.current_version) {
-                            st.version = data.current_version;
-                            if (this._frameVersions) this._frameVersions.set(saveFrame, data.current_version);
+                        const modBy = (validObj && data.last_modified_by) ? data.last_modified_by : 'another user';
+                        const curVer = (validObj && Number.isInteger(data.current_version)) ? data.current_version : undefined;
+                        const msg = `⚠️ Concurrency Conflict: Frame #${saveFrame} was updated by ${modBy} (v${curVer ?? '?'}). Reloading latest annotations...`;
+                        if (curVer) {
+                            st.version = curVer;
+                            if (this._frameVersions) this._frameVersions.set(saveFrame, curVer);
                             if (saveFrame === this.currentFrame) {
-                                this.currentVersion = data.current_version;
+                                this.currentVersion = curVer;
                             }
                         }
                         if (st.dirtySnapshot) {
@@ -659,8 +677,8 @@ class AnnotationCore {
                                 frameNumber: saveFrame,
                                 annotationsJson: st.dirtySnapshot.annotationsJson,
                                 editGen: st.dirtySnapshot.editGen,
-                                serverVersion: data.current_version || st.version,
-                                lastModifiedBy: data.last_modified_by || 'another user'
+                                serverVersion: curVer || st.version,
+                                lastModifiedBy: modBy
                             };
                             this._conflictSaves.set(saveFrame, st.conflictSnapshot);
                         }
@@ -681,11 +699,12 @@ class AnnotationCore {
                         if (saveFrame === this.currentFrame) {
                             this.fetchAnnotations();
                         }
-                        lastResult = data;
+                        lastResult = validObj ? data : { success: false, conflict: true, status: 409 };
                         continue;
                     }
-                    if (!res.ok || parseErr || !validObj || data.success !== true || !Number.isInteger(data.version) || data.version < 1) {
-                        const detail = (validObj && data.message) ? data.message : (parseErr ? 'Invalid JSON response from server' : 'Server error');
+                    const versionAdvanced = expectedVersion == null || (validObj && data.version > expectedVersion);
+                    if (!res.ok || parseErr || !validObj || data.success !== true || !Number.isInteger(data.version) || data.version < 1 || !versionAdvanced) {
+                        const detail = (validObj && data.message) ? data.message : (parseErr ? 'Invalid JSON response from server' : (!versionAdvanced ? 'Server did not advance version' : 'Server error'));
                         const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${detail}`;
                         st.status = 'failed';
                         st.lastError = errMsg;
@@ -725,7 +744,7 @@ class AnnotationCore {
                     }
                     lastResult = data;
                 } catch (err) {
-                    if (snapshot.fromConflictResolution && (st.editGen > snapshot.editGen || (controller && controller.signal && controller.signal.aborted))) {
+                    if (snapshot.fromConflictResolution && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
                         lastResult = { success: false, aborted: true, reason: 'dismissed' };
                         continue;
                     }

@@ -75,6 +75,23 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
         if field in obj:
             _check_val(obj[field], f"{path}.{field}")
 
+    def _check_attr_strings(val: Any, p: str) -> None:
+        if isinstance(val, float) and not math.isfinite(val):
+            raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {p}.")
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
+                raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+        elif isinstance(val, dict):
+            for k, v in val.items():
+                _check_attr_strings(v, f"{p}.{k}")
+        elif isinstance(val, (list, tuple)):
+            for idx, item in enumerate(val):
+                _check_attr_strings(item, f"{p}[{idx}]")
+
+    if "attributes" in obj and obj["attributes"] is not None:
+        _check_attr_strings(obj["attributes"], f"{path}.attributes")
+
 
 def assert_finite_numbers(obj: Any, path: str = "$") -> None:
     """Recursively verify that no float in obj is NaN or infinite."""

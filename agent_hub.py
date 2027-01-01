@@ -843,6 +843,8 @@ def handle_import_trained_model(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_delete_trained_model(args: Dict[str, Any]) -> Dict[str, Any]:
     uuid_val = args.get("model_uuid")
+    if not uuid_val or not database.get_model_entity(uuid_val):
+        raise ValueError(f"Trained model '{uuid_val}' not found.")
     database.delete_model(uuid_val)
     file_storage.delete_model_files(uuid_val)
     return {"success": True, "model_uuid": uuid_val}
@@ -1026,6 +1028,9 @@ def handle_get_video_info(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_delete_video(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
+    if not v_uuid or not database.get_video_entity(v_uuid):
+        raise ValueError(f"Video '{v_uuid}' not found.")
+    background_tasks.active_tasks.pop(v_uuid, None)
     database.delete_video(v_uuid)
     file_storage.delete_video_files(v_uuid)
     return {"success": True, "video_uuid": v_uuid}
@@ -1219,6 +1224,8 @@ def handle_add_class(args: Dict[str, Any]) -> Dict[str, Any]:
     vu = (args.get("video_uuid") or "").strip() or None
     if not c_name:
         raise ValueError("class_name cannot be empty.")
+    if vu and not database.get_video_entity(vu):
+        raise ValueError(f"Video '{vu}' not found.")
     database.add_class_label(c_name, video_uuid=vu)
     return {"success": True, "class_name": c_name, "video_uuid": vu}
 
@@ -1240,6 +1247,11 @@ def handle_add_class(args: Dict[str, Any]) -> Dict[str, Any]:
 def handle_delete_class(args: Dict[str, Any]) -> Dict[str, Any]:
     c_name = (args.get("class_name") or args.get("label_name") or "").strip()
     vu = (args.get("video_uuid") or "").strip() or None
+    if not c_name:
+        raise ValueError("class_name is required.")
+    existing = database.get_all_class_labels(video_uuid=vu)
+    if c_name not in existing:
+        raise ValueError(f"Class '{c_name}' not found.")
     database.delete_class_label(c_name, video_uuid=vu)
     return {"success": True, "class_name": c_name, "video_uuid": vu}
 
@@ -1265,6 +1277,11 @@ def handle_set_class_prompt(args: Dict[str, Any]) -> Dict[str, Any]:
     vu = (args.get("video_uuid") or "").strip() or None
     if not c_name:
         raise ValueError("class_name is required.")
+    if vu and not database.get_video_entity(vu):
+        raise ValueError(f"Video '{vu}' not found.")
+    existing = database.get_all_class_labels(video_uuid=vu)
+    if c_name not in existing:
+        raise ValueError(f"Class '{c_name}' not found.")
     database.set_class_sam3_prompt(c_name, prompt, video_uuid=vu)
     return {"success": True, "class_name": c_name, "sam3_prompt": prompt, "video_uuid": vu}
 
@@ -1369,26 +1386,47 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Both old_class_name and new_class_name are required.")
     if old_name == new_name:
         return {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": 0}
+    if vu and not database.get_video_entity(vu):
+        raise ValueError(f"Video '{vu}' not found.")
 
+    existing_classes = database.get_all_class_labels(video_uuid=vu)
+    old_in_registry = old_name in existing_classes
     updated_count = 0
     with database.engine.begin() as conn:
         if vu:
-            conn.execute(
-                database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old AND video_uuid = :vu"),
-                {"old": old_name, "new": new_name, "vu": vu}
-            )
+            if new_name in existing_classes:
+                conn.execute(
+                    database.text("DELETE FROM class_labels WHERE label_name = :old AND video_uuid = :vu"),
+                    {"old": old_name, "vu": vu}
+                )
+            else:
+                conn.execute(
+                    database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old AND video_uuid = :vu"),
+                    {"old": old_name, "new": new_name, "vu": vu}
+                )
             conn.execute(
                 database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old AND frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :vu)"),
                 {"old": old_name, "new": new_name, "vu": vu}
             )
             frames = conn.execute(
                 database.text(
-                    "SELECT frame_id, annotations_json, bboxes_text FROM video_frames "
-                    "WHERE video_uuid = :vu AND (annotations_json LIKE :pattern OR bboxes_text LIKE :pattern)"
+                    "SELECT frame_id, annotations_json, bboxes_text, suggested_bboxes_text FROM video_frames "
+                    "WHERE video_uuid = :vu AND (annotations_json LIKE :pattern OR bboxes_text LIKE :pattern OR suggested_bboxes_text LIKE :pattern)"
                 ),
                 {"vu": vu, "pattern": f"%{old_name}%"}
             ).fetchall()
         else:
+            existing_new = {
+                r[0] for r in conn.execute(
+                    database.text("SELECT video_uuid FROM class_labels WHERE label_name = :new"),
+                    {"new": new_name}
+                ).fetchall()
+            }
+            if existing_new:
+                conn.execute(
+                    database.text("DELETE FROM class_labels WHERE label_name = :old AND video_uuid IN (SELECT video_uuid FROM class_labels WHERE label_name = :new)"),
+                    {"old": old_name, "new": new_name}
+                )
             conn.execute(
                 database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old"),
                 {"old": old_name, "new": new_name}
@@ -1399,15 +1437,16 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
             )
             frames = conn.execute(
                 database.text(
-                    "SELECT frame_id, annotations_json, bboxes_text FROM video_frames "
-                    "WHERE annotations_json LIKE :pattern OR bboxes_text LIKE :pattern"
+                    "SELECT frame_id, annotations_json, bboxes_text, suggested_bboxes_text FROM video_frames "
+                    "WHERE annotations_json LIKE :pattern OR bboxes_text LIKE :pattern OR suggested_bboxes_text LIKE :pattern"
                 ),
                 {"pattern": f"%{old_name}%"}
             ).fetchall()
         for row in frames:
-            fid, ann_raw, bt_raw = row
+            fid, ann_raw, bt_raw, sbt_raw = row
             new_ann_raw = ann_raw
             new_bt_raw = bt_raw
+            new_sbt_raw = sbt_raw
             changed = False
             if ann_raw:
                 try:
@@ -1426,31 +1465,37 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                         changed = True
                 except Exception:
                     pass
-            if bt_raw:
-                bt_lines = bt_raw.split('\n')
-                new_lines = []
-                bt_changed = False
-                for line in bt_lines:
-                    parts = line.split(',')
-                    if len(parts) >= 5 and parts[4].strip() == old_name:
-                        parts[4] = new_name
-                        new_lines.append(','.join(parts))
-                        bt_changed = True
-                    else:
-                        new_lines.append(line)
-                if bt_changed:
-                    new_bt_raw = '\n'.join(new_lines)
-                    changed = True
+            for raw_text, is_sugg in ((bt_raw, False), (sbt_raw, True)):
+                if raw_text:
+                    bt_lines = raw_text.split('\n')
+                    new_lines = []
+                    bt_changed = False
+                    for line in bt_lines:
+                        parts = line.split(',')
+                        if len(parts) >= 5 and parts[4].strip() == old_name:
+                            parts[4] = new_name
+                            new_lines.append(','.join(parts))
+                            bt_changed = True
+                        else:
+                            new_lines.append(line)
+                    if bt_changed:
+                        if is_sugg:
+                            new_sbt_raw = '\n'.join(new_lines)
+                        else:
+                            new_bt_raw = '\n'.join(new_lines)
+                        changed = True
             if changed:
                 conn.execute(
                     database.text(
                         "UPDATE video_frames SET annotations_json = :ann, bboxes_text = :bt, "
-                        "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
-                        "WHERE frame_id = :fid"
+                        "suggested_bboxes_text = :sbt, version = COALESCE(version, 1) + 1, "
+                        "updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid"
                     ),
-                    {"ann": new_ann_raw, "bt": new_bt_raw, "fid": fid, "t": now_ms, "u": username}
+                    {"ann": new_ann_raw, "bt": new_bt_raw, "sbt": new_sbt_raw, "fid": fid, "t": now_ms, "u": username}
                 )
                 updated_count += 1
+    if not old_in_registry and updated_count == 0:
+        raise ValueError(f"Class '{old_name}' not found.")
     return {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": updated_count}
 
 
@@ -1677,12 +1722,20 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     class_name = args.get("class_name")
     video_uuids = args.get("video_uuids", [])
     conf = float(args.get("confidence_threshold", 0.5))
+    if not video_uuids:
+        raise ValueError("video_uuids list cannot be empty.")
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            raise ValueError(f"Video '{vu}' not found.")
     process_all = bool(args.get("process_all_frames", True))
 
     if not video_uuids:
         raise ValueError("video_uuids list cannot be empty.")
     if not class_name:
         raise ValueError("class_name is required.")
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            raise ValueError(f"Video '{vu}' not found.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -1728,6 +1781,11 @@ def handle_batch_apply_pose_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     class_name = args.get("class_name")
     video_uuids = args.get("video_uuids", [])
     conf = float(args.get("confidence_threshold", 0.5))
+    if not video_uuids:
+        raise ValueError("video_uuids list cannot be empty.")
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            raise ValueError(f"Video '{vu}' not found.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -1765,6 +1823,10 @@ def handle_pre_annotate_with_model(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     m_uuid = args.get("model_uuid")
     conf = float(args.get("confidence", 0.5))
+    if not v_uuid or not database.get_video_entity(v_uuid):
+        raise ValueError(f"Video '{v_uuid}' not found.")
+    if not m_uuid or not database.get_model_entity(m_uuid):
+        raise ValueError(f"Model '{m_uuid}' not found.")
 
     threading.Thread(
         target=background_tasks.pre_annotate_video_task,
@@ -1833,6 +1895,8 @@ def handle_start_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
     start_f = int(args.get("start_frame"))
     bbox = args.get("bbox")
     c_name = args.get("class_name")
+    if not v_uuid or not database.get_video_entity(v_uuid):
+        raise ValueError(f"Video '{v_uuid}' not found.")
 
     tracker_uuid = str(uuid.uuid4())
     init_bboxes_text = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]},{c_name}"
@@ -1998,7 +2062,10 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     f_num = int(args.get("frame_number"))
     ann_dict = args.get("annotations", {})
     expected_version = args.get("expected_version")
-    force = bool(args.get("force", False))
+    force_raw = args.get("force", False)
+    if not isinstance(force_raw, bool):
+        raise ValueError("Invalid force: must be a boolean.")
+    force = force_raw
 
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
@@ -2039,7 +2106,9 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
             "end_frame": {"type": "integer"},
             "start_bbox": {"type": "array", "description": "[x1, y1, x2, y2]"},
             "end_bbox": {"type": "array", "description": "[x1, y1, x2, y2]"},
-            "class_name": {"type": "string"}
+            "class_name": {"type": "string"},
+            "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
+            "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
         "required": ["video_uuid", "start_frame", "end_frame", "start_bbox", "end_bbox", "class_name"]
     },
@@ -2103,7 +2172,9 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
             "end_frame": {"type": "integer"},
             "start_keypoints": {"type": "array"},
             "end_keypoints": {"type": "array"},
-            "class_name": {"type": "string"}
+            "class_name": {"type": "string"},
+            "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
+            "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
         "required": ["video_uuid", "start_frame", "end_frame", "start_keypoints", "end_keypoints", "class_name"]
     },
@@ -2166,7 +2237,9 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
             "video_uuid": {"type": "string", "description": "UUID of the video stream."},
             "object_id": {"type": "string", "description": "Optional object/track ID to interpolate. If omitted, interpolates all tracks."},
             "start_frame": {"type": "integer", "description": "Optional starting frame boundary."},
-            "end_frame": {"type": "integer", "description": "Optional ending frame boundary."}
+            "end_frame": {"type": "integer", "description": "Optional ending frame boundary."},
+            "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
+            "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
         "required": ["video_uuid"]
     },
@@ -2301,9 +2374,10 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
             "video_uuid": {"type": "string", "description": "UUID of the video stream."},
             "frame_number": {"type": "integer", "description": "Frame number containing the polygon."},
             "object_id": {"type": "string", "description": "Object ID of the polygon annotation."},
-            "tolerance": {"type": "number", "description": "Epsilon simplification tolerance in pixels (default: 2.0).", "default": 2.0}
+            "tolerance": {"type": "number", "description": "Epsilon simplification tolerance in pixels (default: 2.0).", "default": 2.0},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number", "object_id"]
+        "required": ["video_uuid", "frame_number", "object_id", "expected_version"]
     },
     returns={
         "type": "object",
@@ -2362,9 +2436,10 @@ def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
             "video_uuid": {"type": "string", "description": "UUID of the video stream."},
             "frame_number": {"type": "integer", "description": "Frame number containing the object."},
             "object_id": {"type": "string", "description": "Object ID to convert."},
-            "target_shape": {"type": "string", "enum": ["bbox", "polygon"], "description": "Target shape type ('bbox' or 'polygon')."}
+            "target_shape": {"type": "string", "enum": ["bbox", "polygon"], "description": "Target shape type ('bbox' or 'polygon')."},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number", "object_id", "target_shape"]
+        "required": ["video_uuid", "frame_number", "object_id", "target_shape", "expected_version"]
     },
     returns={
         "type": "object",
@@ -2441,9 +2516,10 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
             "points": {"type": "array", "description": "[[x, y], ...] polygon vertex coordinates for segmentation."},
             "holes": {"type": "array", "description": "[[[x, y], ...], ...] interior hole polygon coordinates for segmentation."},
             "keypoints": {"type": "array", "description": "[{'name': '...', 'x': x, 'y': y, 'v': v}, ...] keypoint list for pose estimation."},
-            "object_id": {"type": "string", "description": "Optional custom unique identifier for this object."}
+            "object_id": {"type": "string", "description": "Optional custom unique identifier for this object."},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number", "label"]
+        "required": ["video_uuid", "frame_number", "label", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "object_id": {"type": "string"}}}
 )
@@ -2490,9 +2566,10 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "video_uuid": {"type": "string"},
             "frame_number": {"type": "integer"},
-            "object_id": {"type": "string", "description": "ID of the object to delete."}
+            "object_id": {"type": "string", "description": "ID of the object to delete."},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number", "object_id"]
+        "required": ["video_uuid", "frame_number", "object_id", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2526,9 +2603,10 @@ def handle_delete_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
         "type": "object",
         "properties": {
             "video_uuid": {"type": "string"},
-            "frame_number": {"type": "integer"}
+            "frame_number": {"type": "integer"},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number"]
+        "required": ["video_uuid", "frame_number", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2549,9 +2627,10 @@ def handle_clear_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "video_uuid": {"type": "string"},
             "frame_number": {"type": "integer"},
-            "is_ambiguous": {"type": "boolean", "default": True}
+            "is_ambiguous": {"type": "boolean", "default": True},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number"]
+        "required": ["video_uuid", "frame_number", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}, "is_ambiguous": {"type": "boolean"}}}
 )
@@ -2670,7 +2749,9 @@ def handle_cluster_images(args: Dict[str, Any]) -> Dict[str, Any]:
             "video_uuid": {"type": "string"},
             "cluster_id": {"type": "integer"},
             "class_name": {"type": "string"},
-            "frame_numbers": {"type": "array", "description": "List of frame numbers in cluster."}
+            "frame_numbers": {"type": "array", "description": "List of frame numbers in cluster."},
+            "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for target frames."},
+            "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
         "required": ["video_uuid", "class_name", "frame_numbers"]
     },
@@ -2713,9 +2794,10 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "video_uuid": {"type": "string"},
             "frame_number": {"type": "integer"},
-            "classifications": {"type": "array", "description": "List of class names assigned to this image."}
+            "classifications": {"type": "array", "description": "List of class names assigned to this image."},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number", "classifications"]
+        "required": ["video_uuid", "frame_number", "classifications", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2738,9 +2820,10 @@ def handle_set_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
         "type": "object",
         "properties": {
             "video_uuid": {"type": "string"},
-            "frame_number": {"type": "integer"}
+            "frame_number": {"type": "integer"},
+            "expected_version": {"type": "integer", "description": "Required optimistic concurrency version of the target frame."}
         },
-        "required": ["video_uuid", "frame_number"]
+        "required": ["video_uuid", "frame_number", "expected_version"]
     },
     returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
 )
@@ -2858,7 +2941,10 @@ def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
             cancelled = True
 
     if t_uuid and t_uuid in background_tasks.batch_apply_sessions:
-        background_tasks.batch_apply_sessions[t_uuid]["status"] = "canceled"
+        sess = background_tasks.batch_apply_sessions[t_uuid]
+        if sess.get("status") in ("canceled", "completed", "failed"):
+            return {"success": False, "message": f"Batch session already {sess.get('status')}."}
+        sess["status"] = "canceled"
         cancelled = True
 
     if not cancelled:
@@ -3079,6 +3165,10 @@ def handle_create_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("description is required.")
     if not video_uuids:
         raise ValueError("video_uuids list cannot be empty.")
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            raise ValueError(f"Video '{vu}' not found.")
+        raise ValueError("video_uuids list cannot be empty.")
 
     create_time = int(time.time() * 1000)
     dataset_uuid = database.create_dataset_entry(
@@ -3187,6 +3277,8 @@ def handle_set_dataset_augmentations(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_delete_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
     d_uuid = args.get("dataset_uuid")
+    if not d_uuid or not database.get_dataset_entity(d_uuid):
+        raise ValueError(f"Dataset '{d_uuid}' not found.")
     database.delete_dataset(d_uuid)
     file_storage.delete_dataset_files(d_uuid)
     return {"success": True, "dataset_uuid": d_uuid}

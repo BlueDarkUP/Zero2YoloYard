@@ -589,3 +589,230 @@ console.log(JSON.stringify({
         loaded = settings_manager.load_settings()
         for i in range(8):
             self.assertEqual(loaded.get(f'custom_race_k_{i}'), 'v_9')
+
+    def test_frontend_restore_inflight_plus_new_edit_no_fake_409(self):
+        out = self._run_node_core_script("""
+let postVersions = [];
+let releaseRestore = null;
+let step = 0;
+sandbox.fetch = async (url, opts) => {
+  if (url.startsWith('/getFrameAnnotations')) {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } }) };
+  }
+  const body = JSON.parse(opts.body);
+  postVersions.push(body.expected_version);
+  step += 1;
+  if (step === 1) {
+    return { ok: false, status: 409, json: async () => ({ success: false, conflict: true, current_version: 2, last_modified_by: 'bob' }) };
+  }
+  if (step === 2) {
+    return await new Promise((resolve) => {
+      releaseRestore = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, version: 3 }) });
+    });
+  }
+  return { ok: true, status: 200, json: async () => ({ success: true, version: 4 }) };
+};
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+await core.fetchAnnotations();
+core.annotations.objects = [{ id: 'mine', type: 'bbox', label: 'car', bbox: [1,1,2,2] }];
+await core.saveAnnotations(false); // 409 -> v2
+await core.fetchAnnotations();
+const restoreP = core.restoreConflictEdits(0); // in-flight with expected_version=2
+core.annotations.objects = [{ id: 'newer', type: 'bbox', label: 'car', bbox: [3,3,4,4] }];
+const newerP = core.saveAnnotations(false); // queued while restore is in-flight!
+releaseRestore();
+await restoreP;
+await newerP;
+const st = core._getFrameState(0);
+console.log(JSON.stringify({ postVersions, finalVersion: st.version, status: st.status }));
+""")
+        # postVersions: [2 (409), 2 (restore->v3), 3 (newer->v4)]
+        self.assertEqual(out['postVersions'], [2, 2, 3])
+        self.assertEqual(out['finalVersion'], 4)
+        self.assertEqual(out['status'], 'clean')
+
+    def test_frontend_post_version_must_exceed_expected_and_409_non_json_and_get_bad_shape_and_dismiss_refetch(self):
+        out = self._run_node_core_script("""
+let mode = 'get_bad_shape';
+let releaseDismissGet = null;
+sandbox.fetch = async (url, opts) => {
+  if (url.startsWith('/getFrameAnnotations')) {
+    if (mode === 'get_bad_shape') {
+      return { ok: true, status: 200, json: async () => ({ success: true, version: 1, annotations: [1, 2, 3] }) };
+    }
+    if (mode === 'slow_dismiss_get') {
+      return await new Promise((resolve) => {
+        releaseDismissGet = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, version: 2, annotations: { objects: [{id:'srv'}], classifications: [] } }) });
+      });
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } }) };
+  }
+  if (mode === 'post_stale_ver_200') {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 2 }) }; // expected was 2, not > expected!
+  }
+  if (mode === 'post_409_html') {
+    return { ok: false, status: 409, json: async () => { throw new SyntaxError('html'); } };
+  }
+  return { ok: false, status: 409, json: async () => ({ success: false, conflict: true, current_version: 2, last_modified_by: 'bob' }) };
+};
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+await core.fetchAnnotations();
+const loadedBadShape = core._getFrameState(0).loaded;
+
+mode = 'get_ok';
+await core.fetchAnnotations();
+mode = 'post_409_html';
+core.annotations.objects = [{ id: 'a', type: 'bbox', label: 'car', bbox: [1,1,2,2] }];
+await core.saveAnnotations(false);
+const statusAfter409Html = core._getFrameState(0).status;
+
+mode = 'get_ok';
+await core.fetchAnnotations();
+mode = 'post_stale_ver_200';
+core.annotations.objects = [{ id: 'b', type: 'bbox', label: 'car', bbox: [1,1,2,2] }];
+await core.saveAnnotations(false);
+const statusAfterUnbumped200 = core._getFrameState(0).status;
+const conflictStillKept = Boolean(core._getFrameState(0).conflictSnapshot);
+
+mode = 'slow_dismiss_get';
+core.dismissConflict(0);
+const blockedDuringDismissRefetch = await core.saveAnnotations(false);
+releaseDismissGet();
+await new Promise(r => setTimeout(r, 10));
+console.log(JSON.stringify({
+  loadedBadShape,
+  statusAfter409Html,
+  statusAfterUnbumped200,
+  conflictStillKept,
+  blockedReason: blockedDuringDismissRefetch && blockedDuringDismissRefetch.reason
+}));
+""")
+        self.assertFalse(out['loadedBadShape'])
+        self.assertEqual(out['statusAfter409Html'], 'conflict')
+        self.assertEqual(out['statusAfterUnbumped200'], 'failed')
+        self.assertTrue(out['conflictStillKept'])
+        self.assertEqual(out['blockedReason'], 'frame_not_loaded')
+
+    def test_ghost_count_bboxes_nan_400_and_direct_exporter_nan(self):
+        vu = self._mk_video(frames=3, annotation_type='detection')
+        # Compact empty JSON on frames 1 and 2, real label only on frame 0
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET annotations_json = '{\"objects\":[],\"classifications\":[]}' "
+                "WHERE video_uuid = :vu AND frame_number IN (1, 2)"
+            ), {'vu': vu})
+        database.save_frame_annotations(vu, 0, json.dumps({
+            'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]}],
+            'classifications': [],
+        }), expected_version=1, user='admin')
+        v_ent = database.get_video_entity(vu)
+        self.assertEqual(v_ent['labeled_frame_count'], 1)
+
+        # /storeVideoFrameBboxesText with NaN -> 400 (never 500)
+        res_nan = self._post('/storeVideoFrameBboxesText', {
+            'video_uuid': vu, 'frame_number': 0,
+            'bboxes_text': 'nan,0,10,20,car',
+            'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(res_nan.status_code, 400)
+
+        # Direct formats.export_dataset('cvat_xml', ...) with NaN sanitizes it
+        import formats
+        from annotation_model import AnnotationData, AnnotationObject
+        out_dir = tempfile.mkdtemp(prefix='z2yy_direct_nan_')
+        try:
+            bad_ann = AnnotationData(objects=[
+                AnnotationObject(id='bad', type='bbox', label='car', bbox=[float('nan'), 0, 10, 10]),
+                AnnotationObject(id='ok', type='bbox', label='car', bbox=[1, 1, 20, 20]),
+            ])
+            formats.export_dataset('cvat_xml', out_dir, [{
+                'video_uuid': vu, 'frame_number': 0,
+                'annotations': bad_ann, 'width': 128, 'height': 96,
+            }], ['car'])
+            xml_path = os.path.join(out_dir, 'annotations.xml')
+            with open(xml_path, 'r', encoding='utf-8') as f:
+                xml_txt = f.read().lower()
+            self.assertNotIn('nan', xml_txt)
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+    def test_part1_multi_track_single_bump_flag_status_force_and_bogus_targets(self):
+        vu = self._mk_video(frames=4, annotation_type='detection')
+        # Two tracks sharing intermediate frame 1 and frame 2
+        database.save_frame_annotations(vu, 0, json.dumps({
+            'objects': [
+                {'id': 't1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 30, 30]},
+                {'id': 't2', 'type': 'bbox', 'label': 'car', 'bbox': [50, 50, 70, 70]},
+            ], 'classifications': []
+        }), expected_version=1, user='admin')
+        database.save_frame_annotations(vu, 3, json.dumps({
+            'objects': [
+                {'id': 't1', 'type': 'bbox', 'label': 'car', 'bbox': [20, 20, 40, 40]},
+                {'id': 't2', 'type': 'bbox', 'label': 'car', 'bbox': [60, 60, 80, 80]},
+            ], 'classifications': []
+        }), expected_version=1, user='admin')
+
+        # All-tracks mode on frames 1 & 2 (both at v1) must NOT self-conflict
+        r_all = self._post('/api/interpolateTrackGaps', {'video_uuid': vu, 'expected_version': 1}, role='admin')
+        self.assertEqual(r_all.status_code, 200, r_all.get_json())
+        self.assertEqual(database.get_frame_annotations_meta(vu, 1)['version'], 2)
+
+        # flagAmbiguousCluster respects flag_status=False
+        r_flag = self._post('/api/flagAmbiguousCluster', {
+            'target_images': [{'video_uuid': vu, 'frame_number': 1}],
+            'flag_status': False,
+            'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(r_flag.status_code, 200, r_flag.get_json())
+        self.assertFalse(database.get_frame_annotations(vu, 1).get('is_ambiguous'))
+
+        # convertAnnotationShape on bboxes-only frame bumps version ONCE (v1 -> v2)
+        vu_bb = self._mk_video(frames=1, annotation_type='detection')
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET bboxes_text = '10,10,50,50,car,bb1' WHERE video_uuid = :vu AND frame_number = 0"
+            ), {'vu': vu_bb})
+        r_conv = self._post('/api/convertAnnotationShape', {
+            'video_uuid': vu_bb, 'frame_number': 0, 'object_id': 'bb1',
+            'target_shape': 'polygon', 'expected_version': 1,
+        }, role='admin')
+        self.assertEqual(r_conv.status_code, 200, r_conv.get_json())
+        self.assertEqual(r_conv.get_json()['version'], 2)
+
+        # agent force="false" string must be rejected (400), not treated as True
+        r_force = self._exec_agent('admin', 'z2yy_save_frame_annotations', {
+            'video_uuid': vu_bb, 'frame_number': 0,
+            'annotations': {'objects': []}, 'force': 'false',
+        })
+        self.assertEqual(r_force.status_code, 400)
+
+        # 12 agent write tools declare expected_version in schema
+        schemas = {t['function']['name']: t['function']['parameters'] for t in agent_hub.get_all_tools_schema()}
+        for tname in (
+            'z2yy_interpolate_bboxes', 'z2yy_interpolate_pose_keypoints', 'z2yy_interpolate_track_gaps',
+            'z2yy_simplify_polygon', 'z2yy_convert_annotation_shape', 'z2yy_add_annotation_object',
+            'z2yy_delete_annotation_object', 'z2yy_clear_frame_annotations', 'z2yy_set_frame_ambiguous',
+            'z2yy_batch_tag_cluster', 'z2yy_set_frame_classifications', 'z2yy_clear_frame_classifications',
+        ):
+            self.assertIn('expected_version', schemas[tname]['properties'], f"{tname} missing expected_version in schema")
+
+        # Bogus targets return 404 / success=False
+        self.assertEqual(self._post('/deleteVideo', {'video_uuid': 'no_such_vid'}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/deleteTask', {'task_uuid': 'no_such_task'}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/deleteClass', {'label_name': 'no_such_cls'}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/stopTracking', {'tracker_uuid': 'no_such_trk'}, role='admin').status_code, 404)
+        self.assertEqual(self._exec_agent('admin', 'z2yy_delete_video', {'video_uuid': 'no_such_vid'}).status_code, 400)
+
+        # attributes string "NaN" -> 400 & bboxes_text zero-area -> 400
+        r_attr_nan = self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_bb, 'frame_number': 0, 'expected_version': 2,
+            'annotations_json': {'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [1, 1, 5, 5], 'attributes': {'ocr': 'NaN'}}]},
+        }, role='admin')
+        self.assertEqual(r_attr_nan.status_code, 400)
+        r_zero_bb = self._post('/storeVideoFrameBboxesText', {
+            'video_uuid': vu_bb, 'frame_number': 0, 'expected_version': 2,
+            'bboxes_text': '20,20,10,10,car',
+        }, role='admin')
+        self.assertEqual(r_zero_bb.status_code, 400)

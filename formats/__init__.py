@@ -392,6 +392,11 @@ def detect_format(path: str) -> str:
 
 def export_dataset(format_key: str, export_dir: str, frames_data: List[Dict[str, Any]],
                    class_list: List[str], **options) -> None:
+    from annotation_model import AnnotationData
+    for frame in (frames_data or []):
+        ann = frame.get("annotations")
+        if isinstance(ann, AnnotationData):
+            ann.sanitize_non_finite()
     exporter = get_exporter(format_key)
     exporter.export(export_dir, frames_data, class_list, **options)
 

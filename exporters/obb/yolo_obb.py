@@ -143,6 +143,8 @@ class YoloObbExporter(BaseExporter):
         export_options = options.get("export_options", {})
         split_strategy = export_options.get("split_strategy", "group_by_video")
 
+        if not class_list:
+            raise ValueError("Cannot export YOLO-OBB dataset with empty class list.")
         class_map = {name: idx for idx, name in enumerate(class_list)}
 
         # Clear stale images/labels so previous exports never pollute this dataset.

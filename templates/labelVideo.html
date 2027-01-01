@@ -1389,19 +1389,28 @@
                 }
 
                 $.ajax({
-                    url: '/api/batchTagClusterImages',
+                    url: '/api/frames/versions',
                     type: 'POST',
                     contentType: 'application/json',
-                    data: JSON.stringify({
-                        target_images: images,
-                        tag_name: tagName
-                    }),
-                    success: function(res) {
-                        if (res.success) {
-                            window.showToast(`Tagged ${res.updated_count} images as [${tagName}]!`);
-                            card.find('.cluster-img-item').addClass('border-success');
-                            if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
-                        }
+                    data: JSON.stringify({ target_images: images }),
+                    success: function(verRes) {
+                        $.ajax({
+                            url: '/api/batchTagClusterImages',
+                            type: 'POST',
+                            contentType: 'application/json',
+                            data: JSON.stringify({
+                                target_images: images,
+                                tag_name: tagName,
+                                expected_versions: (verRes && verRes.versions) || {}
+                            }),
+                            success: function(res) {
+                                if (res.success) {
+                                    window.showToast(`Tagged ${res.updated_count} images as [${tagName}]!`);
+                                    card.find('.cluster-img-item').addClass('border-success');
+                                    if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
+                                }
+                            }
+                        });
                     }
                 });
             });
@@ -1411,18 +1420,28 @@
                 const images = card.data('images');
 
                 $.ajax({
-                    url: '/api/flagAmbiguousCluster',
+                    url: '/api/frames/versions',
                     type: 'POST',
                     contentType: 'application/json',
-                    data: JSON.stringify({
-                        target_images: images,
-                        flag_status: true
-                    }),
-                    success: function(res) {
-                        if (res.success) {
-                            window.showToast(`Flagged cluster images as Ambiguous.`);
-                            card.find('.cluster-img-item').addClass('border-warning');
-                        }
+                    data: JSON.stringify({ target_images: images }),
+                    success: function(verRes) {
+                        $.ajax({
+                            url: '/api/flagAmbiguousCluster',
+                            type: 'POST',
+                            contentType: 'application/json',
+                            data: JSON.stringify({
+                                target_images: images,
+                                is_ambiguous: true,
+                                flag_status: true,
+                                expected_versions: (verRes && verRes.versions) || {}
+                            }),
+                            success: function(res) {
+                                if (res.success) {
+                                    window.showToast(`Flagged cluster images as Ambiguous.`);
+                                    card.find('.cluster-img-item').addClass('border-warning');
+                                }
+                            }
+                        });
                     }
                 });
             });
@@ -3616,15 +3635,30 @@
                 const $btn = $(this); $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span>');
 
                 $.ajax({
-                    url: "/api/interpolateBboxes", type: "POST", contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, object_id: interpolationState.objectId, start_frame: interpolationState.startFrameData, end_frame: endFrameData }),
-                    success: function(res) { if (res.success) { showToast(res.message, 4000); window.cachedFrames = null; } else { window.sysAlert("Error: " + res.message, 'error'); } },
-                    error: function() { window.sysAlert("Interpolation error.", 'error'); },
-                    complete: function() {
-                        const nextFrame = Math.min(parseInt(interpolationState.startFrameData.frame_number), parseInt(endFrameData.frame_number)) + 1;
-                        resetInterpolationState(false);
-                        if (nextFrame < frameCount && nextFrame > 0) { frameSlider.val(nextFrame).trigger("input"); } else { frameSlider.trigger("input"); }
-                    }
+                    url: "/api/frames/versions", type: "POST", contentType: "application/json",
+                    data: JSON.stringify({
+                        video_uuid: videoUuid,
+                        start_frame: Math.min(interpolationState.startFrameData.frame_number, endFrameData.frame_number),
+                        end_frame: Math.max(interpolationState.startFrameData.frame_number, endFrameData.frame_number)
+                    }),
+                    success: function(verRes) {
+                        $.ajax({
+                            url: "/api/interpolateBboxes", type: "POST", contentType: "application/json",
+                            data: JSON.stringify({
+                                video_uuid: videoUuid, object_id: interpolationState.objectId,
+                                start_frame: interpolationState.startFrameData, end_frame: endFrameData,
+                                expected_versions: (verRes && verRes.versions) || {}
+                            }),
+                            success: function(res) { if (res.success) { showToast(res.message, 4000); window.cachedFrames = null; } else { window.sysAlert("Error: " + res.message, 'error'); } },
+                            error: function() { window.sysAlert("Interpolation error.", 'error'); },
+                            complete: function() {
+                                const nextFrame = Math.min(parseInt(interpolationState.startFrameData.frame_number), parseInt(endFrameData.frame_number)) + 1;
+                                resetInterpolationState(false);
+                                if (nextFrame < frameCount && nextFrame > 0) { frameSlider.val(nextFrame).trigger("input"); } else { frameSlider.trigger("input"); }
+                            }
+                        });
+                    },
+                    error: function() { window.sysAlert("Failed to fetch frame versions.", 'error'); resetInterpolationState(false); }
                 });
             }
             renderBboxList(); redrawStaticCanvas();
@@ -4200,6 +4234,9 @@
         }
 
         try {
+            const expVer = window.annotationCore
+                ? (window.annotationCore._getFrameState(currentFrame).version || window.annotationCore.currentVersion || 1)
+                : (window.currentFrameVersion || 1);
             const resp = await fetch('/api/simplifyPolygon', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4207,7 +4244,8 @@
                     video_uuid: videoUuid,
                     frame_number: currentFrame,
                     object_id: selectedId,
-                    tolerance: 2.0
+                    tolerance: 2.0,
+                    expected_version: expVer
                 })
             });
             const data = await resp.json();
@@ -4243,6 +4281,9 @@
         }
 
         try {
+            const expVer = window.annotationCore
+                ? (window.annotationCore._getFrameState(currentFrame).version || window.annotationCore.currentVersion || 1)
+                : (window.currentFrameVersion || 1);
             const resp = await fetch('/api/convertAnnotationShape', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4250,7 +4291,8 @@
                     video_uuid: videoUuid,
                     frame_number: currentFrame,
                     object_id: selectedId,
-                    target_shape: targetShape
+                    target_shape: targetShape,
+                    expected_version: expVer
                 })
             });
             const data = await resp.json();
@@ -4279,13 +4321,20 @@
         }
 
         try {
+            const verResp = await fetch('/api/frames/versions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ video_uuid: videoUuid, start_frame: minF, end_frame: maxF })
+            });
+            const verData = await verResp.json();
             const resp = await fetch('/api/interpolateTrackGaps', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     video_uuid: videoUuid,
                     start_frame: minF,
-                    end_frame: maxF
+                    end_frame: maxF,
+                    expected_versions: (verData && verData.versions) || {}
                 })
             });
             const data = await resp.json();

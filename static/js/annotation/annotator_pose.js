@@ -378,35 +378,52 @@ class PoseAnnotator {
             $btn.prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>Interpolating...');
 
             $.ajax({
-                url: '/api/interpolatePoseKeypoints',
+                url: '/api/frames/versions',
                 type: 'POST',
                 contentType: 'application/json',
                 data: JSON.stringify({
                     video_uuid: self.core.videoUuid,
-                    object_id: selectedObjId || null,
-                    start_frame_number: startFrame,
-                    end_frame_number: endFrame
+                    start_frame: Math.min(startFrame, endFrame),
+                    end_frame: Math.max(startFrame, endFrame)
                 }),
-                success: function (res) {
-                    $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
-                    if (res.success) {
-                        if (typeof window.showToast === 'function') {
-                            window.showToast(`✨ ${res.message}`, 4000);
-                        } else {
-                            alert(res.message);
+                success: function (verRes) {
+                    $.ajax({
+                        url: '/api/interpolatePoseKeypoints',
+                        type: 'POST',
+                        contentType: 'application/json',
+                        data: JSON.stringify({
+                            video_uuid: self.core.videoUuid,
+                            object_id: selectedObjId || null,
+                            start_frame_number: startFrame,
+                            end_frame_number: endFrame,
+                            expected_versions: (verRes && verRes.versions) || {}
+                        }),
+                        success: function (res) {
+                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
+                            if (res.success) {
+                                if (typeof window.showToast === 'function') {
+                                    window.showToast(`✨ ${res.message}`, 4000);
+                                } else {
+                                    alert(res.message);
+                                }
+                                self.core.fetchAnnotations();
+                            } else {
+                                const err = res.message || 'Keypoint interpolation failed';
+                                if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
+                                else alert(err);
+                            }
+                        },
+                        error: function (xhr) {
+                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
+                            const err = xhr.responseJSON?.message || 'Server timeout';
+                            if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
+                            else alert(err);
                         }
-                        self.core.fetchAnnotations();
-                    } else {
-                        const err = res.message || 'Keypoint interpolation failed';
-                        if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
-                        else alert(err);
-                    }
+                    });
                 },
-                error: function (xhr) {
+                error: function () {
                     $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
-                    const err = xhr.responseJSON?.message || 'Server timeout';
-                    if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
-                    else alert(err);
+                    if (typeof window.showToast === 'function') window.showToast('❌ Failed to fetch frame versions', 3500);
                 }
             });
         });
