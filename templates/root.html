@@ -310,6 +310,9 @@
             bottom: 32px;
         }
     }
+    #settings-form .form-row { row-gap: 10px; column-gap: 12px; }
+    #settings-form label.small { font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+    #settings-form label .font-monospace { font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--color-primary); }
     .content-wrapper { padding: 16px 24px; }
     .page-header { margin-bottom: 14px; padding-bottom: 12px; }
     .page-title { font-size: 20px; line-height: 24px; }
@@ -810,7 +813,7 @@
                                         </div>
                                         <div class="form-row mt-2">
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">MAX_THREAD_WORKERS</label>
+                                                <label class="small text-muted font-weight-bold">MAX_THREAD_WORKERS <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="max_workers"></i></label>
                                                 <select id="setting-max-workers" class="form-control custom-select">
                                                     <option value="auto">AUTO_DETECT</option>
                                                     <option value="2">2 THREADS (SAFE)</option>
@@ -820,7 +823,7 @@
                                                 </select>
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">MIXED_PRECISION</label>
+                                                <label class="small text-muted font-weight-bold">MIXED_PRECISION <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="use_autocast"></i></label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-use-autocast">
                                                     <label class="custom-control-label font-monospace" for="setting-use-autocast">ENABLE FP16 / BF16</label>
@@ -832,6 +835,13 @@
                                                     <input type="checkbox" class="custom-control-input" id="setting-cuda-empty-cache">
                                                     <label class="custom-control-label font-monospace" for="setting-cuda-empty-cache">EMPTY CACHE ON BATCH</label>
                                                 </div>
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-torch-num-threads">TORCH_NUM_THREADS</label>
+                                                <input type="number" id="setting-torch-num-threads" class="form-control font-monospace" min="0" max="128" step="1" value="0">
+                                                <small class="text-muted font-monospace">0 = auto (PyTorch default).</small>
                                             </div>
                                         </div>
                                     </div>
@@ -848,14 +858,14 @@
                                     <div class="card-body">
                                         <div class="form-row">
                                             <div class="form-group col-md-3">
-                                                <label class="small text-muted font-weight-bold">SAM 2.1 (SEGMENT)</label>
+                                                <label class="small text-muted font-weight-bold">SAM 2.1 (SEGMENT) <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="enable_sam"></i></label>
                                                 <div class="custom-control custom-switch mt-1">
                                                     <input type="checkbox" class="custom-control-input" id="setting-enable-sam">
                                                     <label class="custom-control-label font-monospace" for="setting-enable-sam">ENABLE SAM</label>
                                                 </div>
                                             </div>
                                             <div class="form-group col-md-3">
-                                                <label class="small text-muted font-weight-bold">SAM 3.1 (RETRIEVAL)</label>
+                                                <label class="small text-muted font-weight-bold">SAM 3.1 (RETRIEVAL) <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="enable_feature"></i></label>
                                                 <div class="custom-control custom-switch mt-1">
                                                     <input type="checkbox" class="custom-control-input" id="setting-enable-feature-extractor">
                                                     <label class="custom-control-label font-monospace" for="setting-enable-feature-extractor">ENABLE SAM 3</label>
@@ -887,7 +897,7 @@
                                     <div class="card-body">
                                         <div class="form-row">
                                             <div class="form-group col-md-6">
-                                                <label class="small text-muted font-weight-bold">SAM 2.1 MODEL WEIGHT</label>
+                                                <label class="small text-muted font-weight-bold">SAM 2.1 MODEL WEIGHT <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="sam_model"></i></label>
                                                 <select id="setting-sam-model" class="form-control custom-select">
                                                     <option value="sam2.1_t.pt" data-name="SAM 2.1 Tiny">SAM 2.1 TINY (LOW_LATENCY, ~75MB)</option>
                                                     <option value="sam2.1_s.pt" data-name="SAM 2.1 Small">SAM 2.1 SMALL (BALANCED, ~88MB)</option>
@@ -897,7 +907,7 @@
                                             </div>
                                             <div class="form-group col-md-6">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>MASK_CONFIDENCE</span> <span id="sam-mask-confidence-val" class="text-primary font-monospace">0.70</span>
+                                                    <span>MASK_CONFIDENCE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="sam_mask_confidence"></i></span> <span id="sam-mask-confidence-val" class="text-primary font-monospace">0.70</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-sam-mask-confidence" min="0.1" max="0.95" step="0.05">
                                             </div>
@@ -905,37 +915,57 @@
                                         <div class="form-row mt-2">
                                             <div class="form-group col-md-4">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>LRU_CACHE_SIZE (FRAMES)</span> <span id="max-cache-size-val" class="text-warning font-monospace">30</span>
+                                                    <span>LRU_CACHE_SIZE (FRAMES) <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="max_cache_size"></i></span> <span id="max-cache-size-val" class="text-warning font-monospace">30</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-max-cache-size" min="10" max="100" step="10">
                                             </div>
                                             <div class="form-group col-md-4">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>TRACKING_CONFIDENCE</span> <span id="batch-tracking-conf-val" class="text-primary font-monospace">0.30</span>
+                                                    <span>TRACKING_CONFIDENCE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="batch_tracking_conf"></i></span> <span id="batch-tracking-conf-val" class="text-primary font-monospace">0.30</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-batch-tracking-conf" min="0.1" max="0.95" step="0.05">
                                             </div>
                                             <div class="form-group col-md-4">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>NMS_IOU_THRESHOLD</span> <span id="nms-iou-threshold-val" class="text-primary font-monospace">0.70</span>
+                                                    <span>NMS_IOU_THRESHOLD <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="nms_iou_threshold"></i></span> <span id="nms-iou-threshold-val" class="text-primary font-monospace">0.70</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-nms-iou-threshold" min="0.1" max="1.0" step="0.05">
                                             </div>
                                         </div>
                                         <div class="form-row mt-2">
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">TRACKING_IMG_SIZE</label>
+                                                <label class="small text-muted font-weight-bold">TRACKING_IMG_SIZE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="batch_tracking_imgsz"></i></label>
                                                 <input type="number" id="setting-batch-tracking-imgsz" class="form-control font-monospace" step="32" min="256" max="2048">
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">TRACKING_CHUNK_SIZE</label>
+                                                <label class="small text-muted font-weight-bold">TRACKING_CHUNK_SIZE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="batch_tracking_chunk"></i></label>
                                                 <input type="number" id="setting-batch-tracking-chunk-size" class="form-control font-monospace" min="1" max="100">
                                             </div>
                                             <div class="form-group col-md-4">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>BBOX_PADDING</span> <span id="sam-box-padding-val" class="text-primary font-monospace">0%</span>
+                                                    <span>BBOX_PADDING <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="sam_box_padding"></i></span> <span id="sam-box-padding-val" class="text-primary font-monospace">0%</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-sam-box-padding" min="0.0" max="0.2" step="0.02">
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="d-flex justify-content-between small text-muted font-weight-bold" for="setting-default-confidence">
+                                                    <span>GLOBAL_CONFIDENCE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="default_confidence"></i></span> <span id="default-confidence-val" class="text-primary font-monospace">0.50</span>
+                                                </label>
+                                                <input type="range" class="custom-range" id="setting-default-confidence" min="0.10" max="0.95" step="0.05" value="0.50">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="d-flex justify-content-between small text-muted font-weight-bold" for="setting-default-preannotation-conf">
+                                                    <span>PRE_ANNOTATION_CONF <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="preannotation_conf"></i></span> <span id="default-preannotation-conf-val" class="text-primary font-monospace">0.50</span>
+                                                </label>
+                                                <input type="range" class="custom-range" id="setting-default-preannotation-conf" min="0.10" max="0.95" step="0.05" value="0.50">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="d-flex justify-content-between small text-muted font-weight-bold" for="setting-color-veto-threshold">
+                                                    <span>COLOR_VETO_THRESHOLD</span> <span id="color-veto-threshold-val" class="text-primary font-monospace">1.00</span>
+                                                </label>
+                                                <input type="range" class="custom-range" id="setting-color-veto-threshold" min="0.10" max="1.00" step="0.05" value="1.00">
                                             </div>
                                         </div>
                                     </div>
@@ -987,10 +1017,16 @@
                                                 </select>
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">LEGACY_OPENCV_TRACKER</label>
+                                                <label class="small text-muted font-weight-bold">LEGACY_OPENCV_TRACKER <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="opencv_tracker"></i></label>
                                                 <select id="setting-opencv-tracker" class="form-control custom-select">
                                                     {% for tracker in tracker_fns %}<option value="{{ tracker }}">{{ tracker }}</option>{% endfor %}
                                                 </select>
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-gkdt-soft-argmax-tau">SOFT_ARGMAX_TAU</label>
+                                                <input type="number" id="setting-gkdt-soft-argmax-tau" class="form-control font-monospace" min="0.05" max="5.00" step="0.05" value="1.00">
                                             </div>
                                         </div>
                                     </div>
@@ -1127,6 +1163,15 @@
                                                 </select>
                                             </div>
                                         </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold">WHEEL_ZOOM_DIRECTION</label>
+                                                <div class="custom-control custom-switch mt-2">
+                                                    <input type="checkbox" class="custom-control-input" id="setting-canvas-invert-zoom">
+                                                    <label class="custom-control-label font-monospace" for="setting-canvas-invert-zoom">INVERT WHEEL ZOOM</label>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -1137,7 +1182,7 @@
                                     <div class="card-body">
                                         <div class="form-row">
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">DEFAULT_ANNOTATION_TOOL</label>
+                                                <label class="small text-muted font-weight-bold">DEFAULT_ANNOTATION_TOOL <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="default_annotation_mode"></i></label>
                                                 <select id="setting-default-annotation-mode" class="form-control custom-select">
                                                     <option value="manual">MANUAL_DRAW</option>
                                                     <option value="sam">SAM (POINT_CLICK)</option>
@@ -1146,14 +1191,14 @@
                                                 </select>
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">SPEEDRUN_MODE</label>
+                                                <label class="small text-muted font-weight-bold">SPEEDRUN_MODE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="speedrun_auto_next"></i></label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-speedrun-auto-next">
                                                     <label class="custom-control-label font-monospace text-warning" for="setting-speedrun-auto-next">⚡ AUTO_NEXT_ON_TAG</label>
                                                 </div>
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">NAV_AUTOSAVE</label>
+                                                <label class="small text-muted font-weight-bold">NAV_AUTOSAVE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="autosave_enabled"></i></label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-autosave-enabled">
                                                     <label class="custom-control-label font-monospace" for="setting-autosave-enabled">SAVE_ON_NAV</label>
@@ -1204,24 +1249,62 @@
                                                 </select>
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">JPEG_COMPRESSION_QUALITY</label>
+                                                <label class="small text-muted font-weight-bold">JPEG_COMPRESSION_QUALITY <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="jpeg_quality"></i></label>
                                                 <input type="number" id="setting-jpeg-quality" class="form-control font-monospace" min="10" max="100" step="5" value="85">
                                             </div>
                                         </div>
                                         <div class="form-row mt-2">
                                             <div class="form-group col-md-6">
-                                                <label class="small text-muted font-weight-bold">BACKGROUND_SCAN_PREPROCESS</label>
+                                                <label class="small text-muted font-weight-bold">BACKGROUND_SCAN_PREPROCESS <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="auto_preprocess"></i></label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-auto-preprocess">
                                                     <label class="custom-control-label font-monospace" for="setting-auto-preprocess">BACKGROUND PREPROCESS FRAMES</label>
                                                 </div>
                                             </div>
                                             <div class="form-group col-md-6">
-                                                <label class="small text-muted font-weight-bold text-danger">ORPHAN_FRAME_CLEANUP</label>
+                                                <label class="small text-muted font-weight-bold text-danger">ORPHAN_FRAME_CLEANUP <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="auto_cleanup"></i></label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-auto-cleanup">
                                                     <label class="custom-control-label font-monospace text-danger" for="setting-auto-cleanup">DELETE UNLABELED FRAMES ON DATASET EXPORT (irreversible)</label>
                                                 </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="card settings-section mb-4">
+                                    <div class="card-header text-info">
+                                        <i class="bi bi-collection-play mr-2"></i> GOP_CHUNK_INDEXED_INGEST
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="form-row">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-ingest-mode">DEFAULT_INGEST_MODE</label>
+                                                <select id="setting-video-ingest-mode" class="form-control custom-select">
+                                                    <option value="indexed" selected>INDEXED (RAW VIDEO + GOP INDEX)</option>
+                                                    <option value="frames">FRAMES (EXTRACTED FRAME FILES)</option>
+                                                </select>
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-chunk-size">GOP_CHUNK_SIZE</label>
+                                                <input type="number" id="setting-video-chunk-size" class="form-control font-monospace" min="1" max="512" step="1" value="16">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-jpeg-quality">CHUNK_JPEG_QUALITY</label>
+                                                <input type="number" id="setting-video-jpeg-quality" class="form-control font-monospace" min="10" max="100" step="1" value="88">
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-chunk-cache-mb">RAM_CHUNK_CACHE (MB)</label>
+                                                <input type="number" id="setting-video-chunk-cache-mb" class="form-control font-monospace" min="32" max="4096" step="32" value="256">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-disk-cache-mb">DISK_CHUNK_CACHE (MB)</label>
+                                                <input type="number" id="setting-video-disk-cache-mb" class="form-control font-monospace" min="256" max="65536" step="256" value="4096">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-video-prefetch-chunks">PREFETCH_CHUNKS</label>
+                                                <input type="number" id="setting-video-prefetch-chunks" class="form-control font-monospace" min="0" max="16" step="1" value="2">
                                             </div>
                                         </div>
                                     </div>
@@ -1278,12 +1361,12 @@
                                             </div>
                                             <div class="form-group col-md-4">
                                                 <label class="d-flex justify-content-between small text-muted font-weight-bold">
-                                                    <span>SEMANTIC_FLOOR_THRESH</span> <span id="consistency-semantic-threshold-val" class="text-danger font-monospace">0.30</span>
+                                                    <span>SEMANTIC_FLOOR_THRESH <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="consistency_semantic_threshold"></i></span> <span id="consistency-semantic-threshold-val" class="text-danger font-monospace">0.30</span>
                                                 </label>
                                                 <input type="range" class="custom-range" id="setting-consistency-semantic-threshold" min="0.05" max="0.80" step="0.05" value="0.30">
                                             </div>
                                             <div class="form-group col-md-4">
-                                                <label class="small text-muted font-weight-bold">CONFUSION_MARGIN</label>
+                                                <label class="small text-muted font-weight-bold">CONFUSION_MARGIN <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="consistency_confusion_margin"></i></label>
                                                 <input type="number" id="setting-consistency-confusion-margin" class="form-control font-monospace" min="0.01" max="0.50" step="0.02" value="0.15">
                                             </div>
                                         </div>
@@ -1332,7 +1415,7 @@
                                                 <small class="text-muted font-monospace">Prevents temporal data contamination.</small>
                                             </div>
                                             <div class="form-group col-md-6">
-                                                <label class="small text-muted font-weight-bold">ZIP_COMPRESSION_ENGINE</label>
+                                                <label class="small text-muted font-weight-bold">ZIP_COMPRESSION_ENGINE <i class="bi bi-info-square-fill ml-1 text-primary info-trigger" data-key="zip_compression"></i></label>
                                                 <select id="setting-zip-compression" class="form-control custom-select">
                                                     <option value="fast">FAST (STORE ONLY, ZERO CPU)</option>
                                                     <option value="standard" selected>STANDARD (DEFLATED)</option>
@@ -1361,6 +1444,26 @@
                                                     <option value="4">4 Decimals (0.XXXX)</option>
                                                     <option value="6" selected>6 Decimals (0.XXXXXX)</option>
                                                 </select>
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-export-default-format">DEFAULT_EXPORT_FORMAT</label>
+                                                <select id="setting-export-default-format" class="form-control custom-select font-monospace">
+                                                    <option value="yolo_detect" selected>yolo_detect</option>
+                                                </select>
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-export-image-format">EXPORT_IMAGE_FORMAT</label>
+                                                <select id="setting-export-image-format" class="form-control custom-select font-monospace">
+                                                    <option value="jpg" selected>JPG</option>
+                                                    <option value="png">PNG</option>
+                                                    <option value="webp">WEBP</option>
+                                                </select>
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-export-safe-workers">EXPORT_WORKERS</label>
+                                                <input type="number" id="setting-export-safe-workers" class="form-control font-monospace" min="1" max="32" step="1" value="4">
                                             </div>
                                         </div>
                                     </div>
@@ -1431,6 +1534,37 @@
                                                 </thead>
                                                 <tbody id="local-model-tbody"></tbody>
                                             </table>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="card settings-section mb-4">
+                                    <div class="card-header text-info">
+                                        <i class="bi bi-globe2 mr-2"></i> MIRRORS_&_PROXIES
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="form-row">
+                                            <div class="form-group col-md-6">
+                                                <label class="small text-muted font-weight-bold" for="setting-hf-mirror-domain">HF_MIRROR_DOMAIN</label>
+                                                <input type="url" id="setting-hf-mirror-domain" class="form-control font-monospace" value="https://hf-mirror.com" placeholder="https://hf-mirror.com">
+                                            </div>
+                                            <div class="form-group col-md-6">
+                                                <label class="small text-muted font-weight-bold" for="setting-github-mirror-prefix">GITHUB_MIRROR_PREFIX</label>
+                                                <input type="url" id="setting-github-mirror-prefix" class="form-control font-monospace" value="https://ghfast.top/" placeholder="https://ghfast.top/">
+                                            </div>
+                                        </div>
+                                        <div class="form-row mt-2">
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-http-proxy">HTTP_PROXY</label>
+                                                <input type="url" id="setting-http-proxy" class="form-control font-monospace" placeholder="http://127.0.0.1:7890">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-https-proxy">HTTPS_PROXY</label>
+                                                <input type="url" id="setting-https-proxy" class="form-control font-monospace" placeholder="http://127.0.0.1:7890">
+                                            </div>
+                                            <div class="form-group col-md-4">
+                                                <label class="small text-muted font-weight-bold" for="setting-download-timeout">DOWNLOAD_TIMEOUT (S)</label>
+                                                <input type="number" id="setting-download-timeout" class="form-control font-monospace" min="10" max="3600" step="10" value="300">
+                                            </div>
                                         </div>
                                     </div>
                                 </div>
@@ -2120,6 +2254,19 @@
             $el.val(v);
         }
 
+        function loadExportFormatOptions(selectedValue) {
+            return $.get('/api/export_formats', function(res) {
+                if (!res.success || !res.formats) return;
+                const $setting = $('#setting-export-default-format');
+                const current = selectedValue || $setting.val() || (currentSettings && currentSettings.export_default_format) || 'yolo_detect';
+                $setting.empty();
+                res.formats.forEach(function(fmt) {
+                    $setting.append($('<option>', { value: fmt.key, text: fmt.name || fmt.key }));
+                });
+                setSelectValue($setting, current);
+            });
+        }
+
         const sysManualDb = {
             'gpu_device': { title: 'COMPUTATION_NODE', desc: 'Specifies the hardware accelerator for neural network operations.', tune: 'Prioritize NVIDIA_CUDA. Select CPU only if no dedicated GPU is available.', when: 'Switch if console reports CUDA Out-Of-Memory (OOM) errors or to reassign GPU workloads.' },
             'sam_model': { title: 'SEGMENT_CORE (SAM)', desc: 'Core AI vision engine. Determines precision of point-clicks and tracking.', tune: 'Tiny (Fast, 1.5GB VRAM) -> Large (High Precision, 10GB+ VRAM).', when: 'Upgrade to Base/Large if object edges are poorly segmented. Downgrade to Tiny if system crashes or lags heavily.' },
@@ -2129,8 +2276,6 @@
             'max_workers': { title: 'MAX_WORKERS', desc: 'Concurrent threads for frame extraction and background pipeline tasks.', tune: 'Set to half of your total CPU logical cores (e.g., 4 for an 8-core CPU).', when: 'Increase if data ingestion is slow. Decrease if UI freezes during background tasks.' },
             'max_cache_size': { title: 'MAX_CACHE_SIZE', desc: 'Number of frames whose SAM3 backbone features are kept cached in memory to avoid recomputation.', tune: '10 (Low RAM) -> 100+ (64GB+ Workstations).', when: 'Increase if switching between frames during Smart Select/Find Sim feels slow. Decrease if memory footprint is too large.' },
             'use_autocast': { title: 'MIXED_PRECISION', desc: 'FP16 acceleration. Halves VRAM usage and doubles inference speed.', tune: 'Highly recommended to keep ENABLED.', when: 'Disable ONLY if using legacy GPUs (pre-GTX 10 series) or encountering black boxes (NaN errors) during inference.' },
-
-            'inference_size': { title: 'INFERENCE_RESOLUTION', desc: 'Internal tensor resolution during AI model forward pass.', tune: '512 (Fast) -> 1024 (Maximum Detail).', when: 'Increase to 1024 if AI fails to detect extremely small, distant objects.' },
             'default_confidence': { title: 'GLOBAL_CONFIDENCE', desc: 'Baseline threshold for all global AI predictions (e.g., LAM text prompts).', tune: '0.1 (Lenient) -> 0.95 (Strict).', when: 'Increase if AI returns too many false positives. Decrease if AI misses obvious targets.' },
             'sam_box_padding': { title: 'BBOX_PADDING', desc: 'Expands bounding boxes slightly before feeding them into the SAM core.', tune: '0% -> 20%.', when: 'Increase if SAM generated masks frequently clip the extreme edges of objects (e.g., mirrors, tires).' },
 
@@ -3231,6 +3376,7 @@
                     setSelectValue($('#setting-max-workers'), s.max_workers || '8');
                     $('#setting-use-autocast').prop('checked', s.use_autocast !== false);
                     $('#setting-cuda-empty-cache').prop('checked', s.cuda_empty_cache_on_batch !== false);
+                    $('#setting-torch-num-threads').val(s.torch_num_threads ?? 0);
 
                     // 2. Model Switches
                     $('#setting-enable-sam').prop('checked', s.enable_sam_model !== false);
@@ -3247,6 +3393,9 @@
                     $('#setting-batch-tracking-imgsz').val(s.batch_tracking_imgsz || 1024);
                     $('#setting-batch-tracking-chunk-size').val(s.batch_tracking_chunk_size || 10);
                     $('#setting-sam-box-padding').val(s.sam_box_padding ?? 0.0).trigger('input');
+                    $('#setting-default-confidence').val(s.default_confidence ?? 0.50).trigger('input');
+                    $('#setting-default-preannotation-conf').val(s.default_preannotation_conf ?? 0.50).trigger('input');
+                    $('#setting-color-veto-threshold').val(s.color_veto_threshold ?? 1.0).trigger('input');
 
                     // 4. GKDT Model & Pose Parameters
                     setSelectValue($('#setting-gkdt-model-type'), s.gkdt_model_type || 'GKDT-L');
@@ -3255,6 +3404,7 @@
                     $('#setting-gkdt-bbox-padding').val(s.gkdt_bbox_padding ?? 0.20).trigger('input');
                     $('#setting-gkdt-default-schema').val(s.gkdt_default_schema || 'COCO_17');
                     $('#setting-opencv-tracker').val(s.default_opencv_tracker || 'CSRT');
+                    $('#setting-gkdt-soft-argmax-tau').val(s.gkdt_soft_argmax_tau ?? 1.0);
 
                     // 5. CLIP Model & Parameters
                     setSelectValue($('#setting-clip-model'), s.clip_model_checkpoint || 'clip-vit-base-patch32');
@@ -3270,6 +3420,7 @@
                     $('#setting-canvas-crosshair').prop('checked', s.canvas_show_crosshair === true);
                     $('#setting-canvas-label-mode').val(s.canvas_label_display_mode || 'hover');
                     $('#setting-canvas-zoom-step').val(s.canvas_zoom_step || '1.15');
+                    $('#setting-canvas-invert-zoom').prop('checked', s.canvas_invert_zoom === true);
                     $('#setting-default-annotation-mode').val(s.default_annotation_mode || 'manual');
                     $('#setting-speedrun-auto-next').prop('checked', s.speedrun_auto_next !== false);
                     $('#setting-autosave-enabled').prop('checked', s.autosave_enabled === true);
@@ -3282,6 +3433,12 @@
                     $('#setting-jpeg-quality').val(s.frame_extraction_jpeg_quality || 85);
                     $('#setting-auto-preprocess').prop('checked', s.auto_preprocess !== false);
                     $('#setting-auto-cleanup').prop('checked', s.auto_cleanup_frames === true);
+                    setSelectValue($('#setting-video-ingest-mode'), s.video_ingest_mode || 'indexed');
+                    $('#setting-video-chunk-size').val(s.video_chunk_size ?? 16);
+                    $('#setting-video-jpeg-quality').val(s.video_jpeg_quality ?? 88);
+                    $('#setting-video-chunk-cache-mb').val(s.video_chunk_cache_mb ?? 256);
+                    $('#setting-video-disk-cache-mb').val(s.video_disk_cache_mb ?? 4096);
+                    $('#setting-video-prefetch-chunks').val(s.video_prefetch_chunks ?? 2);
 
                     // 8. Quality Control & MobileNet
                     const mName = s.mobilenet_model_name || 'mobilenet_v3_large';
@@ -3306,9 +3463,18 @@
                     $('#setting-export-tight-fit').prop('checked', s.export_tight_fit_bbox !== false);
                     $('#setting-export-include-bg').prop('checked', s.export_include_background !== false);
                     $('#setting-export-precision').val(s.export_coord_precision || 6);
+                    setSelectValue($('#setting-export-default-format'), s.export_default_format || 'yolo_detect');
+                    loadExportFormatOptions(s.export_default_format || 'yolo_detect');
+                    setSelectValue($('#setting-export-image-format'), s.export_image_format || 'jpg');
+                    $('#setting-export-safe-workers').val(s.export_safe_workers ?? 4);
 
                     // 10. Network Mirrors
                     $('#use-mirror-switch').prop('checked', s.use_mirror_acceleration !== false);
+                    $('#setting-hf-mirror-domain').val(s.hf_mirror_domain || '');
+                    $('#setting-github-mirror-prefix').val(s.github_mirror_prefix || '');
+                    $('#setting-http-proxy').val(s.http_proxy || '');
+                    $('#setting-https-proxy').val(s.https_proxy || '');
+                    $('#setting-download-timeout').val(s.download_timeout_seconds ?? 300);
 
                     syncModelSwitches();
                     loadClassColorManager();
@@ -3370,6 +3536,9 @@
         $('#setting-batch-tracking-conf').on('input', function() { $('#batch-tracking-conf-val').text(parseFloat($(this).val()).toFixed(2)); });
         $('#setting-nms-iou-threshold').on('input', function() { $('#nms-iou-threshold-val').text(parseFloat($(this).val()).toFixed(2)); });
         $('#setting-sam-box-padding').on('input', function() { $('#sam-box-padding-val').text(Math.round(parseFloat($(this).val()) * 100) + '%'); });
+        $('#setting-default-confidence').on('input', function() { $('#default-confidence-val').text(parseFloat($(this).val()).toFixed(2)); });
+        $('#setting-default-preannotation-conf').on('input', function() { $('#default-preannotation-conf-val').text(parseFloat($(this).val()).toFixed(2)); });
+        $('#setting-color-veto-threshold').on('input', function() { $('#color-veto-threshold-val').text(parseFloat($(this).val()).toFixed(2)); });
         $('#setting-gkdt-kpt-conf').on('input', function() { $('#gkdt-kpt-conf-val').text(parseFloat($(this).val()).toFixed(2)); });
         $('#setting-gkdt-bbox-padding').on('input', function() { $('#gkdt-padding-val').text(Math.round(parseFloat($(this).val()) * 100) + '%'); });
         $('#setting-canvas-line-width').on('input', function() { $('#canvas-line-width-val').text($(this).val() + ' px'); });
@@ -3570,7 +3739,7 @@
 
         // Submit Settings Form
         $('#settings-form').on('change input', 'select, input', function() { if (settingsLoaded) setSettingsDirty(true); });
-        $('#settings-form').on('keydown', 'input[type=number], input[type=text]', function(e) {
+        $('#settings-form').on('keydown', 'input[type=number], input[type=text], input[type=url]', function(e) {
             if (e.key === 'Enter') { e.preventDefault(); }
         });
         // Preset fills fields (same table as setup wizard).
@@ -3613,6 +3782,8 @@
                 if (this.value === '') nanField = nanField || this;
             });
             if (nanField) { window.sysAlert('One or more numeric fields are empty or invalid.', 'error'); nanField.focus(); return; }
+            const invalidField = $('#settings-form input').filter(function() { return this.willValidate && !this.checkValidity(); }).first();
+            if (invalidField.length) { window.sysAlert('A settings field is outside its allowed range or is not a valid URL; fix it before saving.', 'error'); invalidField.focus(); if (invalidField[0].reportValidity) invalidField[0].reportValidity(); return; }
             const $btn = $('#btn-save-settings');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> SAVING...');
 
@@ -3629,6 +3800,7 @@
                 max_workers: $('#setting-max-workers').val(),
                 use_autocast: $('#setting-use-autocast').is(':checked'),
                 cuda_empty_cache_on_batch: $('#setting-cuda-empty-cache').is(':checked'),
+                torch_num_threads: parseInt($('#setting-torch-num-threads').val()),
 
                 // Model Toggles
                 enable_sam_model: $('#setting-enable-sam').is(':checked'),
@@ -3638,7 +3810,6 @@
 
                 // SAM
                 sam_model_checkpoint: selectedSamOption.val(),
-                sam_model_name: selectedSamOption.data('name'),
                 sam_mask_confidence: parseFloat($('#setting-sam-mask-confidence').val()),
                 max_cache_size: parseInt($('#setting-max-cache-size').val()),
                 batch_tracking_conf: parseFloat($('#setting-batch-tracking-conf').val()),
@@ -3646,6 +3817,9 @@
                 batch_tracking_imgsz: parseInt($('#setting-batch-tracking-imgsz').val()),
                 batch_tracking_chunk_size: parseInt($('#setting-batch-tracking-chunk-size').val()),
                 sam_box_padding: parseFloat($('#setting-sam-box-padding').val()),
+                default_confidence: parseFloat($('#setting-default-confidence').val()),
+                default_preannotation_conf: parseFloat($('#setting-default-preannotation-conf').val()),
+                color_veto_threshold: parseFloat($('#setting-color-veto-threshold').val()),
 
                 // GKDT & Pose
                 gkdt_model_type: $('#setting-gkdt-model-type').val(),
@@ -3654,6 +3828,7 @@
                 gkdt_bbox_padding: parseFloat($('#setting-gkdt-bbox-padding').val()),
                 gkdt_default_schema: $('#setting-gkdt-default-schema').val(),
                 default_opencv_tracker: $('#setting-opencv-tracker').val(),
+                gkdt_soft_argmax_tau: parseFloat($('#setting-gkdt-soft-argmax-tau').val()),
 
                 // CLIP
                 clip_model_checkpoint: $('#setting-clip-model').val(),
@@ -3669,6 +3844,7 @@
                 canvas_show_crosshair: $('#setting-canvas-crosshair').is(':checked'),
                 canvas_label_display_mode: $('#setting-canvas-label-mode').val(),
                 canvas_zoom_step: parseFloat($('#setting-canvas-zoom-step').val()),
+                canvas_invert_zoom: $('#setting-canvas-invert-zoom').is(':checked'),
                 default_annotation_mode: $('#setting-default-annotation-mode').val(),
                 speedrun_auto_next: $('#setting-speedrun-auto-next').is(':checked'),
                 autosave_enabled: $('#setting-autosave-enabled').is(':checked'),
@@ -3681,6 +3857,12 @@
                 frame_extraction_jpeg_quality: parseInt($('#setting-jpeg-quality').val()),
                 auto_preprocess: $('#setting-auto-preprocess').is(':checked'),
                 auto_cleanup_frames: $('#setting-auto-cleanup').is(':checked'),
+                video_ingest_mode: $('#setting-video-ingest-mode').val(),
+                video_chunk_size: parseInt($('#setting-video-chunk-size').val()),
+                video_jpeg_quality: parseInt($('#setting-video-jpeg-quality').val()),
+                video_chunk_cache_mb: parseInt($('#setting-video-chunk-cache-mb').val()),
+                video_disk_cache_mb: parseInt($('#setting-video-disk-cache-mb').val()),
+                video_prefetch_chunks: parseInt($('#setting-video-prefetch-chunks').val()),
 
                 // QC & MobileNet
                 mobilenet_model_name: $('#setting-mobilenet-model').val() || $('#setting-mobilenet-model-qc').val() || 'mobilenet_v3_large',
@@ -3701,9 +3883,17 @@
                 export_tight_fit_bbox: $('#setting-export-tight-fit').is(':checked'),
                 export_include_background: $('#setting-export-include-bg').is(':checked'),
                 export_coord_precision: parseInt($('#setting-export-precision').val()),
+                export_default_format: $('#setting-export-default-format').val(),
+                export_image_format: $('#setting-export-image-format').val(),
+                export_safe_workers: parseInt($('#setting-export-safe-workers').val()),
 
                 // Mirrors & Classes
-                use_mirror_acceleration: $('#use-mirror-switch').is(':checked')
+                use_mirror_acceleration: $('#use-mirror-switch').is(':checked'),
+                hf_mirror_domain: $('#setting-hf-mirror-domain').val().trim(),
+                github_mirror_prefix: $('#setting-github-mirror-prefix').val().trim(),
+                http_proxy: $('#setting-http-proxy').val().trim(),
+                https_proxy: $('#setting-https-proxy').val().trim(),
+                download_timeout_seconds: parseInt($('#setting-download-timeout').val())
             };
             if (classColorsLoaded) settingsData.class_colors = classColors;
 
@@ -3736,7 +3926,7 @@
             try { history.replaceState(null, '', '#settings/' + this.getAttribute('href').slice(1)); } catch (e) {}
             const scrollEl = document.getElementById('settings-scroll-pane');
             if (scrollEl) {
-                scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+                scrollEl.scrollTo({ top: 0, behavior: 'auto' });
             }
         });
 
