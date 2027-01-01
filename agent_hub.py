@@ -2942,9 +2942,12 @@ def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
 
     if t_uuid and t_uuid in background_tasks.batch_apply_sessions:
         sess = background_tasks.batch_apply_sessions[t_uuid]
-        if sess.get("status") in ("canceled", "completed", "failed"):
+        st_low = str(sess.get("status") or "").lower()
+        if st_low in ("canceled", "cancelled", "completed", "failed"):
             return {"success": False, "message": f"Batch session already {sess.get('status')}."}
-        sess["status"] = "canceled"
+        sess["status"] = "CANCELLED"
+        for vu in sess.get("video_uuids", []) or []:
+            background_tasks.cancel_requests.add(vu)
         cancelled = True
 
     if not cancelled:
@@ -3168,7 +3171,6 @@ def handle_create_dataset(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
-        raise ValueError("video_uuids list cannot be empty.")
 
     create_time = int(time.time() * 1000)
     dataset_uuid = database.create_dataset_entry(
@@ -3257,6 +3259,8 @@ def handle_get_export_formats(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_set_dataset_augmentations(args: Dict[str, Any]) -> Dict[str, Any]:
     d_uuid = args.get("dataset_uuid")
+    if not d_uuid or not database.get_dataset_entity(d_uuid):
+        raise ValueError(f"Dataset '{d_uuid}' not found.")
     aug = args.get("augmentation_options", {})
     database.update_dataset_augmentation_options(d_uuid, json.dumps(aug))
     return {"success": True, "dataset_uuid": d_uuid, "augmentation_options": aug}

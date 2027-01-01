@@ -371,6 +371,20 @@ class AnnotationCore {
 
     dismissConflict(frameNum = this.currentFrame) {
         const st = this._getFrameState(frameNum);
+        const hasNewerUserEdit = Boolean(
+            st.dirtySnapshot && !st.dirtySnapshot.fromConflictResolution &&
+            (st.status === 'saving' || st.status === 'queued' || st.status === 'failed')
+        );
+        if (hasNewerUserEdit) {
+            // Only clear the older conflict snapshot; do NOT swallow the newer user edit
+            st.conflictSnapshot = null;
+            if (this._conflictSaves) this._conflictSaves.delete(frameNum);
+            this._updateConflictUI();
+            return;
+        }
+        const hadInFlightRestore = Boolean(
+            st.status === 'saving' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution
+        );
         if (this._saveAbortControllers && this._saveAbortControllers.has(frameNum)) {
             try {
                 this._saveAbortControllers.get(frameNum).abort();
@@ -392,6 +406,9 @@ class AnnotationCore {
         if (this._failedSaves) this._failedSaves.delete(frameNum);
         if (this._conflictSaves) this._conflictSaves.delete(frameNum);
         this._updateConflictUI();
+        if (hadInFlightRestore && typeof window.showToast === 'function') {
+            window.showToast(`⚠️ Keep Server requested: aborting restore and reloading server version.`, 3500);
+        }
         if (frameNum === this.currentFrame && typeof this.fetchAnnotations === 'function') {
             this.fetchAnnotations();
         }
@@ -506,28 +523,22 @@ class AnnotationCore {
                 if (st.editGen !== startGen || st.dirtySnapshot !== null) {
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
-                if (data.annotations !== undefined && data.annotations !== null) {
-                    let parsedAnn = null;
-                    if (typeof data.annotations === 'string') {
-                        parsedAnn = JSON.parse(data.annotations);
-                    } else {
-                        parsedAnn = data.annotations;
-                    }
-                    if (!parsedAnn || typeof parsedAnn !== 'object' || Array.isArray(parsedAnn)) {
-                        throw new Error('Invalid annotations payload shape from server');
-                    }
-                    if (parsedAnn.objects !== undefined && !Array.isArray(parsedAnn.objects)) {
-                        throw new Error('Invalid annotations.objects shape from server');
-                    }
-                    if (parsedAnn.classifications !== undefined && !Array.isArray(parsedAnn.classifications)) {
-                        throw new Error('Invalid annotations.classifications shape from server');
-                    }
-                    this.annotations = parsedAnn;
-                    if (!this.annotations.objects) this.annotations.objects = [];
-                    if (!this.annotations.classifications) this.annotations.classifications = [];
-                } else {
-                    this.annotations = { objects: [], classifications: [] };
+                if (data.annotations === undefined || data.annotations === null) {
+                    throw new Error('Missing annotations payload from server');
                 }
+                let parsedAnn = null;
+                if (typeof data.annotations === 'string') {
+                    parsedAnn = JSON.parse(data.annotations);
+                } else {
+                    parsedAnn = data.annotations;
+                }
+                if (!parsedAnn || typeof parsedAnn !== 'object' || Array.isArray(parsedAnn)) {
+                    throw new Error('Invalid annotations payload shape from server');
+                }
+                if (!Array.isArray(parsedAnn.objects) || !Array.isArray(parsedAnn.classifications)) {
+                    throw new Error('Invalid annotations payload: objects and classifications arrays required');
+                }
+                this.annotations = parsedAnn;
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;
                 st.version = this.currentVersion;
                 st.loaded = true;
@@ -702,7 +713,7 @@ class AnnotationCore {
                         lastResult = validObj ? data : { success: false, conflict: true, status: 409 };
                         continue;
                     }
-                    const versionAdvanced = expectedVersion == null || (validObj && data.version > expectedVersion);
+                    const versionAdvanced = expectedVersion == null || (validObj && data.version === expectedVersion + 1);
                     if (!res.ok || parseErr || !validObj || data.success !== true || !Number.isInteger(data.version) || data.version < 1 || !versionAdvanced) {
                         const detail = (validObj && data.message) ? data.message : (parseErr ? 'Invalid JSON response from server' : (!versionAdvanced ? 'Server did not advance version' : 'Server error'));
                         const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${detail}`;

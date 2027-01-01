@@ -649,7 +649,10 @@ sandbox.fetch = async (url, opts) => {
     return { ok: true, status: 200, json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } }) };
   }
   if (mode === 'post_stale_ver_200') {
-    return { ok: true, status: 200, json: async () => ({ success: true, version: 2 }) }; // expected was 2, not > expected!
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 2 }) }; // expected was 2, not expected+1
+  }
+  if (mode === 'post_v99_200') {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 99 }) }; // forged jump, not expected+1
   }
   if (mode === 'post_409_html') {
     return { ok: false, status: 409, json: async () => { throw new SyntaxError('html'); } };
@@ -676,6 +679,21 @@ await core.saveAnnotations(false);
 const statusAfterUnbumped200 = core._getFrameState(0).status;
 const conflictStillKept = Boolean(core._getFrameState(0).conflictSnapshot);
 
+mode = 'get_ok';
+await core.fetchAnnotations();
+mode = 'post_v99_200';
+core.annotations.objects = [{ id: 'c', type: 'bbox', label: 'car', bbox: [1,1,2,2] }];
+await core.saveAnnotations(false);
+const statusAfterV99 = core._getFrameState(0).status;
+const conflictKeptAfterV99 = Boolean(core._getFrameState(0).conflictSnapshot);
+
+// dismissConflict when newer user edit failed must NOT swallow the newer edit
+core.dismissConflict(0);
+const newerEditPreservedOnDismiss = Boolean(core._getFrameState(0).dirtySnapshot) && core._getFrameState(0).status === 'failed';
+core._getFrameState(0).dirtySnapshot = null;
+core._getFrameState(0).status = 'conflict';
+core._getFrameState(0).conflictSnapshot = { frameNumber: 0, annotationsJson: '{}', editGen: 1, serverVersion: 2 };
+
 mode = 'slow_dismiss_get';
 core.dismissConflict(0);
 const blockedDuringDismissRefetch = await core.saveAnnotations(false);
@@ -686,6 +704,9 @@ console.log(JSON.stringify({
   statusAfter409Html,
   statusAfterUnbumped200,
   conflictStillKept,
+  statusAfterV99,
+  conflictKeptAfterV99,
+  newerEditPreservedOnDismiss,
   blockedReason: blockedDuringDismissRefetch && blockedDuringDismissRefetch.reason
 }));
 """)
@@ -693,6 +714,9 @@ console.log(JSON.stringify({
         self.assertEqual(out['statusAfter409Html'], 'conflict')
         self.assertEqual(out['statusAfterUnbumped200'], 'failed')
         self.assertTrue(out['conflictStillKept'])
+        self.assertEqual(out['statusAfterV99'], 'failed')
+        self.assertTrue(out['conflictKeptAfterV99'])
+        self.assertTrue(out['newerEditPreservedOnDismiss'])
         self.assertEqual(out['blockedReason'], 'frame_not_loaded')
 
     def test_ghost_count_bboxes_nan_400_and_direct_exporter_nan(self):
@@ -816,3 +840,65 @@ console.log(JSON.stringify({
             'bboxes_text': '20,20,10,10,car',
         }, role='admin')
         self.assertEqual(r_zero_bb.status_code, 400)
+
+    def test_07a301b_feedback_create_dataset_versions_flag_cancel_cvat_kpt(self):
+        vu = self._mk_video(frames=2, annotation_type='detection')
+        database.save_frame_annotations(vu, 0, json.dumps({
+            'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]}],
+            'classifications': []
+        }), expected_version=1, user='admin')
+
+        # z2yy_create_dataset with valid video succeeds
+        r_ds = self._exec_agent('admin', 'z2yy_create_dataset', {
+            'description': unique_desc('agent_ds'),
+            'video_uuids': [vu],
+            'export_format': 'yolo_v8_detect',
+        })
+        self.assertEqual(r_ds.status_code, 200, r_ds.get_json())
+        ds_uuid = r_ds.get_json()['result']['dataset_uuid']
+        self.created_datasets.append(ds_uuid)
+
+        # /api/frames/versions strict validation & no fabricated version=1
+        self.assertEqual(self._post('/api/frames/versions', {'video_uuid': vu, 'frame_numbers': ['x']}, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/frames/versions', {'video_uuid': vu, 'frame_numbers': [9999]}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/api/frames/versions', {'target_images': [{'video_uuid': vu, 'frame_number': 9999}]}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/api/frames/versions', {'video_uuid': 'no_such_vid'}, role='admin').status_code, 404)
+
+        # /getFrameAnnotations nonexistent frame -> 404
+        r_get_nf = self.client.get(f'/getFrameAnnotations?video_uuid={vu}&frame_number=9999', headers=self._headers('admin'))
+        self.assertEqual(r_get_nf.status_code, 404)
+
+        # flag_status="false" string -> 400
+        r_flag_str = self._post('/api/flagAmbiguousCluster', {
+            'target_images': [{'video_uuid': vu, 'frame_number': 0}],
+            'flag_status': 'false',
+            'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(r_flag_str.status_code, 400)
+
+        # frame_attributes NaN -> 400
+        r_fa = self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 2,
+            'annotations_json': {'objects': [], 'classifications': [], 'frame_attributes': {'ocr': 'NaN'}},
+        }, role='admin')
+        self.assertEqual(r_fa.status_code, 400)
+
+        # CVAT XML exports keypoint objects as <points> instead of dropping
+        import formats
+        from annotation_model import AnnotationData, AnnotationObject
+        out_dir = tempfile.mkdtemp(prefix='z2yy_cvat_kpt_')
+        try:
+            kpt_ann = AnnotationData(objects=[
+                AnnotationObject(id='k1', type='keypoint', label='person',
+                                 keypoints=[{'name': 'nose', 'x': 12, 'y': 14, 'v': 2}, {'name': 'eye', 'x': 18, 'y': 20, 'v': 2}])
+            ])
+            formats.export_dataset('cvat_xml', out_dir, [{
+                'video_uuid': vu, 'frame_number': 0,
+                'annotations': kpt_ann, 'width': 128, 'height': 96,
+            }], ['person'])
+            with open(os.path.join(out_dir, 'annotations.xml'), 'r', encoding='utf-8') as f:
+                xml_txt = f.read()
+            self.assertIn('<points', xml_txt)
+            self.assertIn('12.00,14.00;18.00,20.00', xml_txt)
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)

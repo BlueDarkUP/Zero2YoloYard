@@ -44,6 +44,7 @@ TAG_TO_TYPE = {
     "cuboid": "cuboid",
 }
 TYPE_TO_TAG = {v: k for k, v in TAG_TO_TYPE.items()}
+TYPE_TO_TAG["keypoint"] = "points"
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -587,6 +588,14 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
         if not pts:
             return None
         elem.attrib["points"] = _points_to_str(pts[:8])
+    elif obj.type == "keypoint" and obj.keypoints:
+        kpts = [
+            [float(kp.get("x", 0)), float(kp.get("y", 0))]
+            for kp in obj.keypoints if isinstance(kp, dict)
+        ]
+        if not kpts:
+            return None
+        elem.attrib["points"] = _points_to_str(kpts)
     else:
         if not obj.points:
             return None

@@ -1408,7 +1408,13 @@
                                     window.showToast(`Tagged ${res.updated_count} images as [${tagName}]!`);
                                     card.find('.cluster-img-item').addClass('border-success');
                                     if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
+                                } else {
+                                    window.showToast(`❌ ${res.message || 'Batch tag failed'}`, 3500);
                                 }
+                            },
+                            error: function(xhr) {
+                                const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Batch tag failed (HTTP ${xhr.status})`;
+                                window.showToast(`❌ ${msg}`, 4000);
                             }
                         });
                     }
@@ -1439,7 +1445,13 @@
                                 if (res.success) {
                                     window.showToast(`Flagged cluster images as Ambiguous.`);
                                     card.find('.cluster-img-item').addClass('border-warning');
+                                } else {
+                                    window.showToast(`❌ ${res.message || 'Flag ambiguous failed'}`, 3500);
                                 }
+                            },
+                            error: function(xhr) {
+                                const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Flag ambiguous failed (HTTP ${xhr.status})`;
+                                window.showToast(`❌ ${msg}`, 4000);
                             }
                         });
                     }
@@ -3511,9 +3523,12 @@
                 return;
             }
 
+            const startVer = window.annotationCore
+                ? (window.annotationCore._getFrameState(startFrame).version || window.annotationCore.currentVersion || 1)
+                : (window.currentFrameVersion || 1);
             $.ajax({
                 url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json", async: false,
-                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, force_overwrite: true })
+                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer })
             });
 
             window.sysConfirm(`Start SAM2 tracking from frame ${startFrame} to ${userEndFrame}?`, function() {
@@ -3551,70 +3566,81 @@
         $('#exit-track-mode-btn').on('click', exitReviewMode);
 
         $('#save-all-tracked-btn').on('click', function() {
-            const frameCount = Object.keys(trackedBboxCache).length;
+            const frameNums = Object.keys(trackedBboxCache).map(k => parseInt(k));
+            const frameCount = frameNums.length;
             window.sysConfirm(`Save ${frameCount} reviewed frames?`, function() {
-                if ("{{ video_entity.annotation_type }}" === "obb") {
-                    const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
-                        const lines = (bboxes_text || "").split('\n').filter(l => l.trim());
-                        const annObjects = lines.map((line, idx) => {
-                            const parts = line.split(',');
-                            const x1 = parseFloat(parts[0]), y1 = parseFloat(parts[1]), x2 = parseFloat(parts[2]), y2 = parseFloat(parts[3]);
-                            const label = parts[4] || 'object';
-                            const target_oid = parts[5] || ('obb_' + idx);
-                            let corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
-                            let angle_deg = 0.0;
-                            if (parts.length >= 7 && parts[6].includes('|')) {
-                                const tokens = parts[6].split('|');
-                                const pts = tokens.filter(t => t.includes(';')).map(t => [parseFloat(t.split(';')[0]), parseFloat(t.split(';')[1])]);
-                                if (pts.length >= 4) corners = pts.slice(0, 4);
-                                if (tokens.length > pts.length) {
-                                    try { angle_deg = parseFloat(tokens[tokens.length - 1]); } catch(e){}
-                                }
-                            }
-                            return {
-                                id: target_oid,
-                                type: 'obb',
-                                label: label,
-                                points: corners,
-                                angle_deg: angle_deg,
-                                obb: {
-                                    corners: corners,
-                                    angle_deg: angle_deg,
-                                    cx: (x1 + x2) / 2.0,
-                                    cy: (y1 + y2) / 2.0,
-                                    w: x2 - x1,
-                                    h: y2 - y1,
-                                    method_used: 'TRUELAM_TRACK'
-                                }
-                            };
-                        });
-                        return $.ajax({
-                            url: "/saveFrameAnnotations", type: "POST", contentType: "application/json",
-                            data: JSON.stringify({
-                                video_uuid: videoUuid,
-                                frame_number: parseInt(frame_number),
-                                annotations_json: JSON.stringify({ version: 1, objects: annObjects, classifications: [] }),
-                                force_overwrite: true
-                            })
-                        });
-                    });
-                    showToast(`Saving ${savePromises.length} OBB tracked frames...`, 5000);
-                    Promise.all(savePromises).then(() => {
-                        showToast("OBB Tracking saved!", 3000);
-                        window.cachedFrames = null;
-                        if (window.annotationCore) window.annotationCore.fetchAnnotations();
-                        exitReviewMode();
-                    }).catch(err => { window.sysAlert("Save error.", 'error'); });
-                } else {
-                    const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) =>
-                        $.ajax({
-                            url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
-                            data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frame_number), bboxes_text: bboxes_text, force_overwrite: true })
-                        })
-                    );
-                    showToast(`Saving ${savePromises.length} frames...`, 5000);
-                    Promise.all(savePromises).then(() => { showToast("Tracking saved!", 3000); window.cachedFrames = null; exitReviewMode(); }).catch(err => { window.sysAlert("Save error.", 'error'); });
-                }
+                $.ajax({
+                    url: "/api/frames/versions", type: "POST", contentType: "application/json",
+                    data: JSON.stringify({ video_uuid: videoUuid, frame_numbers: frameNums }),
+                    success: function(verRes) {
+                        const verMap = (verRes && verRes.versions) || {};
+                        if ("{{ video_entity.annotation_type }}" === "obb") {
+                            const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
+                                const fnInt = parseInt(frame_number);
+                                const lines = (bboxes_text || "").split('\n').filter(l => l.trim());
+                                const annObjects = lines.map((line, idx) => {
+                                    const parts = line.split(',');
+                                    const x1 = parseFloat(parts[0]), y1 = parseFloat(parts[1]), x2 = parseFloat(parts[2]), y2 = parseFloat(parts[3]);
+                                    const label = parts[4] || 'object';
+                                    const target_oid = parts[5] || ('obb_' + idx);
+                                    let corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+                                    let angle_deg = 0.0;
+                                    if (parts.length >= 7 && parts[6].includes('|')) {
+                                        const tokens = parts[6].split('|');
+                                        const pts = tokens.filter(t => t.includes(';')).map(t => [parseFloat(t.split(';')[0]), parseFloat(t.split(';')[1])]);
+                                        if (pts.length >= 4) corners = pts.slice(0, 4);
+                                        if (tokens.length > pts.length) {
+                                            try { angle_deg = parseFloat(tokens[tokens.length - 1]); } catch(e){}
+                                        }
+                                    }
+                                    return {
+                                        id: target_oid,
+                                        type: 'obb',
+                                        label: label,
+                                        points: corners,
+                                        angle_deg: angle_deg,
+                                        obb: {
+                                            corners: corners,
+                                            angle_deg: angle_deg,
+                                            cx: (x1 + x2) / 2.0,
+                                            cy: (y1 + y2) / 2.0,
+                                            w: x2 - x1,
+                                            h: y2 - y1,
+                                            method_used: 'TRUELAM_TRACK'
+                                        }
+                                    };
+                                });
+                                return $.ajax({
+                                    url: "/saveFrameAnnotations", type: "POST", contentType: "application/json",
+                                    data: JSON.stringify({
+                                        video_uuid: videoUuid,
+                                        frame_number: fnInt,
+                                        annotations_json: JSON.stringify({ version: 1, objects: annObjects, classifications: [] }),
+                                        expected_version: verMap[String(fnInt)] || 1
+                                    })
+                                });
+                            });
+                            showToast(`Saving ${savePromises.length} OBB tracked frames...`, 5000);
+                            Promise.all(savePromises).then(() => {
+                                showToast("OBB Tracking saved!", 3000);
+                                window.cachedFrames = null;
+                                if (window.annotationCore) window.annotationCore.fetchAnnotations();
+                                exitReviewMode();
+                            }).catch(err => { window.sysAlert("Save error (or version conflict).", 'error'); });
+                        } else {
+                            const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
+                                const fnInt = parseInt(frame_number);
+                                return $.ajax({
+                                    url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
+                                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: fnInt, bboxes_text: bboxes_text, expected_version: verMap[String(fnInt)] || 1 })
+                                });
+                            });
+                            showToast(`Saving ${savePromises.length} frames...`, 5000);
+                            Promise.all(savePromises).then(() => { showToast("Tracking saved!", 3000); window.cachedFrames = null; exitReviewMode(); }).catch(err => { window.sysAlert("Save error (or version conflict).", 'error'); });
+                        }
+                    },
+                    error: function() { window.sysAlert("Failed to fetch frame versions.", 'error'); }
+                });
             });
         });
 

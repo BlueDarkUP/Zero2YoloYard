@@ -91,6 +91,8 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
 
     if "attributes" in obj and obj["attributes"] is not None:
         _check_attr_strings(obj["attributes"], f"{path}.attributes")
+    if "frame_attributes" in obj and obj["frame_attributes"] is not None:
+        _check_attr_strings(obj["frame_attributes"], f"{path}.frame_attributes")
 
 
 def assert_finite_numbers(obj: Any, path: str = "$") -> None:

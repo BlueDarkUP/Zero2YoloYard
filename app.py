@@ -1200,6 +1200,10 @@ def save_frame_annotations():
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if not isinstance(parsed_ann, dict):
             return jsonify({'success': False, 'message': 'Invalid annotations_json: expected a JSON object.'}), 400
+        try:
+            assert_no_bool_numbers(parsed_ann, '$')
+        except ValueError as exc:
+            return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
         if 'objects' in parsed_ann:
             if not isinstance(parsed_ann['objects'], list):
                 return jsonify({'success': False, 'message': "Invalid annotations_json: 'objects' must be a list."}), 400
@@ -1256,6 +1260,9 @@ def get_frame_annotations():
     if not video_uuid or frame_number is None:
         return jsonify({'success': False, 'message': 'Missing video_uuid or frame_number'}), 400
 
+    if not database.get_frame_row(video_uuid, frame_number):
+        return jsonify({'success': False, 'message': 'Frame not found.'}), 404
+
     frame_data = database.get_frame_annotations(video_uuid, frame_number)
     meta = database.get_frame_annotations_meta(video_uuid, frame_number)
     ann_type = database.get_video_annotation_type(video_uuid)
@@ -1302,7 +1309,7 @@ def get_frame_annotations():
 
     return jsonify({
         'success': True,
-        'annotations': frame_data,
+        'annotations': frame_data if isinstance(frame_data, dict) else {'objects': [], 'classifications': []},
         'version': meta.get('version', 1),
         'last_modified_by': meta.get('last_modified_by'),
         'updated_at_ms': meta.get('updated_at_ms', 0)
@@ -1774,33 +1781,62 @@ def api_frames_versions():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     versions = {}
-    target_images = data.get('target_images')
-    if isinstance(target_images, list):
+    if 'target_images' in data:
+        target_images = data.get('target_images')
+        if not isinstance(target_images, list):
+            return jsonify({'success': False, 'message': 'target_images must be a list.'}), 400
         for item in target_images:
             if not isinstance(item, dict):
-                continue
+                return jsonify({'success': False, 'message': 'Each target_image must be an object.'}), 400
             vu = item.get('video_uuid')
             fn = item.get('frame_number')
-            if vu and fn is not None:
-                meta = database.get_frame_annotations_meta(vu, int(fn))
-                versions[f"{vu}:{int(fn)}"] = int(meta.get('version', 1)) if isinstance(meta, dict) else 1
+            if not vu or fn is None or isinstance(fn, bool):
+                return jsonify({'success': False, 'message': 'Each target_image requires video_uuid and integer frame_number.'}), 400
+            try:
+                fn_int = int(fn)
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'message': 'Invalid frame_number in target_images.'}), 400
+            row = database.get_frame_row(vu, fn_int)
+            if not row:
+                return jsonify({'success': False, 'message': f'Frame {fn_int} of video {vu} not found.'}), 404
+            versions[f"{vu}:{fn_int}"] = int(row.get('version') or 1)
         return jsonify({'success': True, 'versions': versions})
+
     vu = data.get('video_uuid')
     if not vu:
         return jsonify({'success': False, 'message': 'video_uuid or target_images is required.'}), 400
-    frame_numbers = data.get('frame_numbers')
-    if isinstance(frame_numbers, list):
+    if not database.get_video_entity(vu):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
+    if 'frame_numbers' in data:
+        frame_numbers = data.get('frame_numbers')
+        if not isinstance(frame_numbers, list):
+            return jsonify({'success': False, 'message': 'frame_numbers must be a list.'}), 400
         for fn in frame_numbers:
-            meta = database.get_frame_annotations_meta(vu, int(fn))
-            versions[str(int(fn))] = int(meta.get('version', 1)) if isinstance(meta, dict) else 1
+            if isinstance(fn, bool):
+                return jsonify({'success': False, 'message': 'Invalid frame_number in frame_numbers.'}), 400
+            try:
+                fn_int = int(fn)
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'message': 'Invalid frame_number in frame_numbers.'}), 400
+            row = database.get_frame_row(vu, fn_int)
+            if not row:
+                return jsonify({'success': False, 'message': f'Frame {fn_int} of video {vu} not found.'}), 404
+            versions[str(fn_int)] = int(row.get('version') or 1)
     else:
-        min_f = data.get('start_frame')
-        max_f = data.get('end_frame')
+        raw_min = data.get('start_frame')
+        raw_max = data.get('end_frame')
+        try:
+            min_f = int(raw_min) if raw_min is not None and not isinstance(raw_min, bool) else None
+            max_f = int(raw_max) if raw_max is not None and not isinstance(raw_max, bool) else None
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
+        if (raw_min is not None and isinstance(raw_min, bool)) or (raw_max is not None and isinstance(raw_max, bool)):
+            return jsonify({'success': False, 'message': 'start_frame and end_frame must be integers.'}), 400
         for f in database.get_video_frames(vu):
             fn = int(f['frame_number'])
-            if min_f is not None and fn < int(min_f):
+            if min_f is not None and fn < min_f:
                 continue
-            if max_f is not None and fn > int(max_f):
+            if max_f is not None and fn > max_f:
                 continue
             versions[str(fn)] = int(f.get('version') or 1)
     return jsonify({'success': True, 'versions': versions})
@@ -2916,6 +2952,9 @@ def apply_class_to_videos_route():
         return jsonify({'success': False, 'message': 'video_uuids (non-empty list) is required.'}), 400
     if not class_name:
         return jsonify({'success': False, 'message': 'class_name is required.'}), 400
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -2951,6 +2990,9 @@ def apply_pose_class_to_videos_route():
         return jsonify({'success': False, 'message': 'video_uuids (non-empty list) is required.'}), 400
     if not class_name:
         return jsonify({'success': False, 'message': 'class_name is required.'}), 400
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -3459,11 +3501,14 @@ def flag_ambiguous_cluster_route():
         data = {}
     target_images = data.get('target_images', [])
     if 'is_ambiguous' in data:
-        is_ambiguous = bool(data.get('is_ambiguous'))
+        raw_flag = data.get('is_ambiguous')
     elif 'flag_status' in data:
-        is_ambiguous = bool(data.get('flag_status'))
+        raw_flag = data.get('flag_status')
     else:
-        is_ambiguous = True
+        raw_flag = True
+    if not isinstance(raw_flag, bool):
+        return jsonify({'success': False, 'message': 'Invalid is_ambiguous/flag_status: must be a boolean.'}), 400
+    is_ambiguous = raw_flag
 
     if not target_images or not isinstance(target_images, list):
         return jsonify({'success': False, 'message': 'target_images must be a non-empty list.'}), 400
@@ -3574,6 +3619,8 @@ def start_sam2_tracking():
 
     if not all([video_uuid, raw_start is not None, raw_end is not None, init_bboxes_text]):
         return jsonify({'success': False, 'message': 'Missing required data for tracking.'}), 400
+    if not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     try:
         start_frame = int(raw_start)
@@ -3618,6 +3665,8 @@ def start_sam2_batch_tracking():
 
     if not all([video_uuid, raw_start is not None, raw_end is not None, init_bboxes_text]):
         return jsonify({'success': False, 'message': 'Missing required data for batch tracking.'}), 400
+    if not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     try:
         start_frame = int(raw_start)
@@ -3692,12 +3741,12 @@ def stop_sam2_tracking():
             return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
         _payload = {}
     tracker_uuid = _payload.get('tracker_uuid')
-    if tracker_uuid in background_tasks.tracking_sessions:
-        session = background_tasks.tracking_sessions[tracker_uuid]
-        session['stop_requested'] = True
-        logging.info(f"Stop request received for SAM tracking session {tracker_uuid}")
-        return jsonify({'success': True})
-    return jsonify({'success': False, 'message': 'Tracker not found.'})
+    if not tracker_uuid or tracker_uuid not in background_tasks.tracking_sessions:
+        return jsonify({'success': False, 'message': 'Tracker not found.'}), 404
+    session = background_tasks.tracking_sessions[tracker_uuid]
+    session['stop_requested'] = True
+    logging.info(f"Stop request received for SAM tracking session {tracker_uuid}")
+    return jsonify({'success': True})
 
 
 @app.route('/prepareToStartTracking', methods=['POST'])

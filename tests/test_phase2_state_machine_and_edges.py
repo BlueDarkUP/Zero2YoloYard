@@ -437,13 +437,13 @@ vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8') + '\nglobal.Annotat
 
     def test_cvat_exporter_records_dropped_unsupported_objects(self):
         kp_obj = AnnotationObject(
-            id='kp1', type='keypoint', label='person',
-            keypoints=[{'name': 'nose', 'x': 10, 'y': 10, 'v': 2}],
+            id='u1', type='unsupported_shape', label='person',
+            points=[[10, 10]],
         )
         frames = [{'frame_number': 0, 'width': 128, 'height': 96, 'annotations': AnnotationData(objects=[kp_obj])}]
         exp = CvatXmlExporter()
         exp.export(os.path.join(self.tmpdir, 'cvat_warn'), frames, ['person'], save_media=False)
-        self.assertTrue(bool(getattr(exp, 'last_warnings', [])), 'Expected CvatXmlExporter.last_warnings to record dropped keypoint')
+        self.assertTrue(bool(getattr(exp, 'last_warnings', [])), 'Expected CvatXmlExporter.last_warnings to record dropped unsupported object')
 
     # ==================== 6. Backup dataset zip rollback & real warnings ====================
 

@@ -83,6 +83,7 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
 
     for vu in video_uuids:
         active_tasks[vu] = task_uuid
+        active_threads[vu] = threading.current_thread()
 
     logging.info(f"[{task_uuid}] Starting to apply '{class_name}' across {len(video_uuids)} video(s), "
                  f"threshold={confidence_threshold}, process_all_frames={process_all_frames}")
@@ -122,10 +123,14 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                 for i, frame_info in enumerate(target_frames):
                     frame_number = frame_info['frame_number']
 
-                    current_video_status = database.get_video_entity(video_uuid)['status']
-                    if current_video_status == 'CANCELLING':
+                    current_video_status = (database.get_video_entity(video_uuid) or {}).get('status')
+                    if (
+                        current_video_status == 'CANCELLING'
+                        or video_uuid in cancel_requests
+                        or str(session.get('status') or '').lower() in ('cancelled', 'canceled', 'cancelling')
+                    ):
                         logging.info(f"[{task_uuid}] Cancelled by user while processing video {video_uuid}.")
-                        database.update_video_status(video_uuid, 'READY', 'Task was cancelled.')
+                        database.update_video_status(video_uuid, 'CANCELLED', 'Task was cancelled.')
                         session['status'] = 'CANCELLED'
                         session['message'] = f"Cancelled while processing video {video_uuid[:8]}."
                         return
@@ -277,8 +282,9 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
                     raise RuntimeError(f"No readable frame images available for pose auto-labeling of video {video_uuid}.")
                 session['videos_done'] += 1
 
-            session['status'] = 'COMPLETED'
-            session['message'] = f"Finished applying '{class_name}' across {len(video_uuids)} video(s)."
+            if str(session.get('status') or '').lower() not in ('cancelled', 'canceled', 'failed'):
+                session['status'] = 'COMPLETED'
+                session['message'] = f"Finished applying '{class_name}' across {len(video_uuids)} video(s)."
             logging.info(f"[{task_uuid}] Completed successfully.")
     except Exception as e:
         error_message = f"Failed to apply class '{class_name}' to videos"
@@ -296,6 +302,9 @@ def apply_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_th
         for vu in video_uuids:
             if active_tasks.get(vu) == task_uuid:
                 del active_tasks[vu]
+            if active_threads.get(vu) is threading.current_thread():
+                del active_threads[vu]
+            cancel_requests.discard(vu)
 
 
 def start_sam2_tracking_task(video_uuid, tracker_uuid, start_frame, end_frame, init_bboxes_text):
@@ -1316,6 +1325,7 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
 
     for vu in video_uuids:
         active_tasks[vu] = task_uuid
+        active_threads[vu] = threading.current_thread()
 
     logging.info(f"[{task_uuid}] Starting Pose SAM3+GKDT auto-labeling for '{class_name}' across {len(video_uuids)} video(s)...")
 
@@ -1336,6 +1346,16 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
 
                 for i, frame_info in enumerate(target_frames):
                     frame_number = frame_info['frame_number']
+                    current_video_status = (database.get_video_entity(video_uuid) or {}).get('status')
+                    if (
+                        current_video_status == 'CANCELLING'
+                        or video_uuid in cancel_requests
+                        or str(session.get('status') or '').lower() in ('cancelled', 'canceled', 'cancelling')
+                    ):
+                        database.update_video_status(video_uuid, 'CANCELLED', 'Pose task was cancelled.')
+                        session['status'] = 'CANCELLED'
+                        session['message'] = f"Cancelled while processing video {video_uuid[:8]}."
+                        return
                     session['message'] = f"[{v_idx + 1}/{len(video_uuids)}] Pose {video_uuid[:8]}: frame {i + 1}/{total_frames}"
 
                     if i % 5 == 0 or i == total_frames - 1:
@@ -1377,8 +1397,9 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
                 session['videos_done'] += 1
                 database.update_video_status(video_uuid, 'READY', f"Pose '{class_name}' auto-labeling complete.")
 
-        session['status'] = 'COMPLETED'
-        session['message'] = f"Successfully auto-labeled pose '{class_name}' across all {len(video_uuids)} video(s)."
+        if str(session.get('status') or '').lower() not in ('cancelled', 'canceled', 'failed'):
+            session['status'] = 'COMPLETED'
+            session['message'] = f"Successfully auto-labeled pose '{class_name}' across all {len(video_uuids)} video(s)."
 
     except Exception as e:
         logging.error(f"[{task_uuid}] Pose batch apply failed: {e}", exc_info=True)
@@ -1389,6 +1410,9 @@ def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confiden
         for vu in video_uuids:
             if active_tasks.get(vu) == task_uuid:
                 del active_tasks[vu]
+            if active_threads.get(vu) is threading.current_thread():
+                del active_threads[vu]
+            cancel_requests.discard(vu)
 
 
 def stop_tracking(tracker_uuid):

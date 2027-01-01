@@ -273,7 +273,7 @@
     "type": "function",
     "function": {
       "name": "z2yy_download_foundation_model",
-      "description": "[MODELS] Trigger background download of a foundation model checkpoint by ID ('sam2.1_t', 'sam2.1_s', 'sam2.1_b', 'sam2.1_l', 'clip_vit_b32', etc.).",
+      "description": "[MODELS] Trigger background download of a foundation model checkpoint by ID ('sam2_tiny', 'sam2_small', 'sam2_base', 'sam2_large', 'sam3_image', 'clip_b32', 'clip_b16', 'clip_l14', etc.; legacy aliases like 'sam2.1_t' and 'clip_vit_b32' are also accepted).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -421,7 +421,13 @@
               "detection",
               "segmentation",
               "pose",
-              "classification"
+              "classification",
+              "obb",
+              "polyline",
+              "points",
+              "ellipse",
+              "cuboid",
+              "mixed"
             ],
             "default": "detection",
             "description": "Primary annotation modality for this video stream."
@@ -553,10 +559,15 @@
     "type": "function",
     "function": {
       "name": "z2yy_list_classes",
-      "description": "[CLASSES] List all active annotation class labels in the workspace.",
+      "description": "[CLASSES] List all active annotation class labels in a project/dataset (or workspace if video_uuid is omitted).",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID to isolate classes."
+          }
+        }
       }
     }
   },
@@ -564,13 +575,17 @@
     "type": "function",
     "function": {
       "name": "z2yy_add_class",
-      "description": "[CLASSES] Create a new annotation class label (e.g. 'car', 'person', 'defect').",
+      "description": "[CLASSES] Create a new annotation class label (e.g. 'car', 'person', 'defect') scoped to a project/video_uuid.",
       "parameters": {
         "type": "object",
         "properties": {
           "class_name": {
             "type": "string",
             "description": "Name of label to add."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Project/video UUID to add the class to."
           }
         },
         "required": [
@@ -583,13 +598,17 @@
     "type": "function",
     "function": {
       "name": "z2yy_delete_class",
-      "description": "[CLASSES] Delete an existing class label from the registry.",
+      "description": "[CLASSES] Delete an existing class label from the project registry.",
       "parameters": {
         "type": "object",
         "properties": {
           "class_name": {
             "type": "string",
             "description": "Name of label to delete."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Project/video UUID to delete the class from."
           }
         },
         "required": [
@@ -613,6 +632,10 @@
           "sam3_prompt": {
             "type": "string",
             "description": "Descriptive English phrase characterizing the object."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
           }
         },
         "required": [
@@ -626,10 +649,15 @@
     "type": "function",
     "function": {
       "name": "z2yy_list_class_prompts",
-      "description": "[CLASSES] Retrieve all class labels along with their configured open-vocab text prompts.",
+      "description": "[CLASSES] Retrieve class labels along with their configured open-vocab text prompts.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
+          }
+        }
       }
     }
   },
@@ -652,6 +680,10 @@
           "skeleton": {
             "type": "array",
             "description": "List of 2-element index pairs connecting keypoints."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
           }
         },
         "required": [
@@ -665,10 +697,15 @@
     "type": "function",
     "function": {
       "name": "z2yy_get_pose_schemas",
-      "description": "[CLASSES] List all registered pose keypoint schemas across classes.",
+      "description": "[CLASSES] List registered pose keypoint schemas across classes.",
       "parameters": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
+          }
+        }
       }
     }
   },
@@ -676,7 +713,7 @@
     "type": "function",
     "function": {
       "name": "z2yy_rename_class",
-      "description": "[CLASSES] Rename an existing annotation class label across the workspace, updating the class registry and all existing frame annotations.",
+      "description": "[CLASSES] Rename an existing annotation class label within a project (or workspace if video_uuid is omitted), updating the class registry and existing frame annotations.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -687,6 +724,10 @@
           "new_class_name": {
             "type": "string",
             "description": "New target class name."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
           }
         },
         "required": [
@@ -700,13 +741,17 @@
     "type": "function",
     "function": {
       "name": "z2yy_check_class_usage",
-      "description": "[CLASSES] Check how many video frames globally use a specific class label.",
+      "description": "[CLASSES] Check how many video frames use a specific class label.",
       "parameters": {
         "type": "object",
         "properties": {
           "class_name": {
             "type": "string",
             "description": "Target class name."
+          },
+          "video_uuid": {
+            "type": "string",
+            "description": "Optional project/video UUID scope."
           }
         },
         "required": [
@@ -803,12 +848,15 @@
           "confidence": {
             "type": "number",
             "default": 0.25
+          },
+          "point": {
+            "type": "array",
+            "description": "Optional [x, y] click point for point-guided LAM."
           }
         },
         "required": [
           "video_uuid",
-          "frame_number",
-          "text_prompt"
+          "frame_number"
         ]
       }
     }
@@ -829,7 +877,7 @@
           },
           "text_prompt": {
             "type": "string",
-            "description": "Text prompt to locate subject before pose extraction."
+            "description": "Text prompt / class label to locate subject before pose extraction."
           },
           "bbox": {
             "type": "array",
@@ -1150,6 +1198,14 @@
           },
           "class_name": {
             "type": "string"
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Optimistic concurrency version required for intermediate frames."
+          },
+          "expected_versions": {
+            "type": "object",
+            "description": "Optional per-frame expected_version map keyed by frame number."
           }
         },
         "required": [
@@ -1188,6 +1244,14 @@
           },
           "class_name": {
             "type": "string"
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Optimistic concurrency version required for intermediate frames."
+          },
+          "expected_versions": {
+            "type": "object",
+            "description": "Optional per-frame expected_version map keyed by frame number."
           }
         },
         "required": [
@@ -1224,6 +1288,14 @@
           "end_frame": {
             "type": "integer",
             "description": "Optional ending frame boundary."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Optimistic concurrency version required for intermediate frames."
+          },
+          "expected_versions": {
+            "type": "object",
+            "description": "Optional per-frame expected_version map keyed by frame number."
           }
         },
         "required": [
@@ -1256,12 +1328,17 @@
             "type": "number",
             "description": "Epsilon simplification tolerance in pixels (default: 2.0).",
             "default": 2.0
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
           "frame_number",
-          "object_id"
+          "object_id",
+          "expected_version"
         ]
       }
     }
@@ -1293,13 +1370,18 @@
               "polygon"
             ],
             "description": "Target shape type ('bbox' or 'polygon')."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
           "frame_number",
           "object_id",
-          "target_shape"
+          "target_shape",
+          "expected_version"
         ]
       }
     }
@@ -1341,6 +1423,10 @@
             "type": "array",
             "description": "[[x, y], ...] polygon vertex coordinates for segmentation."
           },
+          "holes": {
+            "type": "array",
+            "description": "[[[x, y], ...], ...] interior hole polygon coordinates for segmentation."
+          },
           "keypoints": {
             "type": "array",
             "description": "[{'name': '...', 'x': x, 'y': y, 'v': v}, ...] keypoint list for pose estimation."
@@ -1348,12 +1434,17 @@
           "object_id": {
             "type": "string",
             "description": "Optional custom unique identifier for this object."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
           "frame_number",
-          "label"
+          "label",
+          "expected_version"
         ]
       }
     }
@@ -1375,12 +1466,17 @@
           "object_id": {
             "type": "string",
             "description": "ID of the object to delete."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
           "frame_number",
-          "object_id"
+          "object_id",
+          "expected_version"
         ]
       }
     }
@@ -1398,11 +1494,16 @@
           },
           "frame_number": {
             "type": "integer"
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
-          "frame_number"
+          "frame_number",
+          "expected_version"
         ]
       }
     }
@@ -1424,11 +1525,16 @@
           "is_ambiguous": {
             "type": "boolean",
             "default": true
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
-          "frame_number"
+          "frame_number",
+          "expected_version"
         ]
       }
     }
@@ -1524,6 +1630,14 @@
           "frame_numbers": {
             "type": "array",
             "description": "List of frame numbers in cluster."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Optimistic concurrency version required for target frames."
+          },
+          "expected_versions": {
+            "type": "object",
+            "description": "Optional per-frame expected_version map keyed by frame number."
           }
         },
         "required": [
@@ -1551,12 +1665,17 @@
           "classifications": {
             "type": "array",
             "description": "List of class names assigned to this image."
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
           "frame_number",
-          "classifications"
+          "classifications",
+          "expected_version"
         ]
       }
     }
@@ -1574,11 +1693,16 @@
           },
           "frame_number": {
             "type": "integer"
+          },
+          "expected_version": {
+            "type": "integer",
+            "description": "Required optimistic concurrency version of the target frame."
           }
         },
         "required": [
           "video_uuid",
-          "frame_number"
+          "frame_number",
+          "expected_version"
         ]
       }
     }
