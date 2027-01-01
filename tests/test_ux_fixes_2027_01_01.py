@@ -19,7 +19,7 @@ class TestGlobalLayout(unittest.TestCase):
     def test_sysprompt_ime_and_empty(self):
         self.assertIn('isComposing', self.layout)
     def test_splash_guarded(self):
-        self.assertIn('dismissSplash', self.layout)
+        self.assertNotIn('telemetry-splash', self.layout)
     def test_switch_user_logs_out(self):
         self.assertRegex(self.layout, r'href="/api/auth/logout"[^>]*>\s*<i[^>]*></i> Switch User')
     def test_login_autofocus_caps(self):

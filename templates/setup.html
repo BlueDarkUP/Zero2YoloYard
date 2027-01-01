@@ -937,7 +937,7 @@ $(document).ready(function() {
                 if (res.success) {
                     try { sessionStorage.removeItem('z2y_setup_draft'); } catch (e) {}
                     window.sysAlert && window.sysAlert('Settings saved.', 'success');
-                    setTimeout(() => { window.location.href = '/'; }, 900);
+                    window.location.href = '/';
                 } else {
                     window.sysAlert('Error saving setup: ' + (res.message || 'Unknown error'), 'error');
                     submitting = false; $('.btn-prev, .btn-next, .step-indicator').prop('disabled', false);

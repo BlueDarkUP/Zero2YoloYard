@@ -105,69 +105,6 @@
             color: var(--color-primary-accent) !important;
         }
 
-        /* ==================== SYSTEM INITIALIZATION SPLASH ==================== */
-        .telemetry-splash-screen {
-            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
-            background-color: var(--bg-body); z-index: 999999;
-            display: flex; flex-direction: column; justify-content: center; align-items: center;
-            transition: opacity 0.4s ease-out, visibility 0.4s ease-out;
-        }
-        .telemetry-splash-screen.boot-complete {
-            opacity: 0; 
-            visibility: hidden;
-            pointer-events: none;
-        }
-        .splash-center {
-            width: 360px; display: flex; flex-direction: column; align-items: center; text-align: center;
-            position: relative;
-        }
-        .splash-logo-glow {
-            position: absolute;
-            top: -40px;
-            width: 140px;
-            height: 140px;
-            background: radial-gradient(circle, var(--color-primary-glow) 0%, transparent 70%);
-            border-radius: 50%;
-            pointer-events: none;
-            animation: pulseGlow 3s infinite ease-in-out;
-        }
-        .splash-icon {
-            font-size: 2.8rem;
-            color: var(--text-main);
-            margin-bottom: 12px;
-            animation: floatIcon 3s ease-in-out infinite;
-        }
-        @keyframes floatIcon {
-            0%, 100% { transform: translateY(0); }
-            50% { transform: translateY(-6px); }
-        }
-        .splash-title {
-            font-family: 'Inter', sans-serif; font-size: 1.5rem; font-weight: 700;
-            color: var(--text-main); margin-bottom: 4px; letter-spacing: -0.02em;
-        }
-        .splash-subtitle {
-            font-family: 'JetBrains Mono', monospace; font-size: 0.72rem;
-            color: var(--text-secondary); margin-bottom: 24px;
-        }
-        .splash-bar-container {
-            width: 100%; height: 3px; background: var(--border-color);
-            position: relative; overflow: hidden; border-radius: 2px;
-            box-shadow: inset 0 1px 2px rgba(0,0,0,0.1);
-        }
-        .splash-bar-fill {
-            height: 100%; width: 0%; 
-            background: linear-gradient(90deg, var(--color-info), var(--color-primary), var(--text-main));
-            transition: width 0.15s linear;
-            box-shadow: 0 0 10px var(--color-primary-glow);
-        }
-        .splash-status {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.65rem;
-            color: var(--text-muted);
-            margin-top: 10px;
-            letter-spacing: 0.05em;
-        }
-
         /* Toast Container & Animated Notifications */
         #sys-toast-container {
             position: fixed;
@@ -390,23 +327,6 @@
     {% block head %}{% endblock %}
 </head>
 <body class="d-flex flex-column min-vh-100">
-
-    {% if request.path != '/login' %}
-    <div id="telemetry-splash" class="telemetry-splash-screen">
-        <div class="splash-logo-glow"></div>
-        <div class="splash-center">
-            <i class="bi bi-bounding-box splash-icon"></i>
-            <div class="splash-title">
-                <span>Zero2YoloYard</span>
-            </div>
-            <div class="splash-subtitle">AI Annotation & Model Operations Yard</div>
-            <div class="splash-bar-container">
-                <div id="splash-bar" class="splash-bar-fill"></div>
-            </div>
-            <div id="splash-status-text" class="splash-status">LOADING SYSTEM TELEMETRY...</div>
-        </div>
-    </div>
-    {% endif %}
 
     <nav class="navbar navbar-expand-lg py-2 px-4 border-bottom fixed-top">
         <a class="navbar-brand d-flex align-items-center" href="/">
@@ -711,58 +631,6 @@
                 initFloatingScrollbar();
             }
         })();
-
-        // ==================== BOOT SEQUENCE LOGIC ====================
-        document.addEventListener("DOMContentLoaded", () => {
-            const splash = document.getElementById("telemetry-splash");
-            if (!splash) return;
-
-            const serverBootId = "{{ server_boot_id | default('fallback') }}";
-            let savedBootId = null; try { savedBootId = localStorage.getItem("z2y_last_boot_id"); } catch (e) {}
-            const dismissSplash = () => { try { splash.remove(); } catch(e){} document.body.style.overflow = "auto"; };
-            splash.addEventListener("click", dismissSplash);
-            setTimeout(dismissSplash, 4000);
-
-            if (serverBootId !== 'fallback' && savedBootId === serverBootId) {
-                splash.style.display = 'none';
-                splash.remove();
-                return;
-            }
-
-            document.body.style.overflow = "hidden";
-
-            const barFill = document.getElementById("splash-bar");
-            const statusText = document.getElementById("splash-status-text");
-            const steps = ["LOADING…", "LOADING…", "LOADING…", "READY"];
-            let progress = 0;
-            let stepIdx = 0;
-
-            const bootInterval = setInterval(() => {
-                progress += Math.random() * 12 + 8;
-                if (progress >= 100) progress = 100;
-
-                if (barFill) barFill.style.width = progress + "%";
-                
-                if (statusText) {
-                    stepIdx = Math.min(Math.floor((progress / 100) * steps.length), steps.length - 1);
-                    statusText.innerText = steps[stepIdx];
-                }
-
-                if (progress === 100) {
-                    clearInterval(bootInterval);
-
-                    if (serverBootId !== 'fallback') {
-                        try { localStorage.setItem("z2y_last_boot_id", serverBootId); } catch (e) {}
-                    }
-
-                    setTimeout(() => {
-                        splash.classList.add("boot-complete");
-                        document.body.style.overflow = "auto";
-                        setTimeout(() => splash.remove(), 400);
-                    }, 250);
-                }
-            }, 40);
-        });
 
         (function heartbeat() {
             const t0 = performance.now();

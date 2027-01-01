@@ -540,13 +540,7 @@
                     <div class="d-flex align-items-center">
                         <h6 class="mb-0 font-weight-bold text-main mr-2 text-truncate" style="font-family: 'Inter', sans-serif; max-width:320px;" title="{{ video_entity.description }}">{{ video_entity.description }}</h6>
                         <span class="badge badge-secondary font-monospace" style="font-size: 0.62rem;">{{ task_entity.priority or 'MEDIUM' }}</span>
-                        {% if task_entity.review_status == 'APPROVED' %}
-                        <span class="badge badge-success font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-check-circle-fill mr-1"></i>QA APPROVED</span>
-                        {% elif task_entity.review_status == 'REJECTED' %}
-                        <span class="badge badge-danger font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-x-circle-fill mr-1"></i>QA REJECTED</span>
-                        {% elif task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED' %}
-                        <span class="badge badge-warning font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-hourglass-split mr-1"></i>AWAITING QA</span>
-                        {% endif %}
+                        <span id="qa-status-badge">{% if task_entity.review_status == 'APPROVED' %}<span class="badge badge-success font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-check-circle-fill mr-1"></i>QA APPROVED</span>{% elif task_entity.review_status == 'REJECTED' %}<span class="badge badge-danger font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-x-circle-fill mr-1"></i>QA REJECTED</span>{% elif task_entity.review_status == 'PENDING_REVIEW' or task_entity.status == 'SUBMITTED' %}<span class="badge badge-warning font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-hourglass-split mr-1"></i>AWAITING QA</span>{% endif %}</span>
                     </div>
                     <small class="text-muted text-monospace">TASK: <span class="text-primary">@{{ task_entity.assigned_to }}</span> // FRAMES: {{ task_entity.start_frame }}-{{ task_entity.end_frame }}</small>
                 </div>
@@ -4508,6 +4502,26 @@
         }
     }
 
+    let _qaReviewStatus = "{{ task_entity.review_status }}", _qaTaskStatus = "{{ task_entity.status }}";
+    function updateQaStatusUi(reviewStatus, taskStatus) {
+        _qaReviewStatus = reviewStatus; _qaTaskStatus = taskStatus;
+        const badge = document.getElementById('qa-status-badge');
+        if (badge) {
+            const map = {
+                APPROVED: '<span class="badge badge-success font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-check-circle-fill mr-1"></i>QA APPROVED</span>',
+                REJECTED: '<span class="badge badge-danger font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-x-circle-fill mr-1"></i>QA REJECTED</span>',
+                PENDING_REVIEW: '<span class="badge badge-warning font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-hourglass-split mr-1"></i>AWAITING QA</span>'
+            };
+            badge.innerHTML = map[reviewStatus] || (taskStatus === 'SUBMITTED' ? map.PENDING_REVIEW : '');
+        }
+        const submitBtn = document.getElementById('btn-submit-qa-review');
+        if (submitBtn) {
+            const locked = ['APPROVED', 'PENDING_REVIEW'].includes(reviewStatus) || taskStatus === 'SUBMITTED';
+            submitBtn.disabled = locked;
+            submitBtn.title = locked ? 'Already submitted/approved' : 'Submit completed frames for QA Review';
+        }
+    }
+
     async function submitCurrentTaskForQa() {
         const taskUuid = "{{ task_entity.task_uuid }}";
         if (window.__z2yDirty && !window.confirm("Current frame has unsaved changes. Submit anyway?")) return;
@@ -4523,8 +4537,7 @@
             const data = await resp.json();
             if (data.success) {
                 if (window.showToast) window.showToast('Task submitted for QA Review!', 'success');
-                
-                setTimeout(() => window.location.reload(), 800);
+                updateQaStatusUi('PENDING_REVIEW', 'SUBMITTED');
             } else {
                 window.sysAlert(data.message || 'Submission failed.','error');
             }
@@ -4535,7 +4548,7 @@
 
     async function qaDecisionCurrentTask(decision) {
         const taskUuid = "{{ task_entity.task_uuid }}";
-        const _reviewStatus = "{{ task_entity.review_status }}", _taskStatus = "{{ task_entity.status }}";
+        const _reviewStatus = _qaReviewStatus, _taskStatus = _qaTaskStatus;
         if (_reviewStatus === 'APPROVED' || _taskStatus === 'COMPLETED') { window.sysAlert('Task is already approved and finalized.', 'info'); return; }
         if (!(_reviewStatus === 'PENDING_REVIEW' || _taskStatus === 'SUBMITTED')) {
             window.sysAlert('Task has not been submitted for review yet. Click SUBMIT QA first, then click APPROVE/REJECT.', 'warning'); return;
@@ -4559,8 +4572,7 @@
             const data = await resp.json();
             if (data.success) {
                 if (window.showToast) window.showToast(`Task ${decision.toLowerCase()}!`, decision === 'APPROVED' ? 'success' : 'danger');
-                
-                setTimeout(() => window.location.reload(), 800);
+                updateQaStatusUi(decision, decision === 'APPROVED' ? 'COMPLETED' : 'IN_PROGRESS');
             } else {
                 window.sysAlert(data.message || 'Action failed.','error');
             }
