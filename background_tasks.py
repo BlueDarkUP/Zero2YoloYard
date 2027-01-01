@@ -1119,6 +1119,12 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                         raw_aj = json.loads(frame['annotations_json'])
                         if not isinstance(raw_aj, dict):
                             raise ValueError("annotations_json must be a JSON object")
+                        if 'objects' in raw_aj:
+                            if not isinstance(raw_aj['objects'], list) or any(not isinstance(o, dict) for o in raw_aj['objects']):
+                                raise ValueError("annotations_json.objects must be a list of objects")
+                        if 'classifications' in raw_aj:
+                            if not isinstance(raw_aj['classifications'], list) or any(not isinstance(c, str) or not c.strip() for c in raw_aj['classifications']):
+                                raise ValueError("annotations_json.classifications must be a list of strings")
                         parsed = AnnotationData.from_dict(raw_aj)
                         dropped_nf = parsed.sanitize_non_finite()
                         if dropped_nf:
@@ -1165,8 +1171,9 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                                 {"vu": video_uuid}
                             )
                         }
+                    strict_reg = bool(_reg_labels) or (frame.get('last_modified_by') not in (None, '', 'system', 'admin'))
                     if is_cls_export:
-                        if _reg_labels:
+                        if strict_reg:
                             kept_cls = [c for c in (ann_data.classifications or []) if c and c in _reg_labels]
                             dropped_cls = len([c for c in (ann_data.classifications or []) if c]) - len(kept_cls)
                             if dropped_cls > 0:
@@ -1196,7 +1203,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             if is_obb_export and obj.type not in ('obb', 'bbox', 'polygon'):
                                 continue
                             lbl = str(getattr(obj, 'label', '') or '').strip()
-                            if not lbl or (_reg_labels and lbl not in _reg_labels):
+                            if not lbl or (strict_reg and lbl not in _reg_labels):
                                 continue
                             compat_objs.append(obj)
                             all_labels.add(lbl)
@@ -1207,7 +1214,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             )
                         if not compat_objs and not include_background:
                             continue
-                        kept_cls = [c for c in (ann_data.classifications or []) if c and (not _reg_labels or c in _reg_labels)]
+                        kept_cls = [c for c in (ann_data.classifications or []) if c and (not strict_reg or c in _reg_labels)]
                         ann_data = AnnotationData(
                             version=ann_data.version,
                             objects=compat_objs,
@@ -1352,7 +1359,10 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         error_message = f"Failed to create dataset {dataset_uuid}"
         logging.error(f"{error_message}: {e}")
         logging.error(traceback.format_exc())
-        database.update_dataset_status(dataset_uuid, status="FAILED", message=str(e))
+        fail_msg = str(e)
+        if 'export_warnings' in locals() and export_warnings:
+            fail_msg = f"{fail_msg} (Warnings: {'; '.join(str(w) for w in export_warnings[:3])})"
+        database.update_dataset_status(dataset_uuid, status="FAILED", message=fail_msg)
 
 
 def apply_pose_class_to_videos_task(task_uuid, video_uuids, class_name, confidence_threshold, app_context, process_all_frames=True):

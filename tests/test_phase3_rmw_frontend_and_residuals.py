@@ -1125,19 +1125,42 @@ resolveFetch({
 });
 await new Promise(r => setTimeout(r, 20));
 const keptInThen = core.annotations.objects.some(o => o.id === 'inflight_edit');
+const loadedAfterThen = core._getFrameState(0).loaded;
+
+// Second fetchAnnotations must NOT overwrite the preserved edit
+sandbox.fetch = async () => ({
+  ok: true, status: 200,
+  json: async () => ({ success: true, version: 2, annotations: { objects: [], classifications: [] } })
+});
+await core.fetchAnnotations();
+const keptAfterSecondFetch = core.annotations.objects.some(o => o.id === 'inflight_edit');
+
+// Preserved edit must be immediately saveable (not blocked)
+let savePosts = 0;
+sandbox.fetch = async () => { savePosts++; return { ok: true, status: 200, json: async () => ({ success: true, version: 3 }) }; };
+const saveRes = await core.saveAnnotations(false);
+const saveableAfterThen = Boolean(saveRes && !saveRes.blocked && savePosts === 1);
 
 // Also test fetchAnnotations 500 error while in-memory edit was made in flight
 let rejectOr500;
 sandbox.fetch = () => new Promise(res => { rejectOr500 = res; });
-core.fetchAnnotations();
+st.status = 'conflict';
+st.conflictSnapshot = { annotationsJson: JSON.stringify(core.annotations) };
+core._loadedAnnotationsJson = JSON.stringify(core.annotations);
+core.dismissConflict(0);
 core.annotations.objects.push({ id: 'err_edit', type: 'bbox', label: 'car', bbox: [3,3,9,9] });
 rejectOr500({ ok: false, status: 500, json: async () => ({ success: false, message: 'boom' }) });
 await new Promise(r => setTimeout(r, 20));
 const keptInCatch = core.annotations.objects.some(o => o.id === 'err_edit');
-console.log(JSON.stringify({ keptInThen, keptInCatch }));
+const loadedAfterCatch = core._getFrameState(0).loaded;
+console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, saveableAfterThen, keptInCatch, loadedAfterCatch }));
 """)
         self.assertTrue(out_dismiss['keptInThen'], out_dismiss)
+        self.assertTrue(out_dismiss['loadedAfterThen'], out_dismiss)
+        self.assertTrue(out_dismiss['keptAfterSecondFetch'], out_dismiss)
+        self.assertTrue(out_dismiss['saveableAfterThen'], out_dismiss)
         self.assertTrue(out_dismiss['keptInCatch'], out_dismiss)
+        self.assertTrue(out_dismiss['loadedAfterCatch'], out_dismiss)
 
     def test_816ea41_residuals_resync_unregistered_dota_folder_types(self):
         vu = self._mk_video(frames=2, annotation_type='detection')
@@ -1222,3 +1245,78 @@ console.log(JSON.stringify({ keptInThen, keptInCatch }));
         )
         dm_shape = annotation_object_to_datumaro(obb_meta_only, 0, annotation_type='obb')
         self.assertIsNotNone(dm_shape)
+
+    def test_a3a1277_migrate_db_no_register_and_dota_partial_obb_and_types(self):
+        vu = self._mk_video(frames=2, annotation_type='obb')
+        database.add_class_label('car', video_uuid=vu)
+
+        # 1. annotator plants unregistered class, then migrate_db() + force_resync() run (simulating process restart)
+        self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {
+                'objects': [
+                    {'id': 'o1', 'type': 'obb', 'label': 'car', 'obb': {'cx': 50, 'cy': 50, 'w': 30, 'h': 20, 'angle_deg': 10}},
+                    {'id': 'o2', 'type': 'obb', 'label': 'restart_sneak', 'obb': {'cx': 20, 'cy': 20, 'w': 10, 'h': 10, 'angle_deg': 0}},
+                ],
+                'classifications': []
+            },
+        }, role='annotator')
+        database.migrate_db()
+        database.force_resync_all_dataset_labels()
+        self.assertNotIn('restart_sneak', database.get_all_class_labels(video_uuid=vu))
+        self.assertNotIn('restart_sneak', database.get_all_class_labels())
+        with database.engine.begin() as conn:
+            conn.execute(database.text("UPDATE users SET must_change_password = 0 WHERE username = 'admin'"))
+
+        # 2. per-video apply_class_to_videos rejects class registered only on another video
+        vu2 = self._mk_video(frames=1, annotation_type='detection')
+        database.add_class_label('only_vu2', video_uuid=vu2)
+        r_apply = self._post('/api/apply_class_to_videos', {
+            'video_uuids': [vu], 'class_name': 'only_vu2',
+        }, role='admin')
+        self.assertEqual(r_apply.status_code, 400)
+
+        # 3. remaining 400 type guards & empty video_uuid on keypoint/attribute schemas
+        self.assertEqual(self._post('/api/annotations/zOrder', {
+            'video_uuid': vu, 'frame_number': 'x', 'object_id': 'o1', 'expected_version': 2,
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/interpolateBboxes', {
+            'video_uuid': vu, 'object_id': 'o1',
+            'start_frame': {'frame_number': 'x', 'bbox': {}}, 'end_frame': {'frame_number': 1, 'bbox': {}},
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/interpolatePoseKeypoints', {
+            'video_uuid': vu, 'start_frame_number': 'x', 'end_frame_number': 1,
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/interpolateTrackGaps', {
+            'video_uuid': vu, 'start_frame': 'x',
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/saveClassKeypointSchema', {
+            'label': 'car', 'schema': {'keypoints': ['nose'], 'skeleton': []}, 'video_uuid': '',
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/classes/attributes', {
+            'label_name': 'car', 'schema': [], 'video_uuid': '',
+        }, role='admin').status_code, 400)
+
+        # 4. dota export: incomplete OBB object does NOT crash export when good OBB exists; corners meta works
+        from annotation_model import AnnotationData, AnnotationObject
+        from formats.datumaro_bridge import annotation_object_to_datumaro, DatumaroExporter
+        self.assertIsNone(annotation_object_to_datumaro(AnnotationObject(id='bad', type='obb', label='car'), 0, 'obb'))
+        self.assertIsNotNone(annotation_object_to_datumaro(
+            AnnotationObject(id='corners', type='obb', label='car', obb={'corners': [[10,10],[30,10],[30,20],[10,20]]}),
+            0, 'obb'
+        ))
+        from PIL import Image
+        Image.new('RGB', (100, 100), color=(20, 30, 40)).save(file_storage.get_frame_path(vu, 0))
+        dota_dir = tempfile.mkdtemp()
+        try:
+            exp = DatumaroExporter('dota', 'DOTA', 'dota')
+            exp.export(dota_dir, [{
+                'video_uuid': vu, 'frame_number': 0, 'width': 100, 'height': 100,
+                'annotations': AnnotationData(objects=[
+                    AnnotationObject(id='bad_partial', type='obb', label='car', obb={'cx': 10, 'cy': 10}),
+                    AnnotationObject(id='good_obb', type='obb', label='car', obb={'cx': 50, 'cy': 50, 'w': 30, 'h': 20, 'angle_deg': 15}),
+                ]),
+            }], ['car'], eval_percent=0, test_percent=0)
+            self.assertTrue(any('incomplete' in w.lower() for w in exp.last_warnings), exp.last_warnings)
+        finally:
+            shutil.rmtree(dota_dir, ignore_errors=True)

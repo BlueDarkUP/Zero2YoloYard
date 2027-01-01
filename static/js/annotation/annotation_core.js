@@ -410,6 +410,7 @@ class AnnotationCore {
         }
         st.editGen += 1;
         st.dismissedGen = st.editGen;
+        st._preDismissVersion = st.version || this.currentVersion || 1;
         st.conflictSnapshot = null;
         st.dirtySnapshot = null;
         st.lastError = null;
@@ -541,6 +542,25 @@ class AnnotationCore {
                 }
                 const hasInFlightMemEdit = (st.loaded || isDismissRefetch) && JSON.stringify(this.annotations) !== startAnnotationsJson;
                 if (st.editGen !== startGen || st.dirtySnapshot !== null || hasInFlightMemEdit) {
+                    if (isDismissRefetch || !st.loaded) {
+                        st.loaded = true;
+                        if (reqFrame === this.currentFrame) {
+                            this._canvasFrame = reqFrame;
+                        }
+                        st.version = (data && data.version) ? data.version : (st.version || st._preDismissVersion || this.currentVersion || 1);
+                        this.currentVersion = st.version;
+                        this._frameVersions.set(reqFrame, st.version);
+                        if (!st.dirtySnapshot) {
+                            st.dirtySnapshot = {
+                                frameNumber: reqFrame,
+                                annotationsJson: JSON.stringify(this.annotations),
+                                editGen: st.editGen,
+                                expectedVersion: st.version,
+                                fromConflictResolution: false
+                            };
+                            st.status = 'failed';
+                        }
+                    }
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
                 if (data.annotations === undefined || data.annotations === null) {
@@ -604,6 +624,25 @@ class AnnotationCore {
                 }
                 const hasInFlightMemEdit = (st.loaded || isDismissRefetch) && JSON.stringify(this.annotations) !== startAnnotationsJson;
                 if (st.editGen !== startGen || st.dirtySnapshot !== null || hasInFlightMemEdit) {
+                    if (isDismissRefetch || !st.loaded) {
+                        st.loaded = true;
+                        if (reqFrame === this.currentFrame) {
+                            this._canvasFrame = reqFrame;
+                        }
+                        st.version = st.version || st._preDismissVersion || this.currentVersion || 1;
+                        this.currentVersion = st.version;
+                        this._frameVersions.set(reqFrame, st.version);
+                        if (!st.dirtySnapshot) {
+                            st.dirtySnapshot = {
+                                frameNumber: reqFrame,
+                                annotationsJson: JSON.stringify(this.annotations),
+                                editGen: st.editGen,
+                                expectedVersion: st.version,
+                                fromConflictResolution: false
+                            };
+                            st.status = 'failed';
+                        }
+                    }
                     if (typeof window.showToast === 'function') {
                         window.showToast(`⚠️ Refresh failed for Frame #${reqFrame}; keeping unsaved local edits.`, 3500);
                     }

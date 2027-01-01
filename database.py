@@ -328,15 +328,16 @@ def migrate_db():
                 aj_str = r[2]
                 ann_data = AnnotationData.from_json(aj_str)
                 unique_labels = ann_data.get_unique_labels()
-                if unique_labels:
-                    conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": fid})
-                    labels_to_insert = [{"fid": fid, "ln": label} for label in unique_labels]
+                registered_rows = conn.execute(
+                    text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+                    {"vu": vu}
+                ).fetchall()
+                registered_set = {row[0] for row in registered_rows}
+                allowed_labels = [label for label in unique_labels if label in registered_set]
+                conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": fid})
+                if allowed_labels:
+                    labels_to_insert = [{"fid": fid, "ln": label} for label in allowed_labels]
                     conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
-                    for label in unique_labels:
-                        conn.execute(
-                            text('INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'),
-                            {"vu": vu, "ln": label, "c": int(time.time() * 1000)}
-                        )
             
             video_rows = conn.execute(text("SELECT video_uuid FROM videos")).fetchall()
             for (v_uuid,) in video_rows:

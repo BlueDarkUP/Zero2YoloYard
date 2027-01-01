@@ -385,6 +385,13 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         if (
             not obb_points
             and isinstance(getattr(obj, "obb", None), dict)
+            and isinstance(obj.obb.get("corners"), list)
+            and len(obj.obb["corners"]) >= 4
+        ):
+            obb_points = [[float(p[0]), float(p[1])] for p in obj.obb["corners"][:4]]
+        elif (
+            not obb_points
+            and isinstance(getattr(obj, "obb", None), dict)
             and all(k in obj.obb for k in ("cx", "cy", "w", "h"))
         ):
             import cv2
@@ -395,8 +402,9 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
             )
             box_pts = cv2.boxPoints(rect)
             obb_points = [[float(p[0]), float(p[1])] for p in box_pts]
-        if obb_points and len(obb_points) >= 4:
-            pts = obb_points[:4]
+        if not obb_points or len(obb_points) < 4:
+            return None
+        pts = obb_points[:4]
         obb_meta = obj.obb if isinstance(obj.obb, dict) else {}
         if obb_meta.get("cx") is not None and obb_meta.get("cy") is not None:
             cx, cy = float(obb_meta["cx"]), float(obb_meta["cy"])
@@ -510,6 +518,7 @@ class DatumaroExporter(BaseFormatExporter):
         items = []
         real_media_count = 0
         missing_media_count = 0
+        skipped_invalid_objs = 0
         for frame in frames_data:
             ann = frame.get("annotations")
             if isinstance(ann, dict):
@@ -578,6 +587,8 @@ class DatumaroExporter(BaseFormatExporter):
                     )
                     if dm_ann is not None:
                         annotations.append(dm_ann)
+                    else:
+                        skipped_invalid_objs += 1
                 if self.caption_mode:
                     for cls in ann.classifications:
                         annotations.append(Caption(cls))
@@ -592,6 +603,10 @@ class DatumaroExporter(BaseFormatExporter):
         if missing_media_count > 0:
             self.last_warnings.append(
                 f"Skipped {missing_media_count} frame(s) with missing image on disk during '{self.datumaro_key}' export."
+            )
+        if skipped_invalid_objs > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_invalid_objs} incomplete/invalid object(s) during '{self.datumaro_key}' export."
             )
         dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
         export_opts = dict(self.exporter_options)

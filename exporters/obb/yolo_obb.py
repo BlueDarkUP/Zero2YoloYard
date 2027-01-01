@@ -212,6 +212,12 @@ class YoloObbExporter(BaseExporter):
 
         processed_count = sum(1 for r in results if r is not None)
         total_obb_written = sum(r for r in results if isinstance(r, int) and r > 0)
+        empty_obb_frames = sum(1 for r in results if r == 0)
+        self.last_warnings = []
+        if empty_obb_frames > 0:
+            self.last_warnings.append(
+                f"Skipped or wrote empty OBB labels for {empty_obb_frames} frame(s) with incomplete OBB geometry."
+            )
         logging.info(f"Successfully processed {processed_count}/{total_tasks} OBB frame items ({total_obb_written} OBB labels).")
         if total_tasks > 0 and (processed_count == 0 or total_obb_written == 0):
             raise ValueError("YOLO-OBB export produced no valid OBB labels.")

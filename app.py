@@ -1697,6 +1697,10 @@ def save_class_keypoint_schema_route():
     label = data.get('label')
     schema = data.get('schema')
     video_uuid = data.get('video_uuid')
+    if isinstance(video_uuid, str) and not video_uuid.strip():
+        return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
+    elif video_uuid is not None and not isinstance(video_uuid, str):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if not isinstance(label, str) or not label.strip() or schema is None:
         return jsonify({'success': False, 'message': 'label and schema are required.'}), 400
     if video_uuid and not database.get_video_entity(video_uuid):
@@ -1740,6 +1744,10 @@ def api_set_class_attributes():
     label = data.get('label_name') or data.get('label')
     schema = data.get('schema', data.get('attributes'))
     video_uuid = data.get('video_uuid')
+    if isinstance(video_uuid, str) and not video_uuid.strip():
+        return jsonify({'success': False, 'message': 'Invalid video_uuid: cannot be empty string.'}), 400
+    elif video_uuid is not None and not isinstance(video_uuid, str):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if not isinstance(label, str) or not label.strip() or schema is None:
         return jsonify({'success': False, 'message': 'label_name and schema are required.'}), 400
     if video_uuid and not database.get_video_entity(video_uuid):
@@ -1878,10 +1886,16 @@ def api_annotations_z_order():
     if not video_uuid or frame_number is None or not object_id:
         return jsonify({'success': False, 'message': 'video_uuid, frame_number and object_id are required.'}), 400
     try:
+        if isinstance(frame_number, bool):
+            raise ValueError('bool')
+        frame_number = int(frame_number)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
+    try:
         exp_ver = parse_strict_expected_version(data.get('expected_version'), required=True)
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
-    frame = database.get_frame_row(video_uuid, int(frame_number))
+    frame = database.get_frame_row(video_uuid, frame_number)
     if not frame:
         return jsonify({'success': False, 'message': 'Frame not found.'}), 404
     ann = AnnotationData.from_json(frame.get('annotations_json') or '{}')
@@ -1916,6 +1930,9 @@ def interpolate_bboxes():
     try:
         start_frame_num = int(start_frame_data['frame_number'])
         end_frame_num = int(end_frame_data['frame_number'])
+    except (TypeError, ValueError, KeyError):
+        return jsonify({'success': False, 'message': 'Invalid start_frame or end_frame.'}), 400
+    try:
         start_bbox = start_frame_data['bbox']
         end_bbox = end_frame_data['bbox']
         label = start_bbox['label']
@@ -1984,9 +2001,14 @@ def interpolate_pose_keypoints():
         return jsonify({'success': False, 'message': 'Missing required parameters (video_uuid, start_frame_number, end_frame_number)'}), 400
 
     try:
+        if isinstance(start_frame_num, bool) or isinstance(end_frame_num, bool):
+            raise ValueError('bool')
         start_frame_num = int(start_frame_num)
         end_frame_num = int(end_frame_num)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid start_frame_number or end_frame_number.'}), 400
 
+    try:
         if start_frame_num >= end_frame_num:
             start_frame_num, end_frame_num = end_frame_num, start_frame_num
 
@@ -2138,8 +2160,11 @@ def interpolate_track_gaps():
             return jsonify({'success': False, 'message': 'No frames found for this video.'}), 404
 
         if start_frame is not None or end_frame is not None:
-            min_f = int(start_frame) if start_frame is not None else 0
-            max_f = int(end_frame) if end_frame is not None else 999999999
+            try:
+                min_f = int(start_frame) if start_frame is not None else 0
+                max_f = int(end_frame) if end_frame is not None else 999999999
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'message': 'Invalid start_frame or end_frame.'}), 400
             frames = [f for f in frames if min_f <= f['frame_number'] <= max_f]
 
         track_map = {}
@@ -3000,9 +3025,10 @@ def apply_class_to_videos_route():
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
-    if class_name not in database.get_all_class_labels():
-        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
-            return jsonify({'success': False, 'message': f"Class '{class_name}' not found."}), 400
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
+        if class_name not in _v_reg:
+            return jsonify({'success': False, 'message': f"Class '{class_name}' is not registered for video '{vu}'."}), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -3041,9 +3067,10 @@ def apply_pose_class_to_videos_route():
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
-    if class_name not in database.get_all_class_labels():
-        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
-            return jsonify({'success': False, 'message': f"Class '{class_name}' not found."}), 400
+        with database.engine.connect() as _c:
+            _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
+        if class_name not in _v_reg:
+            return jsonify({'success': False, 'message': f"Class '{class_name}' is not registered for video '{vu}'."}), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
