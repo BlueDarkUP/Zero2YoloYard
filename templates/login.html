@@ -238,69 +238,76 @@
                 <i class="bi bi-bounding-box"></i>
             </div>
             <h2 class="auth-title">Zero2YoloYard</h2>
-            <div class="auth-subtitle">Commercial AI Annotation &amp; QA Studio</div>
+            <div class="auth-subtitle">AI 标注与质检工作台 · AI Annotation &amp; QA Studio</div>
         </div>
 
         <div class="auth-body">
-            <div id="auth-alert" class="auth-alert"></div>
+            <div id="auth-alert" class="auth-alert" role="alert" aria-live="assertive"></div>
 
             <form id="login-form" onsubmit="handleLoginSubmit(event)">
                 <div class="input-group-custom">
                     <label class="input-label-custom" for="login-username">
-                        <span>Username</span>
+                        <span>用户名 Username</span>
                     </label>
                     <div class="input-wrapper-custom">
                         <i class="bi bi-person input-icon-prefix"></i>
-                        <input type="text" id="login-username" class="form-control-custom" required placeholder="Enter username" autocomplete="username">
+                        <input type="text" id="login-username" class="form-control-custom" required placeholder="请输入用户名" autocomplete="username" autofocus>
                     </div>
                 </div>
 
                 <div class="input-group-custom">
                     <label class="input-label-custom" for="login-password">
-                        <span>Password</span>
+                        <span>密码 Password</span>
                     </label>
                     <div class="input-wrapper-custom">
                         <i class="bi bi-lock input-icon-prefix"></i>
-                        <input type="password" id="login-password" class="form-control-custom" required placeholder="Enter password" autocomplete="current-password">
-                        <button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility()" aria-label="Toggle password view">
+                        <input type="password" id="login-password" class="form-control-custom" required placeholder="请输入密码" autocomplete="current-password">
+                        <div id="caps-hint" class="small text-warning" style="display:none">大写锁定已开启 CapsLock is ON</div>
+                        <button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('login-password', this)" aria-label="显示/隐藏密码" aria-pressed="false">
                             <i id="pw-toggle-icon" class="bi bi-eye"></i>
                         </button>
                     </div>
                 </div>
 
                 <button type="submit" id="btn-submit" class="btn-auth-submit">
-                    <span id="btn-text">Authenticate Session</span>
+                    <span id="btn-text">登录 Sign In</span>
                     <i class="bi bi-arrow-right"></i>
                 </button>
             </form>
 
             
             <form id="change-password-form" style="display:none" onsubmit="handleChangePasswordSubmit(event)">
-                <div class="auth-alert" id="must-change-note" style="display:block;border-left-color:var(--color-primary-accent);background:rgba(96,165,250,.12);color:var(--text-main)">You must change the default password before continuing.</div>
-                <div class="input-group-custom"><label class="input-label-custom" for="change-current-password"><span>Current password</span></label><div class="input-wrapper-custom"><i class="bi bi-lock input-icon-prefix"></i><input type="password" id="change-current-password" class="form-control-custom" required autocomplete="current-password"></div></div>
-                <div class="input-group-custom"><label class="input-label-custom" for="change-new-password"><span>New password (at least 6 characters)</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-new-password" class="form-control-custom" required minlength="6" autocomplete="new-password"></div></div>
-                <div class="input-group-custom"><label class="input-label-custom" for="change-confirm-password"><span>Confirm new password</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-confirm-password" class="form-control-custom" required minlength="6" autocomplete="new-password"></div></div>
-                <button type="submit" id="btn-change-submit" class="btn-auth-submit"><span id="btn-change-text">Change password and continue</span><i class="bi bi-arrow-right"></i></button>
+                <div class="auth-alert" id="must-change-note" style="display:block;border-left-color:var(--color-primary-accent);background:rgba(96,165,250,.12);color:var(--text-main)">首次登录必须先修改默认密码。You must change the default password before continuing.</div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-current-password"><span>Current password</span></label><div class="input-wrapper-custom"><i class="bi bi-lock input-icon-prefix"></i><input type="password" id="change-current-password" class="form-control-custom" required autocomplete="current-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-current-password', this)" aria-label="显示/隐藏密码" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-new-password"><span>New password (at least 6 characters)</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-new-password" class="form-control-custom" required minlength="6" autocomplete="new-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-new-password', this)" aria-label="显示/隐藏密码" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
+                <div class="input-group-custom"><label class="input-label-custom" for="change-confirm-password"><span>Confirm new password</span></label><div class="input-wrapper-custom"><i class="bi bi-key input-icon-prefix"></i><input type="password" id="change-confirm-password" class="form-control-custom" required minlength="6" autocomplete="new-password"><button type="button" class="pw-toggle-btn" onclick="togglePasswordVisibility('change-confirm-password', this)" aria-label="显示/隐藏密码" aria-pressed="false"><i class="bi bi-eye"></i></button></div></div>
+                <button type="submit" id="btn-change-submit" class="btn-auth-submit"><span id="btn-change-text">修改密码并继续 Change password</span><i class="bi bi-arrow-right"></i></button>
             </form>
             <div class="auth-footer-badge">
                 <i class="bi bi-shield-check text-success"></i>
-                <span>ENTERPRISE RBAC &amp; AUDIT TRAIL ACTIVE</span>
+                <span>本地部署 · 账号权限管理</span>
             </div>
         </div>
     </div>
 </div>
 
 <script>
-    function togglePasswordVisibility() {
-        const pwInput = document.getElementById('login-password');
-        const icon = document.getElementById('pw-toggle-icon');
-        if (pwInput.type === 'password') {
-            pwInput.type = 'text';
-            icon.className = 'bi bi-eye-slash';
-        } else {
-            pwInput.type = 'password';
-            icon.className = 'bi bi-eye';
-        }
+    function togglePasswordVisibility(id, btn) {
+        const pwInput = document.getElementById(id || 'login-password');
+        const icon = btn ? btn.querySelector('i') : document.getElementById('pw-toggle-icon');
+        const show = pwInput.type === 'password';
+        pwInput.type = show ? 'text' : 'password';
+        if (icon) icon.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
+        if (btn) btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+    }
+    document.addEventListener('keydown', function(e) {
+        const hint = document.getElementById('caps-hint');
+        if (hint && e.getModifierState) hint.style.display = e.getModifierState('CapsLock') ? 'block' : 'none';
+    });
+    async function parseJsonOrThrow(resp) {
+        const text = await resp.text();
+        try { return JSON.parse(text); }
+        catch (e) { throw new Error('服务器返回异常（HTTP ' + resp.status + '），不是网络问题，请查看服务日志。Server error HTTP ' + resp.status); }
     }
 
     async function handleLoginSubmit(e) {
@@ -312,7 +319,7 @@
         const btnText = document.getElementById('btn-text');
 
         alertBox.style.display = 'none';
-        btnText.innerText = 'Verifying...';
+        btnText.innerText = '验证中 Verifying...';
         submitBtn.disabled = true;
 
         try {
@@ -321,7 +328,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ username, password })
             });
-            const data = await resp.json();
+            const data = await parseJsonOrThrow(resp);
 
             if (data.success && data.must_change_password) {
                 showChangePasswordForm(password);
@@ -335,13 +342,13 @@
             } else {
                 alertBox.innerText = data.message || 'Authentication failed.';
                 alertBox.style.display = 'block';
-                btnText.innerText = 'Authenticate Session';
+                btnText.innerText = '登录 Sign In';
                 submitBtn.disabled = false;
             }
         } catch (err) {
-            alertBox.innerText = 'Network error or server unavailable.';
+            alertBox.innerText = (err && err.message && err.message.indexOf('HTTP') >= 0) ? err.message : '无法连接服务器，请确认服务已启动。Network error or server unavailable.';
             alertBox.style.display = 'block';
-            btnText.innerText = 'Authenticate Session';
+            btnText.innerText = '登录 Sign In';
             submitBtn.disabled = false;
         }
     }
@@ -357,23 +364,31 @@
         const alertBox = document.getElementById('auth-alert');
         const btn = document.getElementById('btn-change-submit');
         const btnText = document.getElementById('btn-change-text');
-        alertBox.style.display = 'none'; btn.disabled = true; btnText.innerText = 'Changing...';
+        alertBox.style.display = 'none';
+        const _np = document.getElementById('change-new-password').value;
+        const _cp = document.getElementById('change-confirm-password').value;
+        const _op = document.getElementById('change-current-password').value;
+        if (_np !== _cp) { alertBox.innerText = '两次输入的新密码不一致。New passwords do not match.'; alertBox.style.display='block'; return; }
+        if (_np === _op) { alertBox.innerText = '新密码不能与当前密码相同。'; alertBox.style.display='block'; return; }
+        btn.disabled = true; btnText.innerText = '修改中 Changing...';
         try {
             const resp = await fetch('/api/auth/change_password', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
                 old_password: document.getElementById('change-current-password').value,
                 new_password: document.getElementById('change-new-password').value,
                 confirm_password: document.getElementById('change-confirm-password').value})});
-            const data = await resp.json();
+            const data = await parseJsonOrThrow(resp);
             if (data.success) {
+                alertBox.innerText = '密码已修改，正在跳转…下次登录请用新密码。'; alertBox.style.display='block';
+                await new Promise(r => setTimeout(r, 700));
                 const _n = new URLSearchParams(window.location.search).get('next') || '/'; const nextUrl = (/^\/(?![\\/])/.test(_n) && !/[\\\u0000-\u0020]/.test(_n)) ? _n : '/';
                 window.location.href = nextUrl;
             } else {
                 alertBox.innerText = data.message || 'Password change failed.';
-                alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = 'Change password and continue';
+                alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = '修改密码并继续 Change password';
             }
         } catch (err) {
-            alertBox.innerText = 'Network error or server unavailable.';
-            alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = 'Change password and continue';
+            alertBox.innerText = (err && err.message && err.message.indexOf('HTTP') >= 0) ? err.message : '无法连接服务器，请确认服务已启动。Network error or server unavailable.';
+            alertBox.style.display = 'block'; btn.disabled = false; btnText.innerText = '修改密码并继续 Change password';
         }
     }
     // Arriving via the must_change_password redirect: if already signed in, go
@@ -385,7 +400,8 @@
             const resp = await fetch('/api/auth/me');
             const data = await resp.json();
             if (data.success && data.user && data.user.must_change_password) showChangePasswordForm('');
-        } catch (err) { /* fall back to normal login form */ }
+            else { const ab = document.getElementById('auth-alert'); ab.innerText = '强制改密链接已不适用（未登录或已改过密码），请正常登录。'; ab.style.display = 'block'; }
+        } catch (err) { const ab = document.getElementById('auth-alert'); ab.innerText = '尚未登录，请先登录后按提示改密。'; ab.style.display = 'block'; }
     })();
 </script>
 {% endblock %}

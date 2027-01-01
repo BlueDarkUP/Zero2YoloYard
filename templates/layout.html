@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
     <meta name="color-scheme" content="light dark">
-    <title>Zero2YoloYard</title>
+    <title>{% block title %}Zero2YoloYard{% endblock %}</title>
 
     <!-- Zero-FOUC Theme Pre-initialization -->
     <script>
@@ -38,7 +38,7 @@
             width: 100% !important;
             height: 58px !important;
             min-height: 58px !important;
-            max-height: 58px !important;
+            max-height: none !important;
             z-index: 1030 !important;
             background-color: var(--bg-glass) !important;
             backdrop-filter: blur(16px) saturate(180%) !important;
@@ -69,7 +69,7 @@
             font-family: 'JetBrains Mono', monospace;
             font-size: 0.7rem;
             color: var(--text-secondary);
-            z-index: 9999;
+            z-index: 1020;
             transition: background-color 0.25s ease, border-color 0.25s ease;
         }
 
@@ -417,7 +417,7 @@
             </div>
         </a>
 
-        <button class="navbar-toggler border-0" type="button" data-toggle="collapse" data-target="#navbarContent" aria-label="Toggle navigation">
+        <button class="navbar-toggler border-0" type="button" data-toggle="collapse" data-target="#navbarContent" aria-label="Toggle navigation" aria-expanded="false" aria-controls="navbarContent">
             <i class="bi bi-list text-main" style="font-size: 1.4rem;"></i>
         </button>
 
@@ -426,7 +426,7 @@
 
             <div class="d-flex align-items-center text-right">
                 <!-- Theme Switcher Button (Sun / Moon) -->
-                <button id="theme-toggle-btn" class="theme-toggle-btn mr-3" type="button" aria-label="Toggle Light and Dark Theme" title="Toggle Light / Dark Theme">
+                <button id="theme-toggle-btn" class="theme-toggle-btn mr-3" type="button" aria-label="Toggle Light and Dark Theme 切换主题" aria-pressed="false" title="Toggle Light / Dark Theme 切换主题">
                     <div class="theme-icon-container">
                         <i class="bi bi-sun-fill theme-icon-sun"></i>
                         <i class="bi bi-moon-stars-fill theme-icon-moon"></i>
@@ -441,7 +441,7 @@
                             <i class="bi bi-person-fill"></i>
                         </div>
                         <div class="d-flex flex-column text-left mr-2" style="line-height: 1.15;">
-                            <span class="font-weight-bold" style="font-size: 0.75rem; letter-spacing: -0.01em;">{{ current_user.display_name or current_user.username }}</span>
+                            <span class="font-weight-bold text-truncate" style="font-size: 0.75rem; letter-spacing: -0.01em; max-width:140px;" title="{{ current_user.display_name or current_user.username }}">{{ current_user.display_name or current_user.username }}</span>
                             <span class="text-muted font-monospace" style="font-size: 0.6rem; text-transform: uppercase;">{{ current_user.role }}</span>
                         </div>
                     </button>
@@ -455,7 +455,7 @@
                                 {% elif current_user.role == 'reviewer' %}
                                 <span class="badge badge-info font-monospace" style="font-size: 0.6rem;">REVIEWER</span>
                                 {% else %}
-                                <span class="badge badge-secondary font-monospace" style="font-size: 0.6rem;">ANNOTATOR</span>
+                                <span class="badge badge-secondary font-monospace" style="font-size: 0.6rem;">{{ current_user.role|upper }}</span>
                                 {% endif %}
                             </div>
                         </div>
@@ -471,10 +471,10 @@
                         <a class="dropdown-item py-2 d-flex align-items-center text-main" href="javascript:void(0)" onclick="openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
                         </a>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/login" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/api/auth/logout" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User / 切换用户
                         </a>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-danger" href="/api/auth/logout" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item py-2 d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
                             <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
                         </a>
                     </div>
@@ -488,10 +488,10 @@
                 <div class="d-none d-md-block mr-3 text-right">
                     <div class="small text-muted font-monospace" style="font-size: 0.7rem;">BE BASED ON FMLTC</div>
                     <div class="small font-monospace d-flex align-items-center justify-content-end text-success" style="font-size: 0.65rem; gap: 4px;">
-                        <span class="status-indicator"></span> Connected
+                        <span class="status-indicator" id="nav-conn-dot"></span> <span id="nav-conn-text">Checking…</span>
                     </div>
                 </div>
-                <i class="bi bi-broadcast text-secondary" title="LIVE FEED"></i>
+                
             </div>
         </div>
     </nav>
@@ -503,15 +503,13 @@
     <div class="system-status-bar">
         <div class="d-flex align-items-center">
             <div class="status-item">
-                <span class="status-indicator"></span>
-                <span>ENGINE: <b class="text-main">ONLINE</b></span>
+                <span class="status-indicator" id="sys-conn-dot"></span>
+                <span>ENGINE: <b class="text-main" id="sys-conn-text">CHECKING</b></span>
             </div>
             <div class="status-item d-none d-sm-flex">
-                <span>LATENCY: <b id="sys-latency" class="text-main">12ms</b></span>
+                <span>LATENCY: <b id="sys-latency" class="text-main">—</b></span>
             </div>
-            <div class="status-item d-none d-md-flex">
-                <span>SYSTEM_LOAD: <b id="sys-memory" class="text-main">42.8%</b></span>
-            </div>
+
         </div>
         <div class="d-flex align-items-center">
             <span class="d-none d-md-inline mr-3">v2.5.0-PRO</span>
@@ -720,7 +718,10 @@
             if (!splash) return;
 
             const serverBootId = "{{ server_boot_id | default('fallback') }}";
-            const savedBootId = localStorage.getItem("z2y_last_boot_id");
+            let savedBootId = null; try { savedBootId = localStorage.getItem("z2y_last_boot_id"); } catch (e) {}
+            const dismissSplash = () => { try { splash.remove(); } catch(e){} document.body.style.overflow = "auto"; };
+            splash.addEventListener("click", dismissSplash);
+            setTimeout(dismissSplash, 4000);
 
             if (serverBootId !== 'fallback' && savedBootId === serverBootId) {
                 splash.style.display = 'none';
@@ -732,7 +733,7 @@
 
             const barFill = document.getElementById("splash-bar");
             const statusText = document.getElementById("splash-status-text");
-            const steps = ["INITIALIZING SUBSYSTEMS...", "LOADING NEURAL PIPELINES...", "VERIFYING HARDWARE SPECS...", "SYSTEM READY"];
+            const steps = ["LOADING…", "LOADING…", "LOADING…", "READY"];
             let progress = 0;
             let stepIdx = 0;
 
@@ -751,7 +752,7 @@
                     clearInterval(bootInterval);
 
                     if (serverBootId !== 'fallback') {
-                        localStorage.setItem("z2y_last_boot_id", serverBootId);
+                        try { localStorage.setItem("z2y_last_boot_id", serverBootId); } catch (e) {}
                     }
 
                     setTimeout(() => {
@@ -763,26 +764,31 @@
             }, 40);
         });
 
-        setInterval(() => {
-            const latency = Math.floor(Math.random() * (18 - 8 + 1)) + 8;
-            const memory = (40 + Math.random() * 5).toFixed(1);
-            const sysLatencyEl = document.getElementById('sys-latency');
-            const sysMemoryEl = document.getElementById('sys-memory');
-            if(sysLatencyEl) sysLatencyEl.innerText = latency + 'ms';
-            if(sysMemoryEl) sysMemoryEl.innerText = memory + '%';
-        }, 2000);
+        (function heartbeat() {
+            const t0 = performance.now();
+            fetch('/api/auth/me', {credentials: 'same-origin'}).then(() => {
+                const ms = Math.round(performance.now() - t0);
+                const lat = document.getElementById('sys-latency'); if (lat) lat.innerText = ms + 'ms';
+                ['sys-conn-text'].forEach(id => { const el = document.getElementById(id); if (el) el.innerText = 'ONLINE'; });
+                const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = 'Connected';
+            }).catch(() => {
+                const lat = document.getElementById('sys-latency'); if (lat) lat.innerText = '—';
+                const el = document.getElementById('sys-conn-text'); if (el) el.innerText = 'OFFLINE';
+                const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = 'Disconnected';
+            }).finally(() => setTimeout(heartbeat, 15000));
+        })();
     </script>
 
     <div class="modal fade scale-in" id="sysConfirmModal" tabindex="-1" role="dialog">
         <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
             <div class="modal-content">
                 <div class="modal-body text-center pt-4 pb-3">
-                    <i class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 2rem;"></i>
+                    <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 2rem;"></i>
                     <p id="sysConfirmMessage" class="mt-3 font-weight-medium text-main small"></p>
                 </div>
                 <div class="modal-footer border-0 justify-content-center pb-4 pt-0">
-                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-sm btn-danger px-3" id="sysConfirmBtn">Confirm</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal" id="sysConfirmCancelBtn">Cancel 取消</button>
+                    <button type="button" class="btn btn-sm btn-danger px-3" id="sysConfirmBtn">Confirm 确认</button>
                 </div>
             </div>
         </div>
@@ -883,86 +889,103 @@
     <div id="sys-toast-container" aria-live="polite" aria-atomic="true"></div>
 
     <script>
+        window.escapeHtmlText = function(v) {
+            return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        };
         window.sysAlert = function(message, type = 'success') {
+            if (type === 'danger') type = 'error';
+            const container = $('#sys-toast-container');
+            while (container.children().length >= 4) container.children().first().remove();
             const toastId = 'toast-' + Date.now() + Math.floor(Math.random() * 1000);
-            const title = type === 'error' ? 'SYS_ERROR' : (type === 'warning' ? 'SYS_WARNING' : 'SYS_NOTICE');
-            const icon = type === 'error' ? 'bi-x-octagon-fill text-danger' : (type === 'warning' ? 'bi-exclamation-circle-fill text-warning' : 'bi-check-circle-fill text-success');
-            const toastClass = type === 'error' ? 'toast-error' : (type === 'warning' ? 'toast-warning' : 'toast-success');
-
+            const title = type === 'error' ? 'SYS_ERROR 错误' : (type === 'warning' ? 'SYS_WARNING 警告' : (type === 'info' ? 'SYS_INFO 提示' : 'SYS_NOTICE'));
+            const icon = type === 'error' ? 'bi-x-octagon-fill text-danger' : (type === 'warning' ? 'bi-exclamation-circle-fill text-warning' : (type === 'info' ? 'bi-info-circle-fill text-info' : 'bi-check-circle-fill text-success'));
+            const toastClass = type === 'error' ? 'toast-error' : (type === 'warning' ? 'toast-warning' : (type === 'info' ? 'toast-info' : 'toast-success'));
+            // Errors/warnings stay until dismissed so they can be read; success/info auto-hide.
+            const autohide = (type === 'error' || type === 'warning') ? 'false' : 'true';
             const toastHtml = `
-                <div id="${toastId}" class="toast sys-toast ${toastClass}" role="alert" aria-live="assertive" aria-atomic="true" data-delay="${type === 'error' ? '5000' : '3200'}">
+                <div id="${toastId}" class="toast sys-toast ${toastClass}" role="alert" data-autohide="${autohide}" data-delay="4000">
                     <div class="toast-header">
                         <i class="bi ${icon} mr-2"></i>
                         <strong class="mr-auto font-monospace tracking-wider">${title}</strong>
-                        <button type="button" class="close" data-dismiss="toast" aria-label="Close">
+                        <button type="button" class="close" data-dismiss="toast" aria-label="Close 关闭">
                             <span aria-hidden="true">&times;</span>
                         </button>
                     </div>
                     <div class="toast-body font-monospace">
-                        &gt; ${message}
+                        &gt; ${escapeHtmlText(message)}
                     </div>
                 </div>`;
-
-            $('#sys-toast-container').append(toastHtml);
+            container.append(toastHtml);
             $('#' + toastId).toast('show');
             $('#' + toastId).on('hidden.bs.toast', function () { $(this).remove(); });
         };
+        // Global showToast (root.html calls this; labelVideo overrides with its own).
+        // Accepts (msg, 'success'|'error'|'warning'|'info') or (msg, durationMs).
+        window.showToast = function(message, typeOrDuration) {
+            const type = (typeof typeOrDuration === 'string') ? typeOrDuration : 'success';
+            window.sysAlert(message, type);
+        };
+        window.confirmSignOut = function(e) {
+            if (window.__z2yDirty && !window.confirm('有未保存的修改，退出登录将丢失。确定退出？\nUnsaved changes will be lost. Sign out anyway?')) {
+                e.preventDefault(); return false;
+            }
+            return true;
+        };
 
-        window.sysConfirm = function(message, callback) {
+        window.sysConfirm = function(message, callback, options) {
+            options = options || {};
+            const level = options.level || 'danger';
             $('#sysConfirmMessage').text(message);
-            $('#sysConfirmModal').modal('show');
-            $('#sysConfirmBtn').off('click').on('click', function() {
-                if (callback) {
-                    $('#sysConfirmModal').one('hidden.bs.modal', function() {
-                        callback();
-                    });
-                }
+            const $btn = $('#sysConfirmBtn');
+            $btn.text(options.confirmText || (level === 'danger' ? 'Confirm 确认' : 'Continue 继续'));
+            $btn.removeClass('btn-danger btn-warning btn-primary')
+                .addClass(level === 'danger' ? 'btn-danger' : (level === 'warning' ? 'btn-warning' : 'btn-primary'));
+            $('#sysConfirmIcon').attr('class', 'bi ' + (level === 'danger' ? 'bi-exclamation-triangle-fill text-danger' : (level === 'warning' ? 'bi-exclamation-circle-fill text-warning' : 'bi-info-circle-fill text-info')))
+                .css('font-size', '2rem');
+            let settled = false;
+            $btn.off('click').on('click', function() {
+                if (settled) return; settled = true;
                 $('#sysConfirmModal').modal('hide');
+                if (callback) setTimeout(callback, 60);
             });
+            $('#sysConfirmModal').off('hidden.bs.modal.sysconfirm').on('hidden.bs.modal.sysconfirm', function() {
+                if (!settled) { settled = true; if (options.onCancel) options.onCancel(); }
+            });
+            $('#sysConfirmModal').modal('show');
+            $('#sysConfirmModal').one('shown.bs.modal', function() { $btn.focus(); });
         };
 
         window.sysPrompt = function(options, callback) {
             let title = "EDIT PROMPT";
             let message = "Enter text description:";
             let defaultValue = "";
-
+            let placeholder = "";
+            let allowEmpty = false;
             if (typeof options === 'object') {
                 title = options.title || title;
                 message = options.message || message;
                 defaultValue = options.defaultValue || "";
+                placeholder = options.placeholder || "";
+                allowEmpty = !!options.allowEmpty;
             } else if (typeof options === 'string') {
                 title = options;
-                if (typeof arguments[1] === 'function') {
-                    callback = arguments[1];
-                } else {
-                    defaultValue = arguments[1] || "";
-                    callback = arguments[2];
-                }
+                if (typeof arguments[1] === 'function') { callback = arguments[1]; }
+                else { defaultValue = arguments[1] || ""; callback = arguments[2]; }
             }
-
-            $('#sysPromptTitle').html(`<i class="bi bi-cpu mr-2"></i> ${title}`);
+            $('#sysPromptTitle').text(title);
             $('#sysPromptMessage').text('> ' + message);
-            $('#sysPromptInput').val(defaultValue);
-
+            $('#sysPromptInput').val(defaultValue).attr('placeholder', placeholder);
             $('#sysPromptModal').modal('show');
-            $('#sysPromptModal').one('shown.bs.modal', function() {
-                $('#sysPromptInput').focus().select();
-            });
-
-            $('#sysPromptBtn').off('click').on('click', function() {
+            $('#sysPromptModal').one('shown.bs.modal', function() { $('#sysPromptInput').focus().select(); });
+            const submit = function() {
                 const val = $('#sysPromptInput').val();
-                if (callback) {
-                    $('#sysPromptModal').one('hidden.bs.modal', function() {
-                        callback(val);
-                    });
-                }
+                if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').focus(); window.sysAlert('请输入内容，不能为空。', 'warning'); return; }
                 $('#sysPromptModal').modal('hide');
-            });
-
-            $('#sysPromptInput').off('keyup').on('keyup', function(e) {
-                if (e.key === 'Enter') {
-                    $('#sysPromptBtn').click();
-                }
+                if (callback) setTimeout(() => callback(val), 60);
+            };
+            $('#sysPromptBtn').off('click').on('click', submit);
+            $('#sysPromptInput').off('keydown').on('keydown', function(e) {
+                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
             });
         };
 
@@ -1012,6 +1035,11 @@
                 $('#self-new-pw').focus();
                 return;
             }
+            if (newPassword === oldPassword) {
+                alertBox.text('新密码不能与当前密码相同。New password must differ from current.').show();
+                $('#self-new-pw').focus();
+                return;
+            }
             if (newPassword !== confirmPassword) {
                 alertBox.text('New passwords do not match.').show();
                 $('#self-confirm-pw').focus();
@@ -1019,6 +1047,8 @@
             }
 
             submitBtn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> Updating...');
+            $('#selfChangePasswordModal').data('bs.modal') && ($('#selfChangePasswordModal').data('bs.modal')._config.keyboard = false);
+            $('#selfChangePasswordModal .close, #selfChangePasswordModal [data-dismiss="modal"]').prop('disabled', true).addClass('disabled');
 
             try {
                 const resp = await fetch('/api/auth/change_password', {
@@ -1032,9 +1062,10 @@
                 });
                 const data = await resp.json();
                 if (data.success) {
+                    $('#self-old-pw, #self-new-pw, #self-confirm-pw').val('');
                     $('#selfChangePasswordModal').modal('hide');
                     if (window.sysAlert) {
-                        window.sysAlert('Password updated successfully.', 'success');
+                        window.sysAlert('密码已更新，下次登录请使用新密码。Password updated; use the new password next login.', 'success');
                     }
                 } else if (resp.status === 401) {
                     alertBox.html('Authentication required. Please <a href="/login" class="alert-link text-warning font-weight-bold">sign in</a>.').show();
@@ -1045,6 +1076,7 @@
                 alertBox.text('Network error. Failed to communicate with server.').show();
             } finally {
                 submitBtn.prop('disabled', false).html('<i class="bi bi-shield-lock-fill mr-1"></i> Update Password');
+                $('#selfChangePasswordModal .close, #selfChangePasswordModal [data-dismiss="modal"]').prop('disabled', false).removeClass('disabled');
             }
         };
 
