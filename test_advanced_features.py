@@ -211,7 +211,8 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "video_uuid": self.test_video_uuid,
             "object_id": "track_car_1",
             "start_frame": 0,
-            "end_frame": 10
+            "end_frame": 10,
+            "expected_version": 1
         })
         data = res.get_json()
         self.assertEqual(res.status_code, 200)
@@ -236,7 +237,8 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "tolerance": 2.0
+            "tolerance": 2.0,
+            "expected_version": database.get_frame_annotations_meta(self.test_video_uuid, 15).get("version", 1)
         })
         data = res.get_json()
         self.assertEqual(res.status_code, 200)
@@ -248,11 +250,13 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
     def test_09_shape_converter_polygon_to_bbox_and_back(self):
         """Verify BBox <-> Polygon bidirectional geometric conversion."""
         # Convert poly_obj_1 (polygon) to bbox
+        v15 = database.get_frame_annotations_meta(self.test_video_uuid, 15).get("version", 1)
         res_bbox = self.client.post('/api/convertAnnotationShape', json={
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "target_shape": "bbox"
+            "target_shape": "bbox",
+            "expected_version": v15
         })
         data_b = res_bbox.get_json()
         self.assertEqual(res_bbox.status_code, 200)
@@ -265,7 +269,8 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "target_shape": "polygon"
+            "target_shape": "polygon",
+            "expected_version": data_b["version"]
         })
         data_p = res_poly.get_json()
         self.assertEqual(res_poly.status_code, 200)
@@ -306,15 +311,18 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
         admin_ctx = {"user": database.get_user_by_username("admin"), "from_http": True}
         r_interp = agent_hub.execute_tool("z2yy_interpolate_track_gaps", {
             "video_uuid": self.test_video_uuid,
-            "object_id": "track_car_1"
+            "object_id": "track_car_1",
+            "expected_version": 1
         }, context=admin_ctx)
         self.assertTrue(r_interp.get("success"), "z2yy_interpolate_track_gaps executed")
 
+        v15 = database.get_frame_annotations_meta(self.test_video_uuid, 15).get("version", 1)
         r_conv = agent_hub.execute_tool("z2yy_convert_annotation_shape", {
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "target_shape": "bbox"
+            "target_shape": "bbox",
+            "expected_version": v15
         }, context=admin_ctx)
         self.assertTrue(r_conv.get("success"), "z2yy_convert_annotation_shape executed")
 
@@ -323,13 +331,15 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "target_shape": "polygon"
+            "target_shape": "polygon",
+            "expected_version": v15 + 1
         }, context=admin_ctx)
         r_simp = agent_hub.execute_tool("z2yy_simplify_polygon", {
             "video_uuid": self.test_video_uuid,
             "frame_number": 15,
             "object_id": "poly_obj_1",
-            "tolerance": 1.5
+            "tolerance": 1.5,
+            "expected_version": v15 + 2
         }, context=admin_ctx)
         self.assertTrue(r_simp.get("success"), "z2yy_simplify_polygon executed")
 
@@ -445,7 +455,8 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
             "video_uuid": self.test_video_uuid,
             "object_id": "track_poly_test",
             "start_frame": f_start,
-            "end_frame": f_end
+            "end_frame": f_end,
+            "expected_version": 1
         })
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
@@ -468,10 +479,12 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
         database.save_frame_annotations(self.test_video_uuid, f_num, b_ann.to_json())
 
         # Call without target_shape -> auto-converts bbox to polygon
+        v29 = database.get_frame_annotations_meta(self.test_video_uuid, f_num).get("version", 1)
         resp1 = self.client.post("/api/convertAnnotationShape", json={
             "video_uuid": self.test_video_uuid,
             "frame_number": f_num,
-            "object_id": "toggle_obj"
+            "object_id": "toggle_obj",
+            "expected_version": v29
         })
         self.assertEqual(resp1.status_code, 200)
         obj1 = resp1.get_json()["object"]
@@ -481,7 +494,8 @@ class TestAdvancedCommercialFeatures(unittest.TestCase):
         resp2 = self.client.post("/api/convertAnnotationShape", json={
             "video_uuid": self.test_video_uuid,
             "frame_number": f_num,
-            "object_id": "toggle_obj"
+            "object_id": "toggle_obj",
+            "expected_version": resp1.get_json()["version"]
         })
         self.assertEqual(resp2.status_code, 200)
         obj2 = resp2.get_json()["object"]

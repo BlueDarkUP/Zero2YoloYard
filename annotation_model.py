@@ -3,6 +3,23 @@ import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
+def parse_strict_expected_version(raw: Any, required: bool = True) -> Optional[int]:
+    """Strictly parse expected_version: must be a real int (no bool/float/str/full-width/Inf) >= 1."""
+    if raw is None:
+        if required:
+            raise ValueError("expected_version is required to prevent overwriting concurrent edits.")
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("Invalid expected_version: boolean is not allowed.")
+    if isinstance(raw, float):
+        raise ValueError("Invalid expected_version: float is not allowed.")
+    if not isinstance(raw, int):
+        raise ValueError("Invalid expected_version: must be an integer.")
+    if raw < 1:
+        raise ValueError("Invalid expected_version: must be >= 1.")
+    return raw
+
+
 def _reject_non_finite(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant not allowed: {token}")
 
@@ -32,6 +49,18 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
     def _check_val(val: Any, p: str) -> None:
         if isinstance(val, bool):
             raise ValueError(f"Boolean is not allowed as a numeric coordinate at {p}.")
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
+                raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+            try:
+                fval = float(val)
+                if not math.isfinite(fval):
+                    raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+            except ValueError as ve:
+                if "Non-finite" in str(ve):
+                    raise
+            return
         if isinstance(val, (list, tuple)):
             for idx, item in enumerate(val):
                 _check_val(item, f"{p}[{idx}]")

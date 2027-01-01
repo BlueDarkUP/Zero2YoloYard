@@ -371,10 +371,25 @@ class AnnotationCore {
 
     dismissConflict(frameNum = this.currentFrame) {
         const st = this._getFrameState(frameNum);
+        if (this._saveAbortControllers && this._saveAbortControllers.has(frameNum)) {
+            try {
+                this._saveAbortControllers.get(frameNum).abort();
+            } catch (_e) {}
+            this._saveAbortControllers.delete(frameNum);
+        }
+        st.editGen += 1;
         st.conflictSnapshot = null;
-        if (st.status === 'conflict') st.status = 'clean';
+        st.dirtySnapshot = null;
+        st.lastError = null;
+        st.status = 'clean';
+        if (this._saveQueue) this._saveQueue.delete(frameNum);
+        if (this._pendingSaves) this._pendingSaves.delete(frameNum);
+        if (this._failedSaves) this._failedSaves.delete(frameNum);
         if (this._conflictSaves) this._conflictSaves.delete(frameNum);
         this._updateConflictUI();
+        if (frameNum === this.currentFrame && typeof this.fetchAnnotations === 'function') {
+            this.fetchAnnotations();
+        }
     }
 
     async restoreConflictEdits(frameNum = this.currentFrame) {
@@ -383,7 +398,8 @@ class AnnotationCore {
         if (!cs) {
             return { success: false, reason: 'no_conflict' };
         }
-        if (st.status === 'saving' || st.status === 'queued' || st.status === 'failed') {
+        const isFailedRestore = (st.status === 'failed' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution);
+        if (st.status === 'saving' || st.status === 'queued' || (st.status === 'failed' && !isFailedRestore)) {
             if (typeof window.showToast === 'function') {
                 window.showToast(`⚠️ Newer edit is pending or failed on Frame #${frameNum}; resolve it before restoring conflict snapshot.`, 4000);
             }
@@ -466,10 +482,13 @@ class AnnotationCore {
         }
         return fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
             .then(async res => {
-                let data = {};
-                try { data = await res.json(); } catch (_e) {}
-                if (!res.ok || data.success === false) {
-                    const err = new Error(data.message || `HTTP ${res.status}`);
+                let data = null;
+                let parseErr = null;
+                try { data = await res.json(); } catch (e) { parseErr = e; }
+                const validObj = Boolean(data && typeof data === 'object' && !Array.isArray(data));
+                if (!res.ok || parseErr || !validObj || data.success !== true || !Number.isInteger(data.version) || data.version < 1) {
+                    const msg = (validObj && data.message) ? data.message : (parseErr ? `Invalid JSON response (HTTP ${res.status})` : `HTTP ${res.status}`);
+                    const err = new Error(msg);
                     err.status = res.status;
                     throw err;
                 }
@@ -607,15 +626,26 @@ class AnnotationCore {
                 };
                 this._inFlightSaveFrame = saveFrame;
                 this._inFlightSaveSnapshot = snapshot;
+                if (!this._saveAbortControllers) this._saveAbortControllers = new Map();
+                const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                if (controller) this._saveAbortControllers.set(saveFrame, controller);
                 try {
-                    const res = await fetch('/saveFrameAnnotations', {
+                    const fetchOpts = {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload)
-                    });
-                    let data = {};
-                    try { data = await res.json(); } catch(e) {}
-                    if (res.status === 409 || data.conflict) {
+                    };
+                    if (controller) fetchOpts.signal = controller.signal;
+                    const res = await fetch('/saveFrameAnnotations', fetchOpts);
+                    if (snapshot.fromConflictResolution && (st.editGen > snapshot.editGen || (controller && controller.signal && controller.signal.aborted))) {
+                        lastResult = { success: false, aborted: true, reason: 'dismissed' };
+                        continue;
+                    }
+                    let data = null;
+                    let parseErr = null;
+                    try { data = await res.json(); } catch(e) { parseErr = e; }
+                    const validObj = Boolean(data && typeof data === 'object' && !Array.isArray(data));
+                    if (res.status === 409 || (validObj && data.conflict)) {
                         const msg = `⚠️ Concurrency Conflict: Frame #${saveFrame} was updated by ${data.last_modified_by || 'another user'} (v${data.current_version}). Reloading latest annotations...`;
                         if (data.current_version) {
                             st.version = data.current_version;
@@ -654,8 +684,9 @@ class AnnotationCore {
                         lastResult = data;
                         continue;
                     }
-                    if (!res.ok || data.success === false) {
-                        const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${data.message || 'Server error'}`;
+                    if (!res.ok || parseErr || !validObj || data.success !== true || !Number.isInteger(data.version) || data.version < 1) {
+                        const detail = (validObj && data.message) ? data.message : (parseErr ? 'Invalid JSON response from server' : 'Server error');
+                        const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${detail}`;
                         st.status = 'failed';
                         st.lastError = errMsg;
                         this._failedSaves.set(saveFrame, st.dirtySnapshot || snapshot);
@@ -665,7 +696,7 @@ class AnnotationCore {
                         } else {
                             alert(errMsg);
                         }
-                        lastResult = { success: false, status: res.status, ...data };
+                        lastResult = { success: false, status: res.status, ...(validObj ? data : {}) };
                         continue;
                     }
                     if (data.version) {
@@ -694,6 +725,10 @@ class AnnotationCore {
                     }
                     lastResult = data;
                 } catch (err) {
+                    if (snapshot.fromConflictResolution && (st.editGen > snapshot.editGen || (controller && controller.signal && controller.signal.aborted))) {
+                        lastResult = { success: false, aborted: true, reason: 'dismissed' };
+                        continue;
+                    }
                     console.error('[AnnotationCore] 标注保存失败:', err);
                     st.status = 'failed';
                     st.lastError = String(err);
@@ -706,6 +741,7 @@ class AnnotationCore {
                     }
                     lastResult = { success: false, error: err };
                 } finally {
+                    if (this._saveAbortControllers) this._saveAbortControllers.delete(saveFrame);
                     this._inFlightSaveFrame = null;
                     this._inFlightSaveSnapshot = null;
                 }

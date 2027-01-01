@@ -547,12 +547,31 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                 staged_moves.append((dst, path))
 
         try:
+            info_by_name = {info.filename: info for info in zf.infolist()}
+            _img_exts = ('.jpg', '.jpeg', '.png', '.bmp', '.webp', '.gif')
             for old, new in video_map.items():
                 if policy == "overwrite" and old in existing_video_ids:
-                    has_video_arc = restore_media and f"data/videos/{old}.mp4" in namelist_set
-                    has_frames_arc = restore_media and any(n.startswith(f"data/frames/{old}/") for n in namelist)
-                    has_index_arc = restore_media and any(n.startswith(f"data/video_index/{old}/") for n in namelist)
-                    has_pc_arc = restore_media and any(n.startswith(f"data/pointclouds/{old}/") for n in namelist)
+                    v_info = info_by_name.get(f"data/videos/{old}.mp4")
+                    has_video_arc = restore_media and v_info is not None and not v_info.is_dir() and v_info.file_size > 0
+                    has_frames_arc = restore_media and any(
+                        n.startswith(f"data/frames/{old}/")
+                        and not info_by_name[n].is_dir()
+                        and info_by_name[n].file_size > 0
+                        and n.lower().endswith(_img_exts)
+                        for n in namelist
+                    )
+                    has_index_arc = restore_media and any(
+                        n.startswith(f"data/video_index/{old}/")
+                        and not info_by_name[n].is_dir()
+                        and info_by_name[n].file_size > 0
+                        for n in namelist
+                    )
+                    has_pc_arc = restore_media and any(
+                        n.startswith(f"data/pointclouds/{old}/")
+                        and not info_by_name[n].is_dir()
+                        and info_by_name[n].file_size > 0
+                        for n in namelist
+                    )
 
                     orig_video = file_storage.get_video_path(old)
                     if has_video_arc:

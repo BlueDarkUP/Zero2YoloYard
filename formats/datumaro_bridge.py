@@ -492,17 +492,20 @@ class DatumaroExporter(BaseFormatExporter):
         effective_classification = self.classification_mode or annotation_type == "classification"
 
         items = []
+        real_media_count = 0
         for frame in frames_data:
             ann = frame.get("annotations")
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if not isinstance(ann, AnnotationData):
                 ann = AnnotationData.empty()
+            ann.sanitize_non_finite()
             image_path = _frame_image_path(frame)
             media_obj = None
             if image_path and os.path.exists(image_path):
                 try:
                     media_obj = Image.from_file(path=image_path)
+                    real_media_count += 1
                 except Exception:
                     media_obj = None
             if media_obj is None:
@@ -564,6 +567,8 @@ class DatumaroExporter(BaseFormatExporter):
                 media=media_obj,
                 annotations=annotations,
             ))
+        if save_media and frames_data and real_media_count == 0:
+            raise ValueError(f"No valid frame images found on disk for '{self.datumaro_key}' export.")
         dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
         export_opts = dict(self.exporter_options)
         export_opts.update(options.get("datumaro_options", {}) or {})

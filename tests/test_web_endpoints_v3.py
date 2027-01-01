@@ -103,9 +103,11 @@ class TestNewWebEndpoints(unittest.TestCase):
     def test_z_order_endpoint(self):
         frame = database.get_frame_annotations(self.video_uuid, 0)
         box = next(o for o in frame['objects'] if o['type'] == 'bbox')
+        meta = database.get_frame_annotations_meta(self.video_uuid, 0)
         res = self.client.post('/api/annotations/zOrder', json={
             'video_uuid': self.video_uuid, 'frame_number': 0,
-            'object_id': box['id'], 'action': 'front'
+            'object_id': box['id'], 'action': 'front',
+            'expected_version': meta.get('version', 1),
         })
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
@@ -115,7 +117,8 @@ class TestNewWebEndpoints(unittest.TestCase):
         self.assertEqual([o['z_order'] for o in objects], list(range(len(objects))))
         res = self.client.post('/api/annotations/zOrder', json={
             'video_uuid': self.video_uuid, 'frame_number': 0,
-            'object_id': 'does_not_exist', 'action': 'front'
+            'object_id': 'does_not_exist', 'action': 'front',
+            'expected_version': data['version'],
         })
         self.assertEqual(res.status_code, 400)
 

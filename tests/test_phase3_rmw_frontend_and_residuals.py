@@ -1,0 +1,591 @@
+"""Test-first regression suite for Phase 3:
+1. Priority 1: RMW version enforcement (all 9 HTTP routes + all agent write tools),
+   atomic multi-frame CAS, no fake success on nonexistent frames/tools, admin RBAC on 5 class write routes.
+2. Priority 2: dismissConflict cancels in-flight/queued/failed restore; restoreConflictEdits retries after 500.
+3. Priority 3: 200 non-JSON on GET/POST fails safely and preserves conflictSnapshot + banner.
+4. Priority 4: clear_video_annotations clears suggested_bboxes_text; rename_class syncs bboxes_text;
+   strict expected_version (rejects float/bool/str/full-width/Inf -> 400); array body -> 400.
+5. Priority 5: crafted backup overwrite preserves frames/warns, settings concurrency, NaN export sanitization,
+   cifar missing-media fails instead of all-zero READY, nested string "NaN" -> 400, agent cancel RBAC + stale lock cleanup.
+"""
+import concurrent.futures
+import io
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import uuid
+import zipfile
+
+import auth_tokens
+import app as app_module
+import agent_hub
+import background_tasks
+import config
+import database
+import file_storage
+import settings_manager
+from tests.helpers import cleanup_video, create_frame_project, ensure_test_user_ready, unique_desc
+
+
+class TestPhase3RmwAndResiduals(unittest.TestCase):
+    def setUp(self):
+        self.created_videos = []
+        self.created_datasets = []
+        ensure_test_user_ready('admin', 'reviewer', 'annotator')
+        admin = database.get_user_with_hash_by_username('admin')
+        annotator = database.get_user_with_hash_by_username('annotator')
+        self.admin_token = auth_tokens.generate_auth_token(admin, config.STORAGE_DIR)
+        self.annotator_token = auth_tokens.generate_auth_token(annotator, config.STORAGE_DIR)
+        self.app = app_module.app
+        self.app.config['TESTING'] = True
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        for vu in self.created_videos:
+            cleanup_video(vu)
+        for ds_uuid in self.created_datasets:
+            ds = database.get_dataset_entity(ds_uuid)
+            if ds and ds.get('zip_path') and os.path.exists(ds['zip_path']):
+                try:
+                    os.remove(ds['zip_path'])
+                except OSError:
+                    pass
+            try:
+                database.delete_dataset(ds_uuid)
+            except Exception:
+                pass
+
+    def _headers(self, role='admin'):
+        tok = self.admin_token if role == 'admin' else self.annotator_token
+        return {'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'}
+
+    def _post(self, path, payload, role='admin'):
+        return self.client.post(path, data=json.dumps(payload), headers=self._headers(role))
+
+    def _mk_video(self, frames=3, annotation_type='detection'):
+        vu = create_frame_project(unique_desc('p3'), frames=frames, annotation_type=annotation_type, with_media=True)
+        self.created_videos.append(vu)
+        return vu
+
+    def _exec_agent(self, role, tool, arguments):
+        return self._post('/api/agent/execute', {'tool': tool, 'arguments': arguments}, role=role)
+
+    # ==================== PRIORITY 1: RMW & FAKE SUCCESS ====================
+
+    def test_http_all_rmw_routes_require_and_enforce_expected_version(self):
+        vu = self._mk_video(frames=4, annotation_type='detection')
+        ann0 = json.dumps({
+            'objects': [
+                {'id': 'obj1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]},
+                {'id': 'poly1', 'type': 'polygon', 'label': 'car',
+                 'points': [[10, 10], [50, 10], [50, 20], [50, 50], [10, 50]]},
+            ],
+            'classifications': [],
+        })
+        ann3 = json.dumps({
+            'objects': [
+                {'id': 'obj1', 'type': 'bbox', 'label': 'car', 'bbox': [40, 40, 80, 80]},
+            ],
+            'classifications': [],
+        })
+        database.save_frame_annotations(vu, 0, ann0, expected_version=1, user='admin')  # -> v2
+        database.save_frame_annotations(vu, 3, ann3, expected_version=1, user='admin')  # -> v2
+        # Bump frame 1 to v2 so expected_version=1 is stale on frame 1
+        database.save_frame_annotations(
+            vu, 1, json.dumps({'objects': [], 'classifications': []}),
+            expected_version=1, user='admin'
+        )  # -> v2
+
+        # Pose video for interpolatePoseKeypoints
+        pvu = self._mk_video(frames=3, annotation_type='pose')
+        kps_s = [{'name': 'nose', 'x': 10, 'y': 10, 'v': 2}]
+        kps_e = [{'name': 'nose', 'x': 30, 'y': 30, 'v': 2}]
+        database.save_frame_annotations(pvu, 0, json.dumps({
+            'objects': [{'id': 'p1', 'type': 'keypoint', 'label': 'person', 'bbox': [5, 5, 20, 20], 'keypoints': kps_s}]
+        }), expected_version=1, user='admin')
+        database.save_frame_annotations(pvu, 2, json.dumps({
+            'objects': [{'id': 'p1', 'type': 'keypoint', 'label': 'person', 'bbox': [25, 25, 40, 40], 'keypoints': kps_e}]
+        }), expected_version=1, user='admin')
+        database.save_frame_annotations(pvu, 1, json.dumps({'objects': []}), expected_version=1, user='admin')  # -> v2
+
+        # 1. Missing expected_version on ALL 9 RMW routes -> 400
+        missing_cases = [
+            ('/api/annotations/zOrder', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'obj1', 'action': 'front'}),
+            ('/api/simplifyPolygon', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'poly1', 'tolerance': 2.0}),
+            ('/api/convertAnnotationShape', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'obj1', 'target_shape': 'polygon'}),
+            ('/api/interpolateBboxes', {
+                'video_uuid': vu, 'object_id': 'obj1',
+                'start_frame': {'frame_number': 0, 'bbox': {'x1': 10, 'y1': 10, 'x2': 50, 'y2': 50, 'label': 'car'}},
+                'end_frame': {'frame_number': 3, 'bbox': {'x1': 40, 'y1': 40, 'x2': 80, 'y2': 80, 'label': 'car'}},
+            }),
+            ('/api/interpolatePoseKeypoints', {'video_uuid': pvu, 'start_frame_number': 0, 'end_frame_number': 2, 'object_id': 'p1'}),
+            ('/api/interpolateTrackGaps', {'video_uuid': vu, 'object_id': 'obj1'}),
+            ('/api/batchTagClusterImages', {'target_images': [{'video_uuid': vu, 'frame_number': 1}], 'tag_name': 'sedan'}),
+            ('/api/flagAmbiguousCluster', {'target_images': [{'video_uuid': vu, 'frame_number': 1}], 'is_ambiguous': True}),
+        ]
+        for path, payload in missing_cases:
+            res = self._post(path, payload, role='admin')
+            self.assertEqual(res.status_code, 400, f"{path} without expected_version returned {res.status_code}: {res.get_data(as_text=True)}")
+
+        # 2. Stale expected_version=1 on the 5 multi-frame RMW routes -> 409
+        stale_cases = [
+            ('/api/interpolateBboxes', {
+                'video_uuid': vu, 'object_id': 'obj1', 'expected_version': 1,
+                'start_frame': {'frame_number': 0, 'bbox': {'x1': 10, 'y1': 10, 'x2': 50, 'y2': 50, 'label': 'car'}},
+                'end_frame': {'frame_number': 3, 'bbox': {'x1': 40, 'y1': 40, 'x2': 80, 'y2': 80, 'label': 'car'}},
+            }),
+            ('/api/interpolatePoseKeypoints', {'video_uuid': pvu, 'start_frame_number': 0, 'end_frame_number': 2, 'object_id': 'p1', 'expected_version': 1}),
+            ('/api/interpolateTrackGaps', {'video_uuid': vu, 'object_id': 'obj1', 'expected_version': 1}),
+            ('/api/batchTagClusterImages', {'target_images': [{'video_uuid': vu, 'frame_number': 1}], 'tag_name': 'sedan', 'expected_version': 1}),
+            ('/api/flagAmbiguousCluster', {'target_images': [{'video_uuid': vu, 'frame_number': 1}], 'is_ambiguous': True, 'expected_version': 1}),
+        ]
+        for path, payload in stale_cases:
+            res = self._post(path, payload, role='admin')
+            self.assertEqual(res.status_code, 409, f"{path} with stale expected_version=1 returned {res.status_code}: {res.get_data(as_text=True)}")
+
+    def test_batch_tag_atomic_and_rejects_nonexistent_frame(self):
+        vu = self._mk_video(frames=3, annotation_type='classification')
+        # Frame 0 is v1, Frame 1 is v2
+        database.save_frame_annotations(
+            vu, 1, json.dumps({'objects': [], 'classifications': ['old']}),
+            expected_version=1, user='admin'
+        )
+        # Atomic rollback: frame 0 matches v1, frame 1 mismatches v1 -> entire batch must 409 and frame 0 must stay untagged
+        res = self._post('/api/batchTagClusterImages', {
+            'target_images': [
+                {'video_uuid': vu, 'frame_number': 0, 'expected_version': 1},
+                {'video_uuid': vu, 'frame_number': 1, 'expected_version': 1},
+            ],
+            'tag_name': 'cat',
+        }, role='admin')
+        self.assertEqual(res.status_code, 409)
+        f0 = database.get_frame_annotations(vu, 0) or {}
+        self.assertNotIn('cat', f0.get('classifications', []))
+
+        # Nonexistent frame must NOT return success or inflate updated_count
+        res2 = self._post('/api/batchTagClusterImages', {
+            'target_images': [
+                {'video_uuid': vu, 'frame_number': 9999, 'expected_version': 1},
+            ],
+            'tag_name': 'cat',
+        }, role='admin')
+        self.assertEqual(res2.status_code, 404)
+
+    def test_agent_write_tools_require_version_no_double_bump_and_no_outer_true_inner_false(self):
+        vu = self._mk_video(frames=4, annotation_type='detection')
+        ann0 = {'objects': [
+            {'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]},
+            {'id': 'p1', 'type': 'polygon', 'label': 'car', 'points': [[10, 10], [50, 10], [50, 20], [50, 50], [10, 50]]},
+        ], 'classifications': []}
+        database.save_frame_annotations(vu, 0, json.dumps(ann0), expected_version=1, user='admin')  # -> v2
+        database.save_frame_annotations(vu, 3, json.dumps({
+            'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [40, 40, 80, 80]}],
+            'classifications': [],
+        }), expected_version=1, user='admin')  # -> v2
+
+        pvu = self._mk_video(frames=3, annotation_type='pose')
+
+        # Missing expected_version on agent annotation write tools -> HTTP 400 & success=False
+        tools_missing = [
+            ('z2yy_interpolate_bboxes', {
+                'video_uuid': vu, 'start_frame': 0, 'end_frame': 2,
+                'start_bbox': [10, 10, 50, 50], 'end_bbox': [30, 30, 70, 70], 'class_name': 'car'
+            }),
+            ('z2yy_interpolate_pose_keypoints', {
+                'video_uuid': pvu, 'start_frame': 0, 'end_frame': 2,
+                'start_keypoints': [{'x': 1, 'y': 1, 'v': 2}],
+                'end_keypoints': [{'x': 3, 'y': 3, 'v': 2}], 'class_name': 'person'
+            }),
+            ('z2yy_interpolate_track_gaps', {'video_uuid': vu, 'object_id': 'o1'}),
+            ('z2yy_simplify_polygon', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'p1'}),
+            ('z2yy_convert_annotation_shape', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'o1', 'target_shape': 'polygon'}),
+            ('z2yy_add_annotation_object', {'video_uuid': vu, 'frame_number': 0, 'label': 'car', 'bbox': [1, 1, 5, 5]}),
+            ('z2yy_delete_annotation_object', {'video_uuid': vu, 'frame_number': 0, 'object_id': 'o1'}),
+            ('z2yy_clear_frame_annotations', {'video_uuid': vu, 'frame_number': 0}),
+            ('z2yy_set_frame_ambiguous', {'video_uuid': vu, 'frame_number': 0, 'is_ambiguous': True}),
+            ('z2yy_batch_tag_cluster', {'video_uuid': vu, 'class_name': 'car', 'frame_numbers': [1]}),
+            ('z2yy_set_frame_classifications', {'video_uuid': vu, 'frame_number': 0, 'classifications': ['car']}),
+            ('z2yy_clear_frame_classifications', {'video_uuid': vu, 'frame_number': 0}),
+        ]
+        for tool_name, args in tools_missing:
+            r = self._exec_agent('admin', tool_name, args)
+            self.assertEqual(r.status_code, 400, f"{tool_name} without expected_version returned {r.status_code}: {r.get_json()}")
+            self.assertFalse(r.get_json().get('success'))
+
+        # z2yy_interpolate_track_gaps with expected_version=1 must bump frame 1 & 2 ONCE (v1 -> v2, not v3!)
+        r_tg = self._exec_agent('admin', 'z2yy_interpolate_track_gaps', {
+            'video_uuid': vu, 'object_id': 'o1', 'expected_version': 1,
+        })
+        self.assertEqual(r_tg.status_code, 200, r_tg.get_json())
+        self.assertEqual(database.get_frame_annotations_meta(vu, 1)['version'], 2)
+        self.assertEqual(database.get_frame_annotations_meta(vu, 2)['version'], 2)
+
+        # execute_tool outer success must be False when handler returns inner success=False
+        res_cancel = agent_hub.execute_tool(
+            'z2yy_cancel_task', {'video_uuid': vu},
+            context={'user': {'username': 'admin', 'role': 'admin'}, 'from_http': True}
+        )
+        self.assertFalse(res_cancel['success'])
+
+    def test_class_write_routes_require_admin_rbac(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        routes = [
+            ('/addClass', {'label_name': 'evil_cls', 'video_uuid': vu}),
+            ('/deleteClass', {'label_name': 'car', 'video_uuid': vu}),
+            ('/api/setClassSam3Prompt', {'class_name': 'car', 'sam3_prompt': 'a car', 'video_uuid': vu}),
+            ('/api/saveClassKeypointSchema', {'label': 'person', 'schema': {'keypoints': ['nose'], 'skeleton': []}, 'video_uuid': vu}),
+            ('/api/classes/attributes', {'label_name': 'car', 'schema': [], 'video_uuid': vu}),
+        ]
+        for path, payload in routes:
+            res = self._post(path, payload, role='annotator')
+            self.assertEqual(res.status_code, 403, f"Annotator allowed on {path}: {res.status_code}")
+
+    # ==================== PRIORITY 2 & 3: FRONTEND STATE MACHINE ====================
+
+    def _run_node_core_script(self, script_body):
+        core_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'static', 'js', 'annotation', 'annotation_core.js'))
+        full_js = f"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync({json.dumps(core_path)}, 'utf8');
+const elements = {{}};
+function makeEl(id) {{
+  return {{
+    id, style: {{ display: 'none' }}, textContent: '', innerHTML: '',
+    width: 128, height: 96,
+    parentElement: {{ addEventListener: () => {{}} }},
+    getBoundingClientRect: () => ({{ left: 0, top: 0, width: 128, height: 96 }}),
+    getContext: () => ({{ clearRect: () => {{}}, save: () => {{}}, restore: () => {{}}, translate: () => {{}}, scale: () => {{}}, drawImage: () => {{}}, beginPath: () => {{}}, rect: () => {{}}, stroke: () => {{}}, fill: () => {{}}, fillText: () => {{}}, measureText: () => ({{ width: 10 }}), setLineDash: () => {{}} }}),
+    querySelector: () => null, querySelectorAll: () => [],
+    appendChild: () => {{}},
+    addEventListener: () => {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}
+  }};
+}}
+const sandbox = {{
+  console, setTimeout, clearTimeout, Promise, Set, Map, Array, Object, JSON, Math, Error, Number, Boolean, String,
+  AbortController: typeof AbortController !== 'undefined' ? AbortController : undefined,
+  window: {{
+    addEventListener: () => {{}},
+    showToast: (m) => sandbox.__toasts.push(m),
+    updateAmbiguousCountBadge: () => {{}}
+  }},
+  document: {{
+    getElementById: (id) => (elements[id] = elements[id] || makeEl(id)),
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => null,
+    querySelectorAll: () => []
+  }},
+  Image: class {{ set src(v) {{}} }},
+  $: () => ({{ length: 0, on: () => {{}}, off: () => {{}}, val: () => '', text: () => '', html: () => '', empty: () => {{}}, append: () => {{}}, is: () => false, find: () => ({{ length: 0 }}) }}),
+  __toasts: [],
+  __elements: elements,
+  alert: (m) => sandbox.__toasts.push(m),
+  fetch: async () => ({{ ok: true, status: 200, json: async () => ({{ success: true, version: 1 }}) }})
+}};
+vm.createContext(sandbox);
+vm.runInContext(code + '\\nthis.AnnotationCore = AnnotationCore;', sandbox);
+(async () => {{
+{script_body}
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        proc = subprocess.run(['node', '-e', full_js], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Node failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    def test_frontend_dismiss_cancels_inflight_restore_and_restore_retries_after_500(self):
+        out = self._run_node_core_script("""
+let postCount = 0;
+let releasePost = null;
+let mode = 'conflict_then_500';
+sandbox.fetch = async (url, opts) => {
+  if (url.startsWith('/getFrameAnnotations')) {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 2, annotations: { objects: [{id:'srv', type:'bbox', label:'car', bbox:[0,0,10,10]}], classifications: [] } }) };
+  }
+  postCount += 1;
+  if (mode === 'conflict_then_500') {
+    if (postCount === 1) {
+      return { ok: false, status: 409, json: async () => ({ success: false, conflict: true, current_version: 2, last_modified_by: 'bob' }) };
+    }
+    if (postCount === 2) {
+      return { ok: false, status: 500, json: async () => ({ success: false, message: 'boom' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 3 }) };
+  }
+  if (mode === 'slow_restore') {
+    return await new Promise((resolve, reject) => {
+      releasePost = () => resolve({ ok: true, status: 200, json: async () => ({ success: true, version: 4 }) });
+      if (opts && opts.signal) {
+        opts.signal.addEventListener('abort', () => reject(new Error('Aborted')));
+      }
+    });
+  }
+};
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+await core.fetchAnnotations();
+core.annotations.objects = [{ id: 'mine', type: 'bbox', label: 'car', bbox: [1,1,2,2] }];
+await core.saveAnnotations(false); // 409 -> conflictSnapshot created, fetchAnnotations reloads v2
+const hadConflictAfter409 = core.hasConflict(0);
+
+// Restore fails with 500 -> must allow retry (not blocked as 'newer_edit_pending')
+const rFail = await core.restoreConflictEdits(0);
+const rRetry = await core.restoreConflictEdits(0);
+const retrySucceeded = Boolean(rRetry && rRetry.success);
+
+// Trigger another 409, start restore (in-flight), then dismissConflict -> must abort/cancel & keep server
+mode = 'conflict_then_500';
+postCount = 0;
+core.annotations.objects = [{ id: 'mine2', type: 'bbox', label: 'car', bbox: [2,2,3,3] }];
+await core.saveAnnotations(false); // 409
+mode = 'slow_restore';
+const restorePromise = core.restoreConflictEdits(0);
+core.dismissConflict(0);
+if (releasePost) releasePost();
+await restorePromise;
+const st = core._getFrameState(0);
+console.log(JSON.stringify({
+  hadConflictAfter409,
+  rFailSuccess: rFail && rFail.success,
+  retryBlocked: Boolean(rRetry && rRetry.blocked),
+  retrySucceeded,
+  hasConflictAfterDismiss: core.hasConflict(0),
+  dirtyAfterDismiss: Boolean(st.dirtySnapshot),
+  statusAfterDismiss: st.status
+}));
+""")
+        self.assertTrue(out['hadConflictAfter409'])
+        self.assertFalse(out['rFailSuccess'])
+        self.assertFalse(out['retryBlocked'])
+        self.assertTrue(out['retrySucceeded'])
+        self.assertFalse(out['hasConflictAfterDismiss'])
+        self.assertFalse(out['dirtyAfterDismiss'])
+        self.assertEqual(out['statusAfterDismiss'], 'clean')
+
+    def test_frontend_200_non_json_get_and_post_preserve_safety_and_conflict(self):
+        out = self._run_node_core_script("""
+let phase = 'get_html';
+sandbox.fetch = async (url, opts) => {
+  if (phase === 'get_html') {
+    return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+  }
+  if (phase === 'get_ok') {
+    return { ok: true, status: 200, json: async () => ({ success: true, version: 1, annotations: { objects: [], classifications: [] } }) };
+  }
+  if (phase === 'post_409') {
+    return { ok: false, status: 409, json: async () => ({ success: false, conflict: true, current_version: 2, last_modified_by: 'bob' }) };
+  }
+  if (phase === 'post_html_200') {
+    return { ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } };
+  }
+};
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+await core.fetchAnnotations(); // 200 HTML -> must NOT set loaded=true
+const loadedAfterHtmlGet = core._getFrameState(0).loaded;
+const blockedSave = await core.saveAnnotations(false);
+
+phase = 'get_ok';
+await core.fetchAnnotations();
+phase = 'post_409';
+core.annotations.objects = [{ id: 'mine', type: 'bbox', label: 'car', bbox: [1,1,5,5] }];
+await core.saveAnnotations(false); // 409 -> conflictSnapshot created
+// reload completes via get_ok? wait: phase was post_409, so fetchAnnotations inside 409 gets 409!
+// Set phase = 'get_ok' and fetchAnnotations explicitly so frame is loaded again:
+phase = 'get_ok';
+await core.fetchAnnotations();
+phase = 'post_html_200';
+core.annotations.objects = [{ id: 'newer', type: 'bbox', label: 'car', bbox: [2,2,6,6] }];
+await core.saveAnnotations(false); // 200 non-JSON!
+const st = core._getFrameState(0);
+console.log(JSON.stringify({
+  loadedAfterHtmlGet,
+  blockedReason: blockedSave && blockedSave.reason,
+  statusAfterHtmlPost: st.status,
+  dirtyKept: Boolean(st.dirtySnapshot),
+  conflictKept: Boolean(st.conflictSnapshot),
+  bannerVisible: sandbox.__elements['conflict-recovery-banner'].style.display
+}));
+""")
+        self.assertFalse(out['loadedAfterHtmlGet'])
+        self.assertEqual(out['blockedReason'], 'frame_not_loaded')
+        self.assertEqual(out['statusAfterHtmlPost'], 'failed')
+        self.assertTrue(out['dirtyKept'])
+        self.assertTrue(out['conflictKept'])
+        self.assertNotEqual(out['bannerVisible'], 'none')
+
+    # ==================== PRIORITY 4: DESYNC & STRICT TYPES ====================
+
+    def test_clear_clears_suggestions_and_rename_syncs_bboxes_text(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET suggested_bboxes_text = '10,10,50,50,car,s1' WHERE video_uuid = :vu AND frame_number = 0"
+            ), {'vu': vu})
+        database.save_frame_annotations(vu, 0, json.dumps({
+            'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]}],
+            'classifications': [],
+        }), expected_version=1, user='admin')
+
+        # Rename car -> truck must sync bboxes_text too
+        r_ren = self._exec_agent('admin', 'z2yy_rename_class', {
+            'old_class_name': 'car', 'new_class_name': 'truck', 'video_uuid': vu
+        })
+        self.assertEqual(r_ren.status_code, 200, r_ren.get_json())
+        bb = database.get_frame_bboxes(vu, 0)
+        self.assertIn('truck', bb['bboxes_text'])
+        self.assertNotIn('car', bb['bboxes_text'])
+
+        # Clear video annotations must clear suggested_bboxes_text too
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET suggested_bboxes_text = '10,10,50,50,truck,s1' WHERE video_uuid = :vu AND frame_number = 0"
+            ), {'vu': vu})
+        r_clr = self._exec_agent('admin', 'z2yy_clear_video_annotations', {'video_uuid': vu})
+        self.assertEqual(r_clr.status_code, 200, r_clr.get_json())
+        with database.engine.connect() as conn:
+            sugg = conn.execute(database.text(
+                "SELECT suggested_bboxes_text FROM video_frames WHERE video_uuid = :vu AND frame_number = 0"
+            ), {'vu': vu}).scalar()
+        self.assertFalse((sugg or '').strip())
+
+    def test_strict_expected_version_and_array_body_rejections(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        for bad_ver in [1.9, True, '1', '１']:
+            res = self._post('/saveFrameAnnotations', {
+                'video_uuid': vu, 'frame_number': 0,
+                'annotations_json': {'objects': [], 'classifications': []},
+                'expected_version': bad_ver,
+            }, role='admin')
+            self.assertEqual(res.status_code, 400, f"expected_version={bad_ver!r} returned {res.status_code}")
+
+        # Raw JSON with Infinity expected_version -> 400 (never 500!)
+        res_inf = self.client.post(
+            '/saveFrameAnnotations',
+            data='{"video_uuid":"' + vu + '","frame_number":0,"annotations_json":{"objects":[]},"expected_version":1e309}',
+            headers=self._headers('admin'),
+        )
+        self.assertEqual(res_inf.status_code, 400)
+
+        # Array JSON body on endpoints -> 400 (never 500!)
+        for path in ['/saveFrameAnnotations', '/api/annotations/zOrder', '/api/classes/attributes', '/api/agent/execute']:
+            res_arr = self.client.post(path, data='[1, 2, 3]', headers=self._headers('admin'))
+            self.assertEqual(res_arr.status_code, 400, f"Array body on {path} returned {res_arr.status_code}")
+
+    # ==================== PRIORITY 5: 11 RESIDUALS ====================
+
+    def test_crafted_backup_overwrite_preserves_frames_and_warns(self):
+        import backup_restore
+        vu = self._mk_video(frames=2, annotation_type='detection')
+        bak_dir = os.path.join(config.STORAGE_DIR, 'backups')
+        os.makedirs(bak_dir, exist_ok=True)
+        bak_info = backup_restore.export_backup(
+            uuid.uuid4().hex, scope='video', video_uuids=[vu],
+            options={'media_mode': 'none'}
+        )
+        bak_zip = bak_info['file_path']
+
+        # Craft a backup zip with valid checksums containing an empty dir entry data/frames/{vu}/ and a non-image .txt entry
+        import hashlib
+        crafted_zip = os.path.join(bak_dir, f'crafted_{uuid.uuid4().hex[:8]}.zip')
+        dummy_bytes = b'not an image'
+        dummy_arc = f'data/frames/{vu}/dummy.txt'
+        with zipfile.ZipFile(bak_zip, 'r') as zin, zipfile.ZipFile(crafted_zip, 'w') as zout:
+            manifest = json.loads(zin.read('manifest.json').decode('utf-8'))
+            manifest.setdefault('checksums', {})[dummy_arc] = hashlib.sha256(dummy_bytes).hexdigest()
+            for item in zin.infolist():
+                if item.filename == 'manifest.json':
+                    zout.writestr('manifest.json', json.dumps(manifest).encode('utf-8'))
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+            zout.writestr(f'data/frames/{vu}/', b'')
+            zout.writestr(dummy_arc, dummy_bytes)
+
+        res = backup_restore.restore_backup(
+            uuid.uuid4().hex, zip_path=crafted_zip,
+            options={'conflict_policy': 'overwrite', 'restore_media': True}
+        )
+        self.assertTrue(os.path.exists(file_storage.get_frame_path(vu, 0)), "Local frames were wiped by crafted backup!")
+        self.assertTrue(len(res.get('warnings', [])) > 0, "Expected non-empty warnings for crafted backup without real frame images!")
+
+    def test_nested_string_nan_rejected_and_export_nan_sanitized(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        bad_payloads = [
+            {'objects': [{'id': 'e1', 'type': 'ellipse', 'label': 'car', 'ellipse': {'cx': 'NaN', 'cy': 10, 'rx': 5, 'ry': 5, 'angle_deg': 0}}]},
+            {'objects': [{'id': 'c1', 'type': 'cuboid', 'label': 'car', 'cuboid': {'dimensions': ['NaN', 1.8, 1.5], 'location': [0, 0, 5]}}]},
+            {'objects': [{'id': 'o1', 'type': 'obb', 'label': 'car', 'obb': {'cx': 10, 'cy': 10, 'w': 'Infinity', 'h': 5, 'angle_deg': 0}}]},
+            {'objects': [{'id': 'k1', 'type': 'keypoint', 'label': 'person', 'keypoints': [{'name': 'nose', 'x': 'nan', 'y': 10, 'v': 2}]}]},
+            {'objects': [{'id': 'p1', 'type': 'polygon', 'label': 'car', 'points': [['NaN', 0], [10, 0], [10, 10]]}]},
+        ]
+        for p in bad_payloads:
+            res = self._post('/saveFrameAnnotations', {
+                'video_uuid': vu, 'frame_number': 0, 'annotations_json': p, 'expected_version': 1,
+            }, role='admin')
+            self.assertEqual(res.status_code, 400, f"Nested string NaN accepted: {p}")
+
+        # Seed NaN directly in DB and verify dataset export sanitizes it instead of writing 'nan'
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :vu AND frame_number = 0"
+            ), {
+                'vu': vu,
+                'aj': '{"objects":[{"id":"bad","type":"bbox","label":"car","bbox":[NaN,0,10,10]},{"id":"ok","type":"bbox","label":"car","bbox":[1,1,20,20]}],"classifications":[]}'
+            })
+        for fmt in ('cvat_xml', 'pascal_voc_detection', 'yolo_v8_detect'):
+            ds_uuid = database.create_dataset_entry(f'nan_{fmt}', [vu], 0, export_format=fmt)
+            self.created_datasets.append(ds_uuid)
+            background_tasks.create_dataset_task(ds_uuid, [vu], 0.0, 0.0, export_format=fmt)
+            ds = database.get_dataset_entity(ds_uuid)
+            self.assertEqual(ds['status'], 'READY', ds)
+            with zipfile.ZipFile(ds['zip_path'], 'r') as zf:
+                for name in zf.namelist():
+                    if name.endswith(('.xml', '.txt', '.json')):
+                        txt = zf.read(name).decode('utf-8', errors='ignore').lower()
+                        self.assertNotIn('nan', txt, f"Found 'nan' in {fmt}/{name}: {txt}")
+
+    def test_cifar_missing_media_fails_instead_of_all_zero_ready(self):
+        vu = self._mk_video(frames=2, annotation_type='classification')
+        database.save_frame_annotations(vu, 0, json.dumps({'objects': [], 'classifications': ['cat']}), expected_version=1, user='admin')
+        # Remove all frame images from disk
+        for fn in (0, 1):
+            p = file_storage.get_frame_path(vu, fn)
+            if os.path.exists(p):
+                os.remove(p)
+        ds_uuid = database.create_dataset_entry('cifar_nomedia', [vu], 0, export_format='cifar')
+        self.created_datasets.append(ds_uuid)
+        background_tasks.create_dataset_task(ds_uuid, [vu], 0.0, 0.0, export_format='cifar')
+        ds = database.get_dataset_entity(ds_uuid)
+        self.assertEqual(ds['status'], 'FAILED', f"cifar with 0 real images should fail, got {ds['status']}")
+
+    def test_agent_cancel_requires_admin_and_clears_stale_lock(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        background_tasks.active_tasks[vu] = 'EXTRACTING'
+        try:
+            # Annotator must get 403 via agent too (matching /cancelTask)
+            r_ann = self._exec_agent('annotator', 'z2yy_cancel_task', {'video_uuid': vu})
+            self.assertEqual(r_ann.status_code, 403)
+
+            # Admin cancel clears stale lock when no live worker is running
+            r_adm = self._exec_agent('admin', 'z2yy_cancel_task', {'video_uuid': vu})
+            self.assertEqual(r_adm.status_code, 200, r_adm.get_json())
+            self.assertNotIn(vu, background_tasks.active_tasks)
+        finally:
+            background_tasks.active_tasks.pop(vu, None)
+            background_tasks.cancel_requests.discard(vu)
+
+    def test_settings_concurrency_8x10_no_lost_keys(self):
+        def worker(idx):
+            c = self.app.test_client()
+            for r in range(10):
+                res = c.post('/api/settings', data=json.dumps({f'custom_race_k_{idx}': f'v_{r}'}), headers=self._headers('admin'))
+                assert res.status_code == 200
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            futs = [ex.submit(worker, i) for i in range(8)]
+            for f in futs:
+                f.result()
+        loaded = settings_manager.load_settings()
+        for i in range(8):
+            self.assertEqual(loaded.get(f'custom_race_k_{i}'), 'v_9')

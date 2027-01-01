@@ -1015,6 +1015,187 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
         }
 
 
+class _AtomicBatchAbort(Exception):
+    def __init__(self, payload: dict):
+        self.payload = payload
+
+
+@db_retry()
+def apply_atomic_frame_updates(updates, user='system'):
+    """
+    Atomically read-modify-write multiple frames in a single DB transaction with
+    optimistic concurrency control (expected_version).
+    updates: iterable of (video_uuid, frame_number, expected_version, mutator_fn)
+    mutator_fn(ann_data) -> AnnotationData (or None to skip update without bumping).
+    If any frame is missing, has a version conflict, or fails validation, the
+    entire transaction is rolled back.
+    """
+    import json as _json
+    from annotation_model import AnnotationData, assert_finite_numbers
+
+    now_ms = int(time.time() * 1000)
+    updated_count = 0
+    versions = {}
+    affected_videos = set()
+
+    try:
+        with engine.begin() as conn:
+            for vu, fn, exp_ver, mutator_fn in updates:
+                row = conn.execute(
+                    text('SELECT frame_id, annotations_json, bboxes_text, tags, version, last_modified_by '
+                         'FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+                    {"u": vu, "fn": int(fn)}
+                ).fetchone()
+                if not row:
+                    raise _AtomicBatchAbort({
+                        "success": False,
+                        "not_found": True,
+                        "video_uuid": vu,
+                        "frame_number": int(fn),
+                        "message": f"Frame {fn} of video {vu} not found."
+                    })
+                m = row._mapping
+                fid = m['frame_id']
+                curr_ver = m.get('version')
+                if curr_ver is None:
+                    curr_ver = 1
+                curr_user = m.get('last_modified_by') or 'unknown'
+
+                if exp_ver is not None and int(exp_ver) != int(curr_ver):
+                    raise _AtomicBatchAbort({
+                        "success": False,
+                        "conflict": True,
+                        "video_uuid": vu,
+                        "frame_number": int(fn),
+                        "current_version": int(curr_ver),
+                        "last_modified_by": curr_user,
+                        "message": (
+                            f"Conflict detected: Frame #{fn} was modified by {curr_user} "
+                            f"(version {curr_ver}). Your version {exp_ver} is outdated."
+                        )
+                    })
+
+                raw_aj = (m.get('annotations_json') or '').strip()
+                if raw_aj:
+                    ann_data = AnnotationData.from_json(raw_aj)
+                else:
+                    ann_data = AnnotationData()
+                    raw_tags = (m.get('tags') or '').strip()
+                    if raw_tags and raw_tags != '[]':
+                        try:
+                            tlist = _json.loads(raw_tags)
+                            if isinstance(tlist, list):
+                                ann_data.classifications = [str(x) for x in tlist if isinstance(x, str) and x.strip()]
+                        except Exception:
+                            pass
+
+                new_ann = mutator_fn(ann_data)
+                if new_ann is None:
+                    versions[(vu, int(fn))] = int(curr_ver)
+                    continue
+
+                val_errors = new_ann.validate()
+                if val_errors:
+                    raise _AtomicBatchAbort({
+                        "success": False,
+                        "message": f"Invalid annotation object(s): {val_errors[0]}",
+                        "errors": val_errors
+                    })
+                assert_finite_numbers(new_ann.to_dict())
+                aj_str = _json.dumps(new_ann.to_dict(), ensure_ascii=False, allow_nan=False)
+                synced_tags = _json.dumps(new_ann.classifications, ensure_ascii=False) if new_ann.classifications else ''
+                bbox_lines = []
+                for obj in new_ann.objects:
+                    if getattr(obj, 'type', None) == 'bbox':
+                        line = _format_bbox_line(obj)
+                        if line:
+                            bbox_lines.append(line)
+                synced_bt = "\n".join(bbox_lines)
+
+                if exp_ver is not None:
+                    res = conn.execute(
+                        text("""
+                            UPDATE video_frames
+                            SET annotations_json = :aj,
+                                bboxes_text = :bt,
+                                tags = :tg,
+                                version = COALESCE(version, 1) + 1,
+                                updated_at_ms = :t,
+                                last_modified_by = :u
+                            WHERE frame_id = :fid
+                              AND (version = :exp OR (version IS NULL AND :exp = 1))
+                        """),
+                        {
+                            "aj": aj_str, "bt": synced_bt, "tg": synced_tags,
+                            "t": now_ms, "u": user or 'system',
+                            "fid": fid, "exp": int(exp_ver)
+                        }
+                    )
+                    if res.rowcount == 0:
+                        raise _AtomicBatchAbort({
+                            "success": False,
+                            "conflict": True,
+                            "video_uuid": vu,
+                            "frame_number": int(fn),
+                            "message": f"Conflict detected while updating frame #{fn}."
+                        })
+                    new_ver = int(exp_ver) + 1
+                else:
+                    new_ver = int(curr_ver) + 1
+                    conn.execute(
+                        text("""
+                            UPDATE video_frames
+                            SET annotations_json = :aj,
+                                bboxes_text = :bt,
+                                tags = :tg,
+                                version = :v,
+                                updated_at_ms = :t,
+                                last_modified_by = :u
+                            WHERE frame_id = :fid
+                        """),
+                        {
+                            "aj": aj_str, "bt": synced_bt, "tg": synced_tags,
+                            "v": new_ver, "t": now_ms, "u": user or 'system', "fid": fid
+                        }
+                    )
+
+                conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": fid})
+                unique_labels = new_ann.get_unique_labels()
+                if unique_labels:
+                    conn.execute(
+                        text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'),
+                        [{"fid": fid, "ln": label} for label in unique_labels]
+                    )
+                    for label in unique_labels:
+                        conn.execute(
+                            text(
+                                'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) '
+                                'VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'
+                            ),
+                            {"vu": vu, "ln": label, "c": now_ms}
+                        )
+
+                versions[(vu, int(fn))] = new_ver
+                updated_count += 1
+                affected_videos.add(vu)
+
+            for vu in affected_videos:
+                new_labeled_count = _recompute_labeled_count(conn, vu)
+                conn.execute(
+                    text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
+                    {"c": new_labeled_count, "u": vu}
+                )
+    except _AtomicBatchAbort as abort_exc:
+        return abort_exc.payload
+
+    return {
+        "success": True,
+        "updated_count": updated_count,
+        "versions": versions,
+        "last_modified_by": user or 'system',
+    }
+
+
 def get_frame_annotations(video_uuid, frame_number):
     with engine.connect() as conn:
         result = conn.execute(

@@ -3,6 +3,7 @@ import logging
 import os
 import random
 import shutil
+import threading
 import time
 import traceback
 import uuid
@@ -47,7 +48,14 @@ except ImportError:
     A = None
 
 active_tasks = {}
+active_threads = {}
 cancel_requests = set()
+
+
+def is_video_task_alive(video_uuid):
+    """Return True if a live worker thread is currently registered for video_uuid."""
+    t = active_threads.get(video_uuid)
+    return bool(t is not None and t.is_alive())
 tracking_sessions = {}
 # 批量应用任务进度表（按 task_uuid 索引）
 batch_apply_sessions = {}
@@ -460,6 +468,7 @@ def extract_frames_task(video_uuid, frame_interval=1):
         return
 
     active_tasks[video_uuid] = 'EXTRACTING'
+    active_threads[video_uuid] = threading.current_thread()
     cancel_requests.discard(video_uuid)
     logging.info(f"Starting frame extraction for {video_uuid} (Frame Interval: {frame_interval})")
     video_path = file_storage.get_video_path(video_uuid)
@@ -544,6 +553,8 @@ def extract_frames_task(video_uuid, frame_interval=1):
             vid.release()
         if active_tasks.get(video_uuid) in ('EXTRACTING', 'CANCELLING'):
             del active_tasks[video_uuid]
+        if active_threads.get(video_uuid) is threading.current_thread():
+            del active_threads[video_uuid]
         cancel_requests.discard(video_uuid)
 
 
@@ -1092,6 +1103,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 if frame.get('annotations_json') and frame['annotations_json'].strip():
                     try:
                         parsed = AnnotationData.from_json(frame['annotations_json'])
+                        parsed.sanitize_non_finite()
                         if parsed.objects or parsed.classifications:
                             ann_data = parsed
                     except Exception as e:

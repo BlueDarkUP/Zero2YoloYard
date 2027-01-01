@@ -28,7 +28,7 @@ import background_tasks
 import ai_models
 from annotation_model import (
     AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox,
-    simplify_polygon, simplify_polygon_with_holes
+    simplify_polygon, simplify_polygon_with_holes, parse_strict_expected_version
 )
 import dataset_health
 from exporters import ExporterRegistry
@@ -1152,12 +1152,15 @@ def handle_clear_video_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     if not user or user.get("role") != "admin":
         raise PermissionError("Admin privileges required to clear video annotations.")
     v_uuid = args.get("video_uuid")
+    if not database.get_video_entity(v_uuid):
+        raise ValueError(f"Video '{v_uuid}' not found.")
     now_ms = int(time.time() * 1000)
     username = user.get("username") or "admin"
     with database.engine.begin() as conn:
         conn.execute(
             database.text(
-                "UPDATE video_frames SET bboxes_text = NULL, annotations_json = NULL, tags = NULL, "
+                "UPDATE video_frames SET bboxes_text = NULL, suggested_bboxes_text = NULL, "
+                "annotations_json = NULL, tags = NULL, "
                 "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
                 "WHERE video_uuid = :vu"
             ),
@@ -1379,7 +1382,10 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                 {"old": old_name, "new": new_name, "vu": vu}
             )
             frames = conn.execute(
-                database.text("SELECT frame_id, annotations_json FROM video_frames WHERE video_uuid = :vu AND annotations_json LIKE :pattern"),
+                database.text(
+                    "SELECT frame_id, annotations_json, bboxes_text FROM video_frames "
+                    "WHERE video_uuid = :vu AND (annotations_json LIKE :pattern OR bboxes_text LIKE :pattern)"
+                ),
                 {"vu": vu, "pattern": f"%{old_name}%"}
             ).fetchall()
         else:
@@ -1392,36 +1398,59 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                 {"old": old_name, "new": new_name}
             )
             frames = conn.execute(
-                database.text("SELECT frame_id, annotations_json FROM video_frames WHERE annotations_json LIKE :pattern"),
+                database.text(
+                    "SELECT frame_id, annotations_json, bboxes_text FROM video_frames "
+                    "WHERE annotations_json LIKE :pattern OR bboxes_text LIKE :pattern"
+                ),
                 {"pattern": f"%{old_name}%"}
             ).fetchall()
         for row in frames:
-            fid, ann_raw = row
-            if not ann_raw:
-                continue
-            try:
-                ann_data = json.loads(ann_raw)
-                changed = False
-                for obj in ann_data.get("objects", []):
-                    if obj.get("label") == old_name:
-                        obj["label"] = new_name
+            fid, ann_raw, bt_raw = row
+            new_ann_raw = ann_raw
+            new_bt_raw = bt_raw
+            changed = False
+            if ann_raw:
+                try:
+                    ann_data = json.loads(ann_raw)
+                    ann_changed = False
+                    for obj in ann_data.get("objects", []):
+                        if obj.get("label") == old_name:
+                            obj["label"] = new_name
+                            ann_changed = True
+                    cls_list = ann_data.get("classifications", [])
+                    if old_name in cls_list:
+                        ann_data["classifications"] = [new_name if c == old_name else c for c in cls_list]
+                        ann_changed = True
+                    if ann_changed:
+                        new_ann_raw = json.dumps(ann_data)
                         changed = True
-                cls_list = ann_data.get("classifications", [])
-                if old_name in cls_list:
-                    ann_data["classifications"] = [new_name if c == old_name else c for c in cls_list]
+                except Exception:
+                    pass
+            if bt_raw:
+                bt_lines = bt_raw.split('\n')
+                new_lines = []
+                bt_changed = False
+                for line in bt_lines:
+                    parts = line.split(',')
+                    if len(parts) >= 5 and parts[4].strip() == old_name:
+                        parts[4] = new_name
+                        new_lines.append(','.join(parts))
+                        bt_changed = True
+                    else:
+                        new_lines.append(line)
+                if bt_changed:
+                    new_bt_raw = '\n'.join(new_lines)
                     changed = True
-                if changed:
-                    conn.execute(
-                        database.text(
-                            "UPDATE video_frames SET annotations_json = :ann, "
-                            "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
-                            "WHERE frame_id = :fid"
-                        ),
-                        {"ann": json.dumps(ann_data), "fid": fid, "t": now_ms, "u": username}
-                    )
-                    updated_count += 1
-            except Exception:
-                pass
+            if changed:
+                conn.execute(
+                    database.text(
+                        "UPDATE video_frames SET annotations_json = :ann, bboxes_text = :bt, "
+                        "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
+                        "WHERE frame_id = :fid"
+                    ),
+                    {"ann": new_ann_raw, "bt": new_bt_raw, "fid": fid, "t": now_ms, "u": username}
+                )
+                updated_count += 1
     return {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": updated_count}
 
 
@@ -1912,14 +1941,24 @@ def handle_get_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"video_uuid": v_uuid, "frame_number": f_num, "annotations": data or {"objects": []}}
 
 
+def _resolve_agent_expected_version(args: Dict[str, Any], video_uuid: str, frame_number: int) -> int:
+    """Resolve and strictly validate expected_version for agent write tools."""
+    exp_map = args.get("expected_versions")
+    if isinstance(exp_map, dict):
+        key_pair = f"{video_uuid}:{frame_number}"
+        if key_pair in exp_map:
+            return parse_strict_expected_version(exp_map[key_pair], required=True)
+        if str(frame_number) in exp_map:
+            return parse_strict_expected_version(exp_map[str(frame_number)], required=True)
+    return parse_strict_expected_version(args.get("expected_version"), required=True)
+
+
 def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent"):
-    """Save frame annotations with optimistic locking and raise on failure/not-found/conflict."""
-    if expected_version is None:
-        meta = database.get_frame_annotations_meta(v_uuid, f_num)
-        expected_version = meta.get("version", 1) if isinstance(meta, dict) else 1
+    """Save frame annotations with strict optimistic locking and raise on missing version/failure/not-found/conflict."""
+    exp_ver = parse_strict_expected_version(expected_version, required=True)
     res = database.save_frame_annotations(
         v_uuid, f_num, ann_json,
-        expected_version=expected_version,
+        expected_version=exp_ver,
         user=user,
     )
     if not isinstance(res, dict) or not res.get("success", False):
@@ -1968,9 +2007,7 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
         if not user or user.get("role") != "admin":
             raise PermissionError("Admin privileges required for force overwrite.")
     else:
-        if expected_version is None:
-            raise ValueError("expected_version is required unless force=True as admin.")
-        expected_version = int(expected_version)
+        expected_version = parse_strict_expected_version(expected_version, required=True)
 
     ann_json = json.dumps(ann_dict) if isinstance(ann_dict, dict) else str(ann_dict)
     res = database.save_frame_annotations(
@@ -2019,24 +2056,37 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
     if ef <= sf:
         raise ValueError("end_frame must be greater than start_frame")
 
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
     total_frames = ef - sf
-    interpolated = 0
+    updates = []
     for i in range(1, total_frames):
         alpha = i / total_frames
         curr_f = sf + i
+        exp_ver = _resolve_agent_expected_version(args, v_uuid, curr_f)
         interp_box = [
             round(sb[j] + alpha * (eb[j] - sb[j]), 2)
             for j in range(4)
         ]
-        curr_ann = database.get_frame_annotations(v_uuid, curr_f) or {"objects": []}
-        curr_ann["objects"].append({
-            "id": str(uuid.uuid4()),
-            "type": "bbox",
-            "label": cls,
-            "bbox": interp_box
-        })
-        database.save_frame_annotations(v_uuid, curr_f, json.dumps(curr_ann))
-        interpolated += 1
+
+        def _mut_bbox(curr_ann, _box=interp_box, _cls=cls):
+            curr_ann.objects.append(AnnotationObject(
+                id=str(uuid.uuid4()),
+                type="bbox",
+                label=_cls,
+                bbox=_box
+            ))
+            return curr_ann
+
+        updates.append((v_uuid, curr_f, exp_ver, _mut_bbox))
+
+    if updates:
+        batch_res = database.apply_atomic_frame_updates(updates, user=username)
+        if not batch_res.get("success"):
+            raise ValueError(batch_res.get("message") or "Interpolation failed.")
+        interpolated = batch_res.get("updated_count", 0)
+    else:
+        interpolated = 0
 
     return {"success": True, "interpolated_frames": interpolated}
 
@@ -2070,27 +2120,40 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
     if ef <= sf or len(sk) != len(ek):
         raise ValueError("Invalid frame range or keypoint length mismatch.")
 
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
     total = ef - sf
+    updates = []
     for i in range(1, total):
         alpha = i / total
         curr_f = sf + i
+        exp_ver = _resolve_agent_expected_version(args, v_uuid, curr_f)
         interp_kpts = []
-        for p1, p2 in zip(sk, ek):
+        for idx, (p1, p2) in enumerate(zip(sk, ek)):
             interp_kpts.append({
+                "name": p1.get("name", f"pt_{idx}"),
                 "x": round(p1.get("x", 0) + alpha * (p2.get("x", 0) - p1.get("x", 0)), 2),
                 "y": round(p1.get("y", 0) + alpha * (p2.get("y", 0) - p1.get("y", 0)), 2),
                 "v": min(p1.get("v", 2), p2.get("v", 2))
             })
-        curr_ann = database.get_frame_annotations(v_uuid, curr_f) or {"objects": []}
-        curr_ann["objects"].append({
-            "id": str(uuid.uuid4()),
-            "type": "keypoints",
-            "label": cls,
-            "keypoints": interp_kpts
-        })
-        database.save_frame_annotations(v_uuid, curr_f, json.dumps(curr_ann))
 
-    return {"success": True, "interpolated_frames": total - 1}
+        def _mut_kp(curr_ann, _kpts=interp_kpts, _cls=cls):
+            curr_ann.objects.append(AnnotationObject(
+                id=str(uuid.uuid4()),
+                type="keypoint",
+                label=_cls,
+                keypoints=_kpts
+            ))
+            return curr_ann
+
+        updates.append((v_uuid, curr_f, exp_ver, _mut_kp))
+
+    if updates:
+        batch_res = database.apply_atomic_frame_updates(updates, user=username)
+        if not batch_res.get("success"):
+            raise ValueError(batch_res.get("message") or "Pose interpolation failed.")
+
+    return {"success": True, "interpolated_frames": max(0, total - 1)}
 
 
 @register_tool(
@@ -2171,15 +2234,16 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         target_tracks = track_map
 
-    total_interpolated = 0
-    tracks_interpolated = 0
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
+    updates = []
+    tracks_touched = set()
 
     for oid, keyframes_dict in target_tracks.items():
         sorted_fns = sorted(keyframes_dict.keys())
         if len(sorted_fns) < 2:
             continue
 
-        track_changed = False
         for i in range(len(sorted_fns) - 1):
             f1 = sorted_fns[i]
             f2 = sorted_fns[i + 1]
@@ -2192,32 +2256,32 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
 
             for step in range(1, gap):
                 curr_fn = f1 + step
+                exp_ver = _resolve_agent_expected_version(args, video_uuid, curr_fn)
                 t = step / float(gap)
                 ix1 = int(round(b1[0] + (b2[0] - b1[0]) * t))
                 iy1 = int(round(b1[1] + (b2[1] - b1[1]) * t))
                 ix2 = int(round(b1[2] + (b2[2] - b1[2]) * t))
                 iy2 = int(round(b1[3] + (b2[3] - b1[3]) * t))
 
-                curr_ann_dict = database.get_frame_annotations(video_uuid, curr_fn)
-                curr_data = AnnotationData.from_dict(curr_ann_dict) if curr_ann_dict else AnnotationData()
-                curr_data.objects = [o for o in curr_data.objects if o.id != oid]
-                curr_data.objects.append(AnnotationObject(
-                    id=oid, type='bbox', label=l1, bbox=[ix1, iy1, ix2, iy2]
-                ))
-                database.save_frame_annotations(video_uuid, curr_fn, curr_data.to_json())
+                def _mut_tg(curr_data, _oid=oid, _l1=l1, _box=[ix1, iy1, ix2, iy2]):
+                    curr_data.objects = [o for o in curr_data.objects if o.id != _oid]
+                    curr_data.objects.append(AnnotationObject(
+                        id=_oid, type='bbox', label=_l1, bbox=_box
+                    ))
+                    return curr_data
 
-                frame_db = database.get_frame_bboxes(video_uuid, curr_fn)
-                existing_bboxes = frame_db['bboxes_text'] if frame_db else ''
-                lines = existing_bboxes.split('\n') if existing_bboxes else []
-                updated_lines = [l for l in lines if not (len(l.split(',')) >= 6 and l.split(',')[5] == oid)]
-                updated_lines.append(f"{ix1},{iy1},{ix2},{iy2},{l1},{oid}")
-                database.save_frame_bboxes(video_uuid, curr_fn, '\n'.join(filter(None, updated_lines)))
+                updates.append((video_uuid, curr_fn, exp_ver, _mut_tg))
+                tracks_touched.add(oid)
 
-                total_interpolated += 1
-                track_changed = True
-
-        if track_changed:
-            tracks_interpolated += 1
+    if updates:
+        batch_res = database.apply_atomic_frame_updates(updates, user=username)
+        if not batch_res.get("success"):
+            raise ValueError(batch_res.get("message") or "Track gap interpolation failed.")
+        total_interpolated = batch_res.get("updated_count", 0)
+        tracks_interpolated = len(tracks_touched)
+    else:
+        total_interpolated = 0
+        tracks_interpolated = 0
 
     return {
         "success": True,
@@ -2256,6 +2320,9 @@ def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
     fn = int(args.get("frame_number"))
     oid = args.get("object_id")
     tol = float(args.get("tolerance", 2.0))
+    exp_ver = parse_strict_expected_version(args.get("expected_version"), required=True)
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
 
     ann_dict = database.get_frame_annotations(v_uuid, fn)
     if not ann_dict:
@@ -2274,7 +2341,7 @@ def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
     target.points = simplified
     target.polygon = simplified
     target.holes = simplified_holes
-    database.save_frame_annotations(v_uuid, fn, ann_data.to_json())
+    _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
 
     return {
         "success": True,
@@ -2313,6 +2380,9 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
     fn = int(args.get("frame_number"))
     oid = args.get("object_id")
     target_shape = args.get("target_shape")
+    exp_ver = parse_strict_expected_version(args.get("expected_version"), required=True)
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
 
     ann_dict = database.get_frame_annotations(v_uuid, fn)
     if not ann_dict:
@@ -2347,7 +2417,7 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raise ValueError("target_shape must be 'bbox' or 'polygon'.")
 
-    database.save_frame_annotations(v_uuid, fn, ann_data.to_json())
+    _save_frame_checked(v_uuid, fn, ann_data.to_json(), expected_version=exp_ver, user=username)
 
     return {
         "success": True,
@@ -2430,17 +2500,22 @@ def handle_delete_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
     f_num = int(args.get("frame_number"))
     obj_id = args.get("object_id")
+    exp_ver = parse_strict_expected_version(args.get("expected_version"), required=True)
+
+    if not database.get_frame_row(v_uuid, f_num):
+        raise ValueError(f"Frame {f_num} of video '{v_uuid}' not found.")
 
     ann_dict = database.get_frame_annotations(v_uuid, f_num)
     if not ann_dict or "objects" not in ann_dict:
-        return {"success": True, "deleted": False, "message": "No annotations found on frame."}
-    
+        raise ValueError(f"Object '{obj_id}' not found in frame {f_num}.")
+
     initial_len = len(ann_dict["objects"])
     ann_dict["objects"] = [o for o in ann_dict["objects"] if o.get("id") != obj_id]
     deleted = len(ann_dict["objects"]) < initial_len
-    if deleted:
-        _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
-    return {"success": True, "deleted": deleted, "object_id": obj_id}
+    if not deleted:
+        raise ValueError(f"Object '{obj_id}' not found in frame {f_num}.")
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=exp_ver)
+    return {"success": True, "deleted": True, "object_id": obj_id}
 
 
 @register_tool(
@@ -2603,15 +2678,31 @@ def handle_cluster_images(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
     v_uuid = args.get("video_uuid")
-    cls = args.get("class_name")
+    cls = (args.get("class_name") or "").strip()
     frames = args.get("frame_numbers", [])
+    if not cls:
+        raise ValueError("class_name is required.")
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("frame_numbers must be a non-empty list.")
 
+    user = resolve_agent_user(args)
+    username = user["username"] if user else "agent"
+    updates = []
     for fn in frames:
-        curr = database.get_frame_annotations(v_uuid, int(fn)) or {"objects": []}
-        curr.setdefault("classifications", []).append(cls)
-        _save_frame_checked(v_uuid, int(fn), json.dumps(curr))
+        fn_int = int(fn)
+        exp_ver = _resolve_agent_expected_version(args, v_uuid, fn_int)
 
-    return {"success": True, "tagged_count": len(frames), "class_name": cls}
+        def _mut_bt(curr_data, _cls=cls):
+            if _cls not in curr_data.classifications:
+                curr_data.classifications.append(_cls)
+            return curr_data
+
+        updates.append((v_uuid, fn_int, exp_ver, _mut_bt))
+
+    batch_res = database.apply_atomic_frame_updates(updates, user=username)
+    if not batch_res.get("success"):
+        raise ValueError(batch_res.get("message") or "Batch tag failed.")
+    return {"success": True, "tagged_count": batch_res.get("updated_count", 0), "class_name": cls}
 
 @register_tool(
     name="z2yy_set_frame_classifications",
@@ -2752,11 +2843,18 @@ def handle_cancel_task(args: Dict[str, Any]) -> Dict[str, Any]:
         active_state = background_tasks.active_tasks.get(v_uuid)
         video_ent = database.get_video_entity(v_uuid)
         db_status = video_ent.get("status") if video_ent else None
-        if active_state or db_status in ("EXTRACTING", "PRE_ANNOTATING", "APPLYING_PROTOTYPES", "APPLYING_CLASS"):
-            if video_ent:
-                database.update_video_status(v_uuid, "CANCELLING", "Cancellation requested by agent.")
-            background_tasks.active_tasks[v_uuid] = "CANCELLING"
-            background_tasks.cancel_requests.add(v_uuid)
+        if active_state or db_status in ("EXTRACTING", "PRE_ANNOTATING", "APPLYING_PROTOTYPES", "APPLYING_CLASS", "CANCELLING"):
+            is_alive = hasattr(background_tasks, 'is_video_task_alive') and background_tasks.is_video_task_alive(v_uuid)
+            if is_alive:
+                if video_ent:
+                    database.update_video_status(v_uuid, "CANCELLING", "Cancellation requested by agent.")
+                background_tasks.cancel_requests.add(v_uuid)
+            else:
+                # Stale lock cleanup: no live worker thread is running
+                background_tasks.active_tasks.pop(v_uuid, None)
+                background_tasks.cancel_requests.discard(v_uuid)
+                if video_ent and db_status in ("EXTRACTING", "PRE_ANNOTATING", "APPLYING_PROTOTYPES", "APPLYING_CLASS", "CANCELLING"):
+                    database.update_video_status(v_uuid, "CANCELLED", "Cleared stale task lock.")
             cancelled = True
 
     if t_uuid and t_uuid in background_tasks.batch_apply_sessions:
@@ -3561,6 +3659,13 @@ ADMIN_TOOLS = {
     'z2yy_update_user',
     'z2yy_delete_user',
     'z2yy_cleanup_storage',
+    'z2yy_cancel_task',
+    'z2yy_clear_video_annotations',
+    'z2yy_rename_class',
+    'z2yy_add_class',
+    'z2yy_delete_class',
+    'z2yy_set_class_prompt',
+    'z2yy_save_pose_schema',
 }
 
 
@@ -3622,6 +3727,15 @@ def execute_tool(tool_name: str, arguments: Optional[Dict[str, Any]] = None, con
 
         try:
             result = tool_def["handler"](arguments)
+            if isinstance(result, dict) and result.get("success") is False:
+                err_msg = result.get("error") or result.get("message") or "Tool execution failed."
+                return {
+                    "success": False,
+                    "tool": tool_name,
+                    "error": err_msg,
+                    "result": result,
+                    "message": err_msg,
+                }
             return {
                 "success": True,
                 "tool": tool_name,
