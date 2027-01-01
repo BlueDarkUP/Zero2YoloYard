@@ -974,15 +974,15 @@ input[type=range]::-webkit-slider-runnable-track {
     color: var(--text-main);
     border-radius: var(--radius-full);
     box-shadow: 0 12px 30px -4px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-color);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.78rem;
     padding: 7px 20px;
     opacity: 0;
     pointer-events: none;
     transition: none;
-    z-index: 99999;
+    z-index: var(--z-toast);
 }
 #toast-notification.show {
     opacity: 1;
@@ -1401,7 +1401,7 @@ input[type=range]:disabled { opacity: 0.4; cursor: not-allowed; }
 .dropdown-menu.show { opacity: 1; transform: translate3d(0, 0, 0); }
 .dropdown-item { transition: none; }
 .dropdown-item:hover, .dropdown-item:focus { transform: none; background: var(--bg-hover); }
-#toast-notification { bottom: 36px; backdrop-filter: none; -webkit-backdrop-filter: none; font-family: var(--font-mono); font-size: 12px; transform: translate3d(-50%, 6px, 0); transition: transform var(--dur-base) var(--ease-enter), opacity var(--dur-base) var(--ease-enter); z-index: var(--z-toast); }
+#toast-notification { bottom: 84px; max-width: 480px; padding: 6px 14px; backdrop-filter: none; -webkit-backdrop-filter: none; font-family: var(--font-mono); font-size: 12px; transform: translate3d(-50%, 6px, 0); transition: transform var(--dur-base) var(--ease-enter), opacity var(--dur-base) var(--ease-enter); z-index: var(--z-toast); }
 #toast-notification.show { transform: translate3d(-50%, 0, 0); }
 #sys-toast-container { z-index: var(--z-toast) !important; }
 .sys-toast { animation: none; }

@@ -1123,7 +1123,7 @@ class PoseAnnotator {
                 <div class="keybind-modal-card" style="width: 480px; text-align: left; max-height: 82vh; overflow-y: auto;">
                     <div class="keybind-modal-header">
                         <span>✏️ Point Template — <span class="target-class-pill" style="font-size:0.8rem;">${label}</span></span>
-                        <button type="button" class="close text-light ml-auto" id="pose-schema-close-x">&times;</button>
+                        <button type="button" class="close ml-auto" id="pose-schema-close-x">&times;</button>
                     </div>
                     <div class="small text-muted mb-2">
                         This template only affects which points are automatically placed when clicking "Add Skeleton", not the only format restriction—

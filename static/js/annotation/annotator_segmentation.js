@@ -143,9 +143,9 @@ class SegmentationAnnotator {
         $('#btn-eraser-tool').toggleClass('active btn-danger text-white', this.activeTool === 'eraser');
         $('#btn-add-hole').toggleClass('active btn-warning text-dark', this.activeTool === 'add_hole');
         if (this.activeTool === 'brush' || this.activeTool === 'eraser') {
-            $('#brush-size-controls').slideDown(150);
+            $('#brush-size-controls').show();
         } else {
-            $('#brush-size-controls').slideUp(150);
+            $('#brush-size-controls').hide();
         }
     }
 
