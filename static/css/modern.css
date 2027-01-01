@@ -270,8 +270,7 @@ code, pre { font-family: 'JetBrains Mono', monospace; color: var(--text-main); }
     font-weight: 500;
     font-size: 0.825rem;
     padding: 0.45rem 0.95rem;
-    transition: transform var(--dur-base) var(--ease-std),
-                filter 0.18s ease;
+transition: none;
     box-shadow: none !important;
     border: 1px solid transparent;
     position: relative;
@@ -887,15 +886,13 @@ input[type=range]::-webkit-slider-runnable-track {
     opacity: 0;
     backdrop-filter: blur(0px);
     -webkit-backdrop-filter: blur(0px);
-    transition: opacity var(--dur-base) var(--ease-std),
-                backdrop-filter var(--dur-base) var(--ease-std),
-                -webkit-backdrop-filter var(--dur-base) var(--ease-std);
+transition: opacity var(--dur-fast) var(--ease-exit);
 }
 
 .modal-backdrop.show {
     opacity: 1 !important;
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }
 
 /* Modal Dialog */
@@ -915,9 +912,9 @@ input[type=range]::-webkit-slider-runnable-track {
     background-color: var(--bg-surface);
     border: 1px solid var(--border-highlight);
     border-radius: var(--radius-base);
-    box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-color);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-lg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     overflow: hidden;
     color: var(--text-main);
 }
@@ -995,8 +992,8 @@ input[type=range]::-webkit-slider-runnable-track {
     border: 1px solid var(--border-highlight);
     border-radius: var(--radius-sm);
     box-shadow: var(--shadow-lg);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     padding: 0.4rem;
     color: var(--text-body);
     font-size: 0.825rem;
