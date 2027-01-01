@@ -1919,7 +1919,7 @@
                 <div class="table-responsive mb-4">
                     <table class="table table-sm table-hover mb-0"><thead><tr><th>OPERATOR</th><th>RANGE</th><th>NOTES</th><th class="text-right">ACT</th></tr></thead><tbody id="task-list-in-modal"></tbody></table>
                 </div>
-                <h6 class="font-weight-bold mb-3 text-uppercase text-primary border-bottom border-secondary pb-1 tracking-wider">Assign New Task</h6>
+                {% if current_user and current_user.role in ['admin', 'reviewer'] %}<h6 class="font-weight-bold mb-3 text-uppercase text-primary border-bottom border-secondary pb-1 tracking-wider">Assign New Task</h6>
                 <form id="create-task-form">
                     <input type="hidden" id="task-video-uuid">
                     <div class="form-row">
@@ -1930,11 +1930,13 @@
                     </div>
                     <div class="form-group"><input type="text" class="form-control form-control-sm" id="task-description" placeholder="Notes (optional)"></div>
                 </form>
+                {% endif %}
             </div>
         </div>
     </div>
 </div>
 
+{% if current_user and current_user.role in ['admin', 'reviewer'] %}
 <!-- Modal: Create QA Task -->
 <div class="modal fade" id="createQaTaskModal" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-lg" role="document">
@@ -2053,6 +2055,7 @@
     </div>
 </div>
 
+{% endif %}
 <!-- Modal: Task History Timeline -->
 <div class="modal fade" id="taskHistoryModal" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered" role="document">
@@ -2320,16 +2323,13 @@
             const panelWidth = panel.outerWidth();
             const panelHeight = panel.outerHeight();
 
-            let leftPos = e.pageX + 15;
-            let topPos = e.pageY + 15;
-
-            if (leftPos + panelWidth > $(window).width() - 20) {
-                leftPos = e.pageX - panelWidth - 15;
-            }
-
-            if (topPos + panelHeight > $(window).scrollTop() + $(window).height() - 20) {
-                topPos = e.pageY - panelHeight - 15;
-            }
+            const rect = this.getBoundingClientRect();
+            const anchorX = (typeof e.clientX === 'number' && e.clientX) ? e.clientX : rect.right;
+            const anchorY = (typeof e.clientY === 'number' && e.clientY) ? e.clientY : rect.top;
+            let leftPos = anchorX + 15;
+            let topPos = anchorY + 15;
+            if (leftPos + panelWidth > $(window).width() - 20) leftPos = Math.max(12, anchorX - panelWidth - 15);
+            if (topPos + panelHeight > $(window).height() - 20) topPos = Math.max(56, anchorY - panelHeight - 15);
 
             panel.css({ top: topPos + 'px', left: leftPos + 'px', visibility: 'visible', display: 'none' });
             panel.stop(true, true).show();
@@ -2339,7 +2339,7 @@
         });
         $(document).on('keydown', '.info-trigger', function(e) {
             if (e.key === 'Escape') { $('#sys-manual-panel').hide(); $(this).blur(); }
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('mouseenter'); }
+            if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $(this).trigger('mouseenter'); }
         });
 
         let activeTabIndex = 0;
@@ -2606,7 +2606,7 @@
 
             $('#qa-task-count-badge').text(filtered.length + ' / ' + allQaTasks.length);
             if (!filtered.length) {
-                $tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted font-monospace"><i class="bi bi-inbox mr-2"></i>No tasks match the active QA filter. <button type=\"button\" class=\"btn btn-sm btn-outline-primary ml-2\" data-toggle=\"modal\" data-target=\"#createQaTaskModal\">New QA Task</button></td></tr>');
+                $tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted font-monospace"><i class="bi bi-inbox mr-2"></i>No tasks match the active QA filter.' + (CURRENT_ROLE === 'annotator' ? '' : ' <button type="button" class="btn btn-sm btn-outline-primary ml-2" data-toggle="modal" data-target="#createQaTaskModal">New QA Task</button>') + '</td></tr>');
                 return;
             }
 
@@ -2665,7 +2665,7 @@
                                 </a>
                                 ${CURRENT_ROLE === 'annotator' ? '' : ((t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
                                   ? `<button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
-                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`)}
+                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.sysAlert('${t.review_status === 'APPROVED' ? 'This task is already approved and finalized.' : (t.review_status === 'REJECTED' ? 'This task was rejected; the annotator must fix it and resubmit before another review.' : 'Task has not been submitted for review yet. Ask the annotator to click SUBMIT QA first.')}','warning')" title="Only pending-review tasks can be reviewed"><i class="bi bi-check2-circle"></i> Review</button>`)}
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
                                 </button>
@@ -3234,10 +3234,10 @@
 
                 if (data.all_videos.length === 0) {
                     $('#video-table-wrapper').hide();
-                    $\('#video-empty-state').show();
+                    $('#video-empty-state').show();
                 } else {
                     $('#video-empty-state').hide();
-                    $\('#video-table-wrapper').show();
+                    $('#video-table-wrapper').show();
 
                     let newHtml = '';
                     let selectHtml = '';
@@ -3318,10 +3318,10 @@
 
                 if (data.datasets.length === 0) {
                     $('#dataset-table-wrapper').hide();
-                    $\('#dataset-empty-state').show();
+                    $('#dataset-empty-state').show();
                 } else {
                     $('#dataset-empty-state').hide();
-                    $\('#dataset-table-wrapper').show();
+                    $('#dataset-table-wrapper').show();
 
                     let newHtml = '';
                     data.datasets.forEach(dataset => {
@@ -3368,10 +3368,10 @@
 
                 if (data.models.length === 0) {
                     $('#model-table-wrapper').hide();
-                    $\('#model-empty-state').show();
+                    $('#model-empty-state').show();
                 } else {
                     $('#model-empty-state').hide();
-                    $\('#model-table-wrapper').show();
+                    $('#model-table-wrapper').show();
 
                     let newHtml = '';
                     data.models.forEach(model => {
@@ -3760,7 +3760,7 @@
         $('#import-model-form').on('submit', function(e) {
             e.preventDefault();
             const _mf2 = $('#model-file')[0].files[0];
-            if (_mf2 && _mf2.name.toLowerCase().endsWith('.tflite') && !$('#label-file')[0].files.length) {
+            if (_mf2 && _mf2.name.toLowerCase().endsWith('.tflite') && !$('#label-file')[0].files.length) { $('#label-file').addClass('is-invalid');
                 window.sysAlert('.tflite models require a label map.', 'warning'); return;
             }
             const $imBtn = $(this).find('[type=submit]'); $imBtn.prop('disabled', true);
@@ -4123,7 +4123,7 @@
                                 <td class="align-middle text-muted small">${escapeHtml(task.description || '-')}</td>
                                 <td class="align-middle text-right">
                                     <a href="/labelVideo?task_uuid=${task.task_uuid}" class="btn btn-sm btn-primary" title="Open this task (frame range & assignee shown in row)"><i class="bi bi-pencil-square"></i> Open Task</a>
-                                    <button type="button" class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>
+                                    ${CURRENT_ROLE === 'admin' ? `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-task" data-task-uuid="${task.task_uuid}" data-video-uuid="${videoUuid}"><i class="bi bi-trash"></i></button>` : ''}
                                 </td>
                             </tr>`;
                         taskListBody.append(row);
@@ -4131,10 +4131,10 @@
                 } else if (data.success) {
                     taskListBody.html('<tr><td colspan="4" class="text-center text-muted p-3 font-monospace">NO_ACTIVE_TASKS</td></tr>');
                 } else {
-                    taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">Failed to load tasks</td></tr>');
+                    taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">Failed to load tasks <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshTasksInModal(\'' + videoUuid + '\')">Retry</button></td></tr>');
                 }
             }).fail(function() {
-                taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">Failed to load tasks</td></tr>');
+                taskListBody.html('<tr><td colspan="4" class="text-center text-danger p-3">Failed to load tasks <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshTasksInModal(\'' + videoUuid + '\')">Retry</button></td></tr>');
             });
         }
 
@@ -4367,14 +4367,14 @@
                     });
                     $('#local-model-tbody').html(html);
                 } else {
-                    $('#local-model-tbody').html('<tr><td colspan="6" class="text-center text-danger py-3">Failed to load local model status</td></tr>');
+                    $('#local-model-tbody').html('<tr><td colspan="6" class="text-center text-danger py-3">Failed to load local model status <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="loadLocalModelsStatus()">Retry</button></td></tr>');
                 }
             }).fail(function() {
                 $('#local-model-tbody').html('<tr><td colspan="6" class="text-center text-danger py-3">Failed to load local model status <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="loadLocalModelsStatus()">Retry</button></td></tr>');
             }).always(function() {
                 icon.removeClass('spin-animation');
                 $('#local-model-loading').hide();
-                $\('#local-model-table').show();
+                $('#local-model-table').show();
             });
         }
 
@@ -4463,7 +4463,7 @@
                                 <button type="button" class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: var(--color-danger-bg); color: var(--color-danger-text); border: 1px solid var(--color-danger-border); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
                             `);
                             if (isThisMobilenet) {
-                                const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">ERROR</span>`;
+                                const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid var(--color-warning-border);">ERROR</span>`;
                                 $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(badgeHtml);
                                 $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc')
                                     .show().prop('disabled', false).html('<i class="bi bi-arrow-repeat mr-1"></i>RETRY');
@@ -4496,8 +4496,8 @@
                     (isDownloading ?
                         `<span class="badge badge-info font-monospace"><i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING</span>` :
                         (isError ?
-                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">ERROR</span>` :
-                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">NOT DOWNLOADED</span>`));
+                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid var(--color-warning-border);">ERROR</span>` :
+                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid var(--color-warning-border);">NOT DOWNLOADED</span>`));
 
                 $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(statusBadge);
 
@@ -4660,8 +4660,8 @@
             e.preventDefault();
             const _archive0 = $('#import-archive')[0].files[0];
             const _path0 = $('#import-source-path').val().trim();
-            if (_archive0 && _path0) { window.sysAlert('Provide either a ZIP file or a server path, not both.', 'warning'); return; }
-            if (!_archive0 && !_path0) { window.sysAlert('Select a ZIP file or enter a server path.', 'warning'); return; }
+            if (_archive0 && _path0) { $('#import-archive, #import-source-path').addClass('is-invalid'); window.sysAlert('Provide either a ZIP file or a server path, not both.', 'warning'); return; } $('#import-archive, #import-source-path').removeClass('is-invalid');
+            if (!_archive0 && !_path0) { $('#import-archive, #import-source-path').addClass('is-invalid'); window.sysAlert('Select a ZIP file or enter a server path.', 'warning'); return; }
             if ($('#import-merge-mode').val() === 'replace' && !(await window.z2yConfirm('REPLACE will overwrite existing annotations. Continue?'))) return;
             const $btn = $(this).find('button[type="submit"]');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span>IMPORTING...');
@@ -4698,13 +4698,13 @@
         function refreshBackupList() {
             $.get('/api/backups', function (res) {
                 const $list = $('#backup-list').empty();
-                if (!res.success) { $list.html('<span class="text-danger">Failed to load backups</span>'); return; }
+                if (!res.success) { $list.html('<span class="text-danger">Failed to load backups</span> <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshBackupList()">Retry</button>'); return; }
                 if (!(res.backups || []).length) {
                     $list.text('No backups yet.');
                     return;
                 }
                 res.backups.forEach(function (b) {
-                    const $row = $('<div class="d-flex justify-content-between align-items-center border-bottom py-1">');
+                    const $row = $('<div class="backup-row d-flex justify-content-between align-items-center border-bottom">');
                     const $info = $('<div class="text-truncate mr-2">');
                     $info.append($('<div class="font-weight-bold text-main">').text(b.description || b.scope));
                     const _date = b.created_at ? new Date(b.created_at).toLocaleString() : (b.create_time_ms ? new Date(b.create_time_ms).toLocaleString() : '');
@@ -4720,7 +4720,7 @@
                     $row.append($actions);
                     $list.append($row);
                 });
-            }).fail(function () { $('#backup-list').html('<span class="text-danger">Failed to load backups</span>'); });
+            }).fail(function () { $('#backup-list').html('<span class="text-danger">Failed to load backups</span> <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshBackupList()">Retry</button>'); });
         }
 
         function pollBackup(backupUuid, label) {

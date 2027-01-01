@@ -2,7 +2,7 @@ import os
 import re
 import shutil
 import random
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -62,7 +62,7 @@ class FolderClassificationExporter(BaseExporter):
             if dst in written_paths:
                 duplicate_overwrites += 1
             written_paths.add(dst)
-            shutil.copy(src, dst)
+            copy_export_image(src, dst)
 
         def _target_cls(tag):
             sanitized = _sanitize_class_name(tag)
@@ -80,7 +80,7 @@ class FolderClassificationExporter(BaseExporter):
                 os.makedirs(os.path.join(split_dir, "_unlabeled"), exist_ok=True)
 
             for frame_info in split_frames:
-                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}.jpg"
+                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
                 src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
 
                 if not os.path.exists(src_img_path):

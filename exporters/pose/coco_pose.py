@@ -1,7 +1,7 @@
 import os
 import json
 import shutil
-from ..base import BaseExporter
+from ..base import BaseExporter, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -55,12 +55,12 @@ class COCOPoseExporter(BaseExporter):
 
         ann_id = 1
         for img_id, frame_info in enumerate(frames_data, start=1):
-            file_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}.jpg"
+            file_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
             src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
             dst_img_path = os.path.join(images_dir, file_name)
 
             if os.path.exists(src_img_path):
-                shutil.copy(src_img_path, dst_img_path)
+                copy_export_image(src_img_path, dst_img_path)
 
             width = frame_info['width']
             height = frame_info['height']

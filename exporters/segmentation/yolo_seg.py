@@ -7,7 +7,7 @@ import random
 import traceback
 import numpy as np
 from multiprocessing import Pool, cpu_count
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject
 from ..detection.yolo_detect import build_augmentation_pipeline_for_keypoints
@@ -39,7 +39,7 @@ def process_seg_frame_worker(args):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
             return None
 
-        dst_img_path = os.path.join(target_img_dir, f"{base_filename}.jpg")
+        dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension())
         txt_filename = f"{base_filename}.txt"
         dst_lbl_path = os.path.join(target_lbl_dir, txt_filename)
 
@@ -83,7 +83,7 @@ def process_seg_frame_worker(args):
 
             aug_h, aug_w, _ = aug_image_rgb.shape
             final_image_bgr = cv2.cvtColor(aug_image_rgb, cv2.COLOR_RGB2BGR)
-            cv2.imwrite(dst_img_path, final_image_bgr)
+            write_export_image(dst_img_path, final_image_bgr)
 
             lines = []
             for poly_idx, (cls_idx, count) in enumerate(poly_info):
@@ -99,7 +99,7 @@ def process_seg_frame_worker(args):
             with open(dst_lbl_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(lines))
         else:
-            shutil.copy(src_img_path, dst_img_path)
+            copy_export_image(src_img_path, dst_img_path)
             lines = []
             for obj in polygons_data:
                 cls_idx = class_map[obj.label]

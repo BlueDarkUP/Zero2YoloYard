@@ -773,7 +773,7 @@ class PoseAnnotator {
         if (this.isFreeformAdding && this.activeNewInstance) {
             this.activeNewInstance.keypoints.push({ name: '', x: pt.x, y: pt.y, v: 2 });
             this.core.render();
-            this.showNameInput(e.clientX + 10, e.clientY + 10, `point_${this.activeNewInstance.keypoints.length}`);
+            this.showNameInput(e.Math.max(8, Math.min(e.clientX + 8, window.innerWidth - 184)), e.clientY + 10, `point_${this.activeNewInstance.keypoints.length}`);
             return;
         }
 
@@ -1095,7 +1095,7 @@ class PoseAnnotator {
                 (obj.keypoints || []).forEach((kp, kpIdx) => {
                     const row = document.createElement('div');
                     const isPtSelected = self.selectedKeypointIndex === kpIdx;
-                    row.className = `d-flex justify-content-between align-items-center small py-1 px-2 mb-1 rounded ${isPtSelected ? 'bg-info text-dark' : ''}`;
+                    row.className = `d-flex justify-content-between align-items-center small py-1 px-2 mb-1 rounded ${isPtSelected ? 'pose-kpt-selected' : ''}`;
                     row.style.cursor = 'pointer';
 
                     const vBadge = { 0: '⚪', 1: '🟠', 2: '🟢' }[kp.v ?? 2] || '🟢';
@@ -1191,6 +1191,8 @@ class PoseAnnotator {
             </div>
         `);
         $('body').append(modal);
+        modal.attr('tabindex','-1').focus();
+        modal.on('keydown', function(e){ if(e.key==='Escape' && !e.isComposing && e.keyCode!==229){ e.preventDefault(); modal.remove(); } });
 
         const workingEdges = (schema.edges || []).map(e => {
             let a = e[0], b = e[1];

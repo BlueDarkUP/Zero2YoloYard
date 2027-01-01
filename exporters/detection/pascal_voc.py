@@ -2,7 +2,7 @@ import os
 import shutil
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
-from ..base import BaseExporter
+from ..base import BaseExporter, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -24,13 +24,13 @@ class PascalVOCExporter(BaseExporter):
 
         for frame_info in frames_data:
             base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
-            img_filename = f"{base_name}.jpg"
+            img_filename = f"{base_name}" + export_image_extension(options)
             xml_filename = f"{base_name}.xml"
 
             src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
             dst_img_path = os.path.join(images_dir, img_filename)
             if os.path.exists(src_img_path):
-                shutil.copy(src_img_path, dst_img_path)
+                copy_export_image(src_img_path, dst_img_path)
 
             annotation_elem = ET.Element("annotation")
             ET.SubElement(annotation_elem, "filename").text = img_filename

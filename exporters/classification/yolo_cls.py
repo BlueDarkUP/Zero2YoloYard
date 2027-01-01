@@ -2,7 +2,7 @@ import os
 import re
 import shutil
 import random
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -58,7 +58,7 @@ class YoloClassificationExporter(BaseExporter):
                 os.makedirs(os.path.join(split_dir, "_unlabeled"), exist_ok=True)
 
             for frame_info in split_frames:
-                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}.jpg"
+                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
                 src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
 
                 if not os.path.exists(src_img_path):
@@ -69,27 +69,27 @@ class YoloClassificationExporter(BaseExporter):
 
                 if not tags:
                     if include_unlabeled:
-                        shutil.copy(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
+                        copy_export_image(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
                     else:
                         continue
                 elif len(tags) == 1:
                     target_cls = _sanitize_class_name(tags[0])
                     target_dir = os.path.join(split_dir, target_cls)
                     os.makedirs(target_dir, exist_ok=True)
-                    shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                    copy_export_image(src_img_path, os.path.join(target_dir, base_name))
                 else:
                     # Multi-label (>1 tags)
                     if multilabel_strategy == "first":
                         target_cls = _sanitize_class_name(tags[0])
                         target_dir = os.path.join(split_dir, target_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                        copy_export_image(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
                         composite_cls = "+".join(_sanitize_class_name(t) for t in sorted_tags)
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                        copy_export_image(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "skip":
                         # Skip image with multiple labels entirely
                         continue
@@ -98,7 +98,7 @@ class YoloClassificationExporter(BaseExporter):
                         for target_cls in tags:
                             target_dir = os.path.join(split_dir, _sanitize_class_name(target_cls))
                             os.makedirs(target_dir, exist_ok=True)
-                            shutil.copy(src_img_path, os.path.join(target_dir, base_name))
+                            copy_export_image(src_img_path, os.path.join(target_dir, base_name))
 
         # Only remove completely empty split directories; keep all class subdirs inside
         # non-empty splits so class-to-index mapping stays aligned across train/val/test.

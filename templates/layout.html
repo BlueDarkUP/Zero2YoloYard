@@ -58,16 +58,16 @@
             left: 0;
             width: 100%;
             height: var(--statusbar-h);
-            background-color: var(--bg-glass);
+            background-color: var(--bg-surface);
             backdrop-filter: none;
             -webkit-backdrop-filter: none;
             border-top: 1px solid var(--border-color);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 12px;
+            padding: 0 16px;
             font-family: var(--font-mono);
-            font-size: 11px;
+            font-size: 10px;
             color: var(--text-secondary);
             z-index: 1020;
             transition: none;
@@ -89,13 +89,14 @@
         }
 
         main {
+            min-height: calc(100vh - 72px);
             padding-bottom: 32px;
         }
 
         /* Navbar Brand Hover Animation */
         .navbar-brand-icon {
-            font-size: 1.35rem;
-            color: var(--text-main);
+            font-size: 18px;
+            color: var(--color-primary);
             transition: none;
         }
         .navbar-brand:hover .navbar-brand-icon {
@@ -106,8 +107,8 @@
         /* Toast Container & Animated Notifications */
         #sys-toast-container {
             position: fixed;
-            top: 60px;
-            right: 24px;
+            top: 56px;
+            right: 16px;
             z-index: var(--z-toast);
             display: flex;
             flex-direction: column;
@@ -125,14 +126,14 @@
             -ms-flex-preferred-size: auto !important;
             width: auto !important;
             min-width: 260px;
-            max-width: 400px;
+            max-width: 380px;
             height: auto !important;
             min-height: unset !important;
             background: var(--bg-surface) !important;
             border: 1px solid var(--border-highlight) !important;
             border-left: 3px solid var(--color-primary) !important;
             color: var(--text-main);
-            box-shadow: 0 10px 28px -4px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-color);
+            box-shadow: var(--shadow-md);
             backdrop-filter: none;
             -webkit-backdrop-filter: none;
             border-radius: var(--radius-sm);
@@ -144,7 +145,7 @@
 
         .sys-toast:hover {
             transform: none;
-            box-shadow: 0 14px 32px -4px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-highlight);
+            box-shadow: var(--shadow-md);
         }
 
         @keyframes toastSlideIn {
@@ -180,17 +181,17 @@
             word-break: break-word;
         }
         [data-theme="dark"] .sys-toast .toast-body {
-            color: #b0b8c4 !important;
+            color: var(--text-secondary) !important;
         }
         [data-theme="light"] .sys-toast .toast-body {
-            color: #475569 !important;
+            color: var(--text-secondary) !important;
         }
         .sys-toast .close {
             color: var(--text-secondary);
             text-shadow: none;
             opacity: 0.75;
 
-            font-size: 1.15rem;
+            font-size: 15px;
             font-weight: 300;
             line-height: 1;
             padding: 0;
@@ -323,11 +324,11 @@
 </head>
 <body class="d-flex flex-column min-vh-100">
 
-    <nav class="navbar navbar-expand-lg py-2 px-4 border-bottom fixed-top">
+    <nav class="navbar navbar-expand-lg py-2 px-3 border-bottom fixed-top">
         <a class="navbar-brand d-flex align-items-center" href="/">
             <i class="bi bi-bounding-box mr-3 navbar-brand-icon"></i>
             <div class="d-flex flex-column justify-content-center">
-                <span class="font-weight-bold" style="letter-spacing: -0.01em; line-height: 1.2; font-size: 1.15rem; color: var(--text-main);">Zero2YoloYard</span>
+                <span class="font-weight-bold" style="letter-spacing: -0.01em; line-height: 1.2; font-size: 15px; color: var(--text-main);">Zero2YoloYard</span>
                 <span class="small text-muted" style="font-size: 0.65rem;">by BlueDarkUP</span>
             </div>
         </a>
@@ -352,15 +353,15 @@
                 {% if current_user %}
                 <div class="dropdown mr-3">
                     <button type="button" class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); box-shadow: none;">
-                        <div class="d-flex align-items-center justify-content-center mr-2" style="width: 22px; height: 22px; border-radius: 50%; background: var(--bg-surface-hover); border: 1px solid var(--border-highlight); font-size: 0.72rem; color: var(--color-primary-accent);">
+                        <div class="d-flex align-items-center justify-content-center mr-2" style="width: 20px; height: 20px; border-radius: 50%; background: var(--bg-surface-hover); border: 1px solid var(--border-highlight); font-size: 0.72rem; color: var(--color-primary-accent);">
                             <i class="bi bi-person-fill"></i>
                         </div>
                         <div class="d-flex flex-column text-left mr-2" style="line-height: 1.15;">
-                            <span class="font-weight-bold text-truncate" style="font-size: 0.75rem; letter-spacing: -0.01em; max-width:140px;" title="{{ current_user.display_name or current_user.username }}">{{ current_user.display_name or current_user.username }}</span>
+                            <span class="font-weight-bold text-truncate" style="font-size: 0.75rem; letter-spacing: -0.01em; max-width:136px;" title="{{ current_user.display_name or current_user.username }}">{{ current_user.display_name or current_user.username }}</span>
                             <span class="text-muted font-monospace" style="font-size: 0.6rem; text-transform: uppercase;">{{ current_user.role }}</span>
                         </div>
                     </button>
-                    <div class="dropdown-menu dropdown-menu-right shadow-lg p-2" aria-labelledby="userNavDropdown" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); min-width: 210px;">
+                    <div class="dropdown-menu dropdown-menu-right shadow-lg" aria-labelledby="userNavDropdown" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); min-width: 212px;">
                         <div class="px-3 py-2 border-bottom" style="border-color: var(--border-color) !important;">
                             <div class="font-weight-bold text-main" style="font-size: 0.84rem;">{{ current_user.display_name or current_user.username }}</div>
                             <div class="small text-muted font-monospace mt-1" style="font-size: 0.68rem;">
@@ -374,22 +375,22 @@
                                 {% endif %}
                             </div>
                         </div>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/#qa-review" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/#qa-review" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-clipboard-check mr-2 text-info"></i> QA Review Hub
                         </a>
                         {% if current_user.role == 'admin' %}
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/#team" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/#team" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-people mr-2 text-primary"></i> Team Management
                         </a>
                         {% endif %}
                         <div class="dropdown-divider my-1" style="border-color: var(--border-color) !important;"></div>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
                         </a>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User
                         </a>
-                        <a class="dropdown-item py-2 d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="font-size: 0.8rem; border-radius: var(--radius-xs);">
+                        <a class="dropdown-item d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
                         </a>
                     </div>
@@ -683,20 +684,33 @@
             });
         }
         heartbeat();
+        if (!window.__z2yFetch401) {
+            window.__z2yFetch401 = true;
+            const _origFetch = window.fetch.bind(window);
+            window.fetch = function() {
+                return _origFetch.apply(null, arguments).then(function(resp) {
+                    if (resp && resp.status === 401 && !String(arguments[0]).includes('/api/auth/')) {
+                        const m = document.getElementById('sysSessionExpiredModal');
+                        if (m && window.jQuery) window.jQuery(m).modal('show');
+                    }
+                    return resp;
+                });
+            };
+        }
     </script>
 
     <div class="modal fade" id="sysConfirmModal" tabindex="-1" role="dialog">
         <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
             <div class="modal-content">
                 <div class="modal-body text-center" style="padding: 1.75rem 1.75rem 0.5rem;">
-                    <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:50%;background:var(--color-danger-bg);border:1px solid var(--color-danger-border);">
+                    <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:50%;background:var(--color-danger-bg);border:1px solid var(--color-danger-border);">
                         <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.45rem;line-height:1;"></i>
                     </span>
-                    <p id="sysConfirmMessage" class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:0.92rem;line-height:1.65;white-space:pre-line;word-break:break-word;"></p>
+                    <p id="sysConfirmMessage" class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:13px;line-height:1.55;white-space:pre-line;word-break:break-word;"></p>
                 </div>
                 <div class="modal-footer border-0 justify-content-center" style="padding:1.1rem 1.75rem 1.6rem;gap:0.6rem;">
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal" id="sysConfirmCancelBtn" style="min-width:104px;padding:0.42rem 1rem;border-radius:8px;">Cancel</button>
-                    <button type="button" class="btn btn-sm btn-danger" id="sysConfirmBtn" style="min-width:104px;padding:0.42rem 1rem;border-radius:8px;">Confirm</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal" id="sysConfirmCancelBtn" style="min-width:96px;padding:0.42rem 1rem;border-radius:8px;">Cancel</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="sysConfirmBtn" style="min-width:96px;padding:0.42rem 1rem;border-radius:8px;">Confirm</button>
                 </div>
             </div>
         </div>
@@ -717,7 +731,7 @@
                     <p id="sysPromptMessage" class="text-muted small mb-2" style="font-size: 0.8rem;">
                         Enter text description:
                     </p>
-                    <input type="text" id="sysPromptInput" class="form-control tool-input mb-2" style="border-radius:8px;padding:0.5rem 0.8rem;font-size:0.9rem;" placeholder="e.g. 'a red plastic ball'...">
+                    <input type="text" id="sysPromptInput" class="form-control tool-input mb-2" style="height:34px;border-radius:8px;padding:0 12px;font-size:13px;" placeholder="e.g. 'a red plastic ball'...">
                 </div>
                 <div class="modal-footer border-0 justify-content-end" style="padding:0.6rem 1.5rem 1.35rem;gap:0.6rem;">
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal" id="sysPromptCancelBtn" style="min-width:96px;padding:0.42rem 1rem;border-radius:8px;">Cancel</button>
@@ -733,7 +747,7 @@
             <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
                 <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--border-color) !important;">
                     <div class="d-flex align-items-center">
-                        <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 34px; height: 34px; border-radius: var(--radius-xs); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); color: var(--color-warning-text);">
+                        <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; border-radius: var(--radius-xs); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); color: var(--color-warning-text);">
                             <i class="bi bi-key-fill" style="font-size: 1.1rem;"></i>
                         </div>
                         <div>
@@ -753,8 +767,8 @@
                         <div class="form-group mb-3">
                             <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-old-pw">CURRENT PASSWORD</label>
                             <div class="position-relative d-flex align-items-center">
-                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-old-pw" required placeholder="Enter current password" autocomplete="current-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
-                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-old-pw', this)" aria-label="Toggle password view">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-old-pw" required placeholder="Enter current password" autocomplete="current-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 34px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right:6px;width:28px;height:28px;z-index:5;text-decoration:none;" onclick="toggleSelfPasswordVisibility('self-old-pw', this)" aria-label="Toggle password view">
                                     <i class="bi bi-eye"></i>
                                 </button>
                             </div>
@@ -764,8 +778,8 @@
                         <div class="form-group mb-3">
                             <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-new-pw">NEW PASSWORD</label>
                             <div class="position-relative d-flex align-items-center">
-                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-new-pw" required minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
-                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-new-pw', this)" aria-label="Toggle password view">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-new-pw" required minlength="6" placeholder="Minimum 6 characters" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 34px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right:6px;width:28px;height:28px;z-index:5;text-decoration:none;" onclick="toggleSelfPasswordVisibility('self-new-pw', this)" aria-label="Toggle password view">
                                     <i class="bi bi-eye"></i>
                                 </button>
                             </div>
@@ -776,8 +790,8 @@
                         <div class="form-group mb-2">
                             <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;" for="self-confirm-pw">CONFIRM NEW PASSWORD</label>
                             <div class="position-relative d-flex align-items-center">
-                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-confirm-pw" required minlength="6" placeholder="Re-type new password" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 38px;">
-                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right: 12px; z-index: 5; text-decoration: none;" onclick="toggleSelfPasswordVisibility('self-confirm-pw', this)" aria-label="Toggle password view">
+                                <input type="password" class="form-control form-control-sm pr-5 font-monospace" id="self-confirm-pw" required minlength="6" placeholder="Re-type new password" autocomplete="new-password" style="background: var(--bg-input); border-color: var(--border-color); color: var(--text-main); height: 34px;">
+                                <button type="button" class="btn btn-link p-0 position-absolute text-muted" style="right:6px;width:28px;height:28px;z-index:5;text-decoration:none;" onclick="toggleSelfPasswordVisibility('self-confirm-pw', this)" aria-label="Toggle password view">
                                     <i class="bi bi-eye"></i>
                                 </button>
                             </div>
@@ -804,7 +818,7 @@
             <div class="modal-content">
                 <div class="modal-body text-center" style="padding:1.75rem 1.75rem 0.5rem;">
                     <i class="bi bi-shield-lock" style="font-size:2rem;color:var(--color-warning);"></i>
-                    <p class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:0.92rem;line-height:1.65;">Session expired. Unsaved local changes stay in this tab until you sign in.</p>
+                    <p class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:13px;line-height:1.55;">Session expired. Unsaved local changes stay in this tab until you sign in.</p>
                 </div>
                 <div class="modal-footer border-0 justify-content-center" style="padding:1.1rem 1.75rem 1.6rem;gap:0.6rem;">
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal">Stay (Copy/Review)</button>
@@ -883,12 +897,12 @@
             });
             const wrap = document.getElementById('sysConfirmIconWrap');
             if (wrap) {
-                const c = level === 'danger' ? '239,68,68' : (level === 'warning' ? '245,158,11' : '56,189,248');
-                wrap.style.background = 'rgba(' + c + ',0.12)';
-                wrap.style.borderColor = 'rgba(' + c + ',0.3)';
+                const tone = level === 'danger' ? 'danger' : (level === 'warning' ? 'warning' : 'info');
+                wrap.style.background = 'var(--color-' + tone + '-bg)';
+                wrap.style.borderColor = 'var(--color-' + tone + '-border)';
             }
             $('#sysConfirmModal').off('keydown.sysconfirm').on('keydown.sysconfirm', function(e) {
-                if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $btn.click(); }
+                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !e.target.closest('[data-dismiss="modal"], .close')) { e.preventDefault(); $btn.click(); }
             });
             $('#sysConfirmModal').modal('show');
             $('#sysConfirmModal').one('shown.bs.modal', function() { $btn.focus(); });
@@ -918,20 +932,21 @@
             $('#sysPromptInput').val(defaultValue).attr('placeholder', placeholder);
             $('#sysPromptModal').modal('show');
             $('#sysPromptModal').one('shown.bs.modal', function() { $('#sysPromptInput').focus().select(); });
+            let promptSettled = false;
             const submit = function() {
                 const val = $('#sysPromptInput').val();
-                if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').focus(); window.sysAlert('Please enter a value.', 'warning'); return; }
+                if (!allowEmpty && !String(val).trim()) { $('#sysPromptInput').addClass('is-invalid').focus(); window.sysAlert('Please enter a value.', 'warning'); return false; }
+                $('#sysPromptInput').removeClass('is-invalid'); promptSettled = true;
                 $('#sysPromptModal').modal('hide');
                 if (callback) setTimeout(() => callback(val), 60);
             };
-            let promptSettled = false;
             const origSubmit = submit;
             $('#sysPromptModal').off('hidden.bs.modal.sysprompt').on('hidden.bs.modal.sysprompt', function() {
                 if (!promptSettled) { promptSettled = true; if (onCancel) onCancel(); }
             });
-            $('#sysPromptBtn').off('click').on('click', function() { promptSettled = true; origSubmit(); });
+            $('#sysPromptBtn').off('click').on('click', function() { origSubmit(); });
             $('#sysPromptInput').off('keydown').on('keydown', function(e) {
-                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); promptSettled = true; submit(); }
+                if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
             });
         };
 
@@ -1046,6 +1061,7 @@
             } finally {
                 submitBtn.prop('disabled', false).html('<i class="bi bi-shield-lock-fill mr-1"></i> Update Password');
                 $('#selfChangePasswordModal .close, #selfChangePasswordModal [data-dismiss="modal"]').prop('disabled', false).removeClass('disabled');
+                if ($('#selfChangePasswordModal').data('bs.modal')) $('#selfChangePasswordModal').data('bs.modal')._config.keyboard = true;
             }
         };
 

@@ -14,7 +14,7 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -283,8 +283,8 @@ def process_frame_worker(args):
             bboxes_aug_yolo = [(class_indices[i], *box) for i, box in enumerate(yolo_bboxes)]
 
         final_image_bgr = cv2.cvtColor(image_aug_rgb, cv2.COLOR_RGB2BGR)
-        output_image_path = os.path.join(target_img_dir, base_filename + '.jpg')
-        cv2.imwrite(output_image_path, final_image_bgr)
+        output_image_path = os.path.join(target_img_dir, base_filename + export_image_extension())
+        write_export_image(output_image_path, final_image_bgr)
 
         yolo_content_lines = [f"{class_id} {x:.6f} {y:.6f} {w:.6f} {h:.6f}" for class_id, x, y, w, h in bboxes_aug_yolo]
         output_label_path = os.path.join(target_lbl_dir, base_filename + '.txt')

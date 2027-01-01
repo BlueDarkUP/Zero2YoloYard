@@ -1,0 +1,17 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="d-flex align-items-center justify-content-center" style="min-height:calc(100vh - 72px);padding:24px 16px;">
+  <div class="card" style="width:100%;max-width:440px;background:var(--bg-surface);border:1px solid var(--border-highlight);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);">
+    <div class="card-body text-center" style="padding:28px 24px;">
+      <div class="font-monospace font-weight-bold" style="font-size:32px;color:var(--color-primary);">{{ code }}</div>
+      <h1 class="font-weight-bold text-main" style="font-size:18px;margin:8px 0;">{{ title }}</h1>
+      <p class="text-secondary" style="font-size:13px;line-height:1.55;">{{ message }}</p>
+      <div class="d-flex justify-content-center" style="gap:8px;margin-top:18px;">
+        <button type="button" class="btn btn-outline-secondary" onclick="history.back()">Go Back</button>
+        <a class="btn btn-primary" href="/">Projects Overview</a>
+        {% if code >= 500 %}<button type="button" class="btn btn-outline-primary" onclick="location.reload()">Retry</button>{% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

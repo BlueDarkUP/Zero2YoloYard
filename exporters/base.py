@@ -1,5 +1,54 @@
 from abc import ABC, abstractmethod
+import os
+import shutil
 from typing import List
+
+
+def export_image_extension(options=None):
+    fmt = None
+    if isinstance(options, dict):
+        fmt = options.get("export_image_format")
+        if not fmt and isinstance(options.get("export_options"), dict):
+            fmt = options["export_options"].get("export_image_format")
+    if not fmt:
+        try:
+            import settings_manager
+            fmt = settings_manager.load_settings().get("export_image_format", "jpg")
+        except Exception:
+            fmt = "jpg"
+    fmt = str(fmt).lower().lstrip(".")
+    return "." + (fmt if fmt in ("jpg", "png", "webp") else "jpg")
+
+
+def _write_image(dst, image):
+    import cv2
+    ext = os.path.splitext(dst)[1].lower()
+    params = []
+    if ext in (".jpg", ".jpeg"):
+        params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
+    elif ext == ".webp":
+        params = [int(cv2.IMWRITE_WEBP_QUALITY), 90]
+    elif ext == ".png":
+        params = [int(cv2.IMWRITE_PNG_COMPRESSION), 3]
+    if not cv2.imwrite(dst, image, params):
+        raise OSError(f"Failed to write exported image: {dst}")
+
+
+def copy_export_image(src, dst):
+    src_ext = os.path.splitext(src)[1].lower()
+    dst_ext = os.path.splitext(dst)[1].lower()
+    if src_ext == dst_ext or (src_ext in (".jpg", ".jpeg") and dst_ext in (".jpg", ".jpeg")):
+        shutil.copy2(src, dst)
+        return
+    import cv2
+    image = cv2.imread(src, cv2.IMREAD_UNCHANGED)
+    if image is None:
+        raise OSError(f"Failed to read source image for export conversion: {src}")
+    _write_image(dst, image)
+
+
+def write_export_image(dst, image):
+    _write_image(dst, image)
 
 class BaseExporter(ABC):
     key: str = ""

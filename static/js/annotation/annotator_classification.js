@@ -112,13 +112,13 @@ class ClassificationAnnotator {
 
         classes.forEach((cls, idx) => {
             const isAssigned = currentClasses.includes(cls);
-            let keyStr = (window.customKeybindings && window.customKeybindings[cls]) 
-                ? window.customKeybindings[cls].toUpperCase() 
+            let keyStr = (window.customKeybindings && window.customKeybindings[cls])
+                ? window.customKeybindings[cls].toUpperCase()
                 : ((idx < 9) ? String(idx + 1) : '');
             const shortcutNum = keyStr ? `[${keyStr}] ` : '';
             const chip = $(`
-                <div class="class-chip px-3 py-2 border rounded text-truncate font-weight-bold ${isAssigned ? 'bg-warning text-dark border-warning' : 'bg-surface-secondary text-main'}" 
-                     data-class-name="${cls}" 
+                <div class="class-chip px-3 py-2 border rounded text-truncate font-weight-bold ${isAssigned ? 'class-chip active border-warning' : 'bg-surface-secondary text-main'}"
+                     data-class-name="${cls}"
                      style="cursor: pointer; transition: none; font-size: 0.85rem; user-select: none; border-color: var(--border-color) !important;">
                     <span class="opacity-75 mr-1 font-monospace keybind-chip-btn" data-class-name="${cls}" style="font-size: 0.75rem; cursor: pointer;" title="Click to bind shortcut">${shortcutNum}</span>
                     <span>${cls}</span>
@@ -149,7 +149,7 @@ class ClassificationAnnotator {
 
         ctx.font = `600 ${fontSize}px "Inter", sans-serif`;
 
-        const labelText = isLabeled 
+        const labelText = isLabeled
             ? `CLASS: [ ${classifications.join(', ')} ]`
             : `UNLABELED (Press 1-9 to tag)`;
 

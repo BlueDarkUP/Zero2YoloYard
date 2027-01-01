@@ -4,7 +4,7 @@ import cv2
 import yaml
 import json
 import numpy as np
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -60,7 +60,7 @@ class YOLOPoseExporter(BaseExporter):
                 height = frame_info['height']
 
                 base_name = f"{video_uuid}_{frame_num:05d}"
-                img_filename = f"{base_name}.jpg"
+                img_filename = f"{base_name}" + export_image_extension(options)
                 txt_filename = f"{base_name}.txt"
 
                 src_img_path = file_storage.get_frame_path(video_uuid, frame_num)
@@ -68,7 +68,7 @@ class YOLOPoseExporter(BaseExporter):
                 dst_txt_path = os.path.join(labels_dir, split, txt_filename)
 
                 if os.path.exists(src_img_path):
-                    shutil.copy(src_img_path, dst_img_path)
+                    copy_export_image(src_img_path, dst_img_path)
 
                 annotations: AnnotationData = frame_info["annotations"]
                 lines = []

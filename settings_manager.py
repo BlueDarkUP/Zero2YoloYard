@@ -114,7 +114,7 @@ DEFAULT_SETTINGS = {
     "export_tight_fit_bbox": True,  # 分割转框时是否紧贴掩膜边缘
     "export_coord_precision": 6,  # 归一化坐标保留小数位 (4 ~ 8)
     "export_include_background": True,  # 导出是否包含未标注纯背景帧
-    "export_image_format": "jpg",  # "jpg", "png"
+    "export_image_format": "jpg",  # "jpg", "png", "webp"
     "export_safe_workers": 4,  # 多进程导出并发进程数
     "zip_compression": "standard",  # "fast" (STORE_ONLY), "standard" (DEFLATED), "max" (HIGH_CPU)
 
@@ -220,7 +220,7 @@ _FLOAT_RANGES = {
     'batch_tracking_conf': (0.01, 0.99), 'default_preannotation_conf': (0.01, 0.99),
     'default_confidence': (0.01, 0.99), 'nms_iou_threshold': (0.05, 1.0),
     'color_veto_threshold': (0.0, 10.0), 'gkdt_kpt_conf_threshold': (0.05, 0.95),
-    'gkdt_bbox_padding': (0.0, 0.50), 'gkdt_soft_argmax_tau': (0.1, 5.0),
+    'gkdt_bbox_padding': (0.0, 0.50), 'gkdt_soft_argmax_tau': (0.05, 5.0),
     'canvas_mask_opacity': (0.05, 0.95), 'canvas_zoom_step': (1.02, 1.50),
     'color_confusion_factor': (0.5, 5.0),
     'consistency_semantic_threshold': (0.05, 0.95),
@@ -494,10 +494,13 @@ def sanitize_settings(settings):
     _clamp_float(settings, "qc_cross_class_conf_min", 0.1, 0.95, 0.65)
     _clamp_int(settings, "qc_kpt_out_of_bounds_px", 0, 500, 50)
 
+    if settings.get("export_image_format") not in ("jpg", "png", "webp"):
+        settings["export_image_format"] = "jpg"
+
     # GKDT 约束
     _clamp_float(settings, "gkdt_kpt_conf_threshold", 0.05, 0.95, 0.25)
     _clamp_float(settings, "gkdt_bbox_padding", 0.0, 0.50, 0.20)
-    _clamp_float(settings, "gkdt_soft_argmax_tau", 0.1, 5.0, 1.0)
+    _clamp_float(settings, "gkdt_soft_argmax_tau", 0.05, 5.0, 1.0)
 
     # Every remaining known numeric key gets its range clamp too (huge
     # values must not survive sanitize); max_workers "auto" is preserved.
@@ -588,6 +591,9 @@ def validate_settings_delta(delta):
         elif isinstance(default, float):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 return f"Invalid value for '{key}': must be a number."
+        elif key == 'export_image_format':
+            if value not in ('jpg', 'png', 'webp'):
+                return "Invalid value for 'export_image_format': must be jpg, png, or webp."
         elif isinstance(default, str):
             if not isinstance(value, str):
                 return f"Invalid value for '{key}': must be a string."

@@ -582,19 +582,19 @@
             </div>
             <div class="d-flex align-items-center" style="flex: 0 0 auto; gap: 6px;">
                 <button type="button" id="save-bboxes" class="btn btn-sm btn-primary font-weight-medium px-3 mr-2">
-                    Save Changes
+                    <span class="qa-toolbar-label">Save Changes</span>
                 </button>
 
                 <!-- QA Workflow Buttons -->
                 <button type="button" id="btn-submit-qa-review" class="btn btn-sm btn-outline-info font-weight-bold mr-2 px-3 font-monospace" onclick="submitCurrentTaskForQa()" {% if task_entity.review_status in ['APPROVED','PENDING_REVIEW'] or task_entity.status == 'SUBMITTED' %}disabled title="Already submitted/approved"{% else %}title="Submit completed frames for QA Review"{% endif %}>
-                    <i class="bi bi-send-check mr-1"></i> SUBMIT QA
+                    <i class="bi bi-send-check mr-1"></i> <span class="qa-toolbar-label">SUBMIT QA</span>
                 </button>
                 {% if current_user and current_user.role in ['admin', 'reviewer'] %}
                 <button type="button" id="btn-approve-qa-inline" class="btn btn-sm btn-success font-weight-bold mr-1 px-2 font-monospace" onclick="qaDecisionCurrentTask('APPROVED')" title="Approve (prompts to submit first if not yet submitted)">
-                    <i class="bi bi-check2"></i> APPROVE
+                    <i class="bi bi-check2"></i> <span class="qa-toolbar-label">APPROVE</span>
                 </button>
                 <button type="button" id="btn-reject-qa-inline" class="btn btn-sm btn-danger font-weight-bold mr-2 px-2 font-monospace" onclick="qaDecisionCurrentTask('REJECTED')" title="Reject (prompts to submit first if not yet submitted)">
-                    <i class="bi bi-x"></i> REJECT
+                    <i class="bi bi-x"></i> <span class="qa-toolbar-label">REJECT</span>
                 </button>
                 {% endif %}
 
@@ -828,7 +828,7 @@
 
 {% from "_macros.html" import render_modal %}
 {% call render_modal('apply-scope-modal', 'APPLY_SAM3_MODEL') %}
-<div class="mb-3 border" style="padding: 12px;" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
+<div class="mb-3 border" style="padding:12px;background:var(--bg-surface-secondary);border-color:var(--border-color)!important;border-radius:var(--radius-sm);">
     <h6 class="font-weight-bold text-primary text-uppercase">Step 1: Confidence Threshold</h6>
     <p class="text-muted small mb-2 font-monospace">Set minimum score for label generation.</p>
     <label class="d-flex justify-content-between small font-weight-bold text-main">
@@ -1054,15 +1054,13 @@
             const panelWidth = panel.outerWidth();
             const panelHeight = panel.outerHeight();
 
-            let leftPos = e.pageX + 8;
-            let topPos = e.pageY + 12;
-
-            if (leftPos + panelWidth > $(window).width() - 10) {
-                leftPos = e.pageX - panelWidth - 8;
-            }
-            if (topPos + panelHeight > $(window).scrollTop() + $(window).height() - 10) {
-                topPos = e.pageY - panelHeight - 8;
-            }
+            const rect = this.getBoundingClientRect();
+            const anchorX = (typeof e.clientX === 'number' && e.clientX) ? e.clientX : rect.right;
+            const anchorY = (typeof e.clientY === 'number' && e.clientY) ? e.clientY : rect.top;
+            let leftPos = anchorX + 8;
+            let topPos = anchorY + 12;
+            if (leftPos + panelWidth > $(window).width() - 10) leftPos = Math.max(12, anchorX - panelWidth - 8);
+            if (topPos + panelHeight > $(window).height() - 10) topPos = Math.max(56, anchorY - panelHeight - 8);
 
             panel.css({ top: topPos + 'px', left: leftPos + 'px', visibility: 'visible', display: 'none' });
             panel.stop(true, true).show();
@@ -1074,7 +1072,7 @@
         $(document).on('focus click', '.info-trigger', function() { $(this).trigger('mouseenter'); });
         $(document).on('keydown', '.info-trigger', function(e) {
             if (e.key === 'Escape') { $('#sys-manual-panel').hide(); $(this).blur(); }
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('mouseenter'); }
+            if ((e.key === 'Enter' || e.key === ' ') && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $(this).trigger('mouseenter'); }
         });
 
         const isSamEnabled = {{ is_sam_enabled | tojson }};
@@ -2181,7 +2179,7 @@
             keyBindingTargetClass = className;
             const currentKey = getKeyForClass(className);
             $('#keybind-target-class-badge').text(className);
-            $('#keybind-live-display').text(currentKey ? currentKey.toUpperCase() : '?').css('color', '#ffffff');
+            $('#keybind-live-display').text(currentKey ? currentKey.toUpperCase() : '?').css('color', 'var(--text-main)');
             $('#keybind-modal').show();
         }
         window.triggerKeybindPrompt = triggerKeybindPrompt;
@@ -2269,8 +2267,11 @@
         const toastQueue = [];
         let toastShowing = false;
         function showToast(message, duration = 3000) {
-            if (typeof duration === 'string') duration = (duration === 'danger' || duration === 'error') ? 5000 : 3000;
+            if (typeof duration === 'string') duration = (duration === 'danger' || duration === 'error') ? 4000 : 3000;
             if (!isFinite(duration) || duration <= 0) duration = 3000;
+            duration = Math.max(1200, Math.min(4000, duration));
+            if (toastQueue.some(t => t.message === message)) return;
+            if (toastQueue.length >= 4) toastQueue.shift();
             toastQueue.push({message, duration});
             if (toastShowing) return;
             const next = () => {
@@ -2830,7 +2831,7 @@
             }
 
             $('body').append(popup);
-            popup.css({ top: `${clickY + 5}px`, left: `${clickX + 5}px` });
+            popup.css({ top: `${Math.max(56, Math.min(clickY + 8, window.innerHeight - 248))}px`, left: `${Math.max(8, Math.min(clickX + 8, window.innerWidth - 228))}px` }); popup.attr('tabindex','-1').focus();
 
             popup.on('click', 'button', function() {
                 const selectedLabel = $(this).data('label');
@@ -2859,7 +2860,12 @@
                 popup.remove(); redrawStaticCanvas();
             });
 
-            setTimeout(() => { $(document).one('mousedown', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) { window.tempLamPolygon = null; window.tempLamHoles = null; popup.remove(); redrawStaticCanvas(); } }); }, 100);
+            setTimeout(() => {
+                const closeLam = function() { window.tempLamPolygon = null; window.tempLamHoles = null; popup.remove(); redrawStaticCanvas(); $(document).off('mousedown.lamPopup keydown.lamPopup'); };
+                $(document).off('mousedown.lamPopup keydown.lamPopup')
+                    .on('mousedown.lamPopup', function(e) { if (!$(e.target).closest('#lam-suggestion-popup').length) closeLam(); })
+                    .on('keydown.lamPopup', function(e) { if (e.key === 'Escape' && !e.isComposing) closeLam(); });
+            }, 100);
         }
 
         frameImage.onload = function() {
@@ -4033,6 +4039,7 @@
         $('#finish-interactive-btn').on('click', clearInteractiveSession);
 
         $(document).on("keydown", async function(e) {
+            if (e.isComposing || e.keyCode === 229) return;
             if (keyBindingTargetClass) {
                 e.preventDefault();
                 e.stopPropagation();

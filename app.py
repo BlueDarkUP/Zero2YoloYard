@@ -337,6 +337,29 @@ def inject_user_context():
     return {'current_user': user}
 
 
+def _wants_json_error():
+    return request.path.startswith('/api/') or request.path.startswith('/media/') or 'application/json' in (request.headers.get('Accept') or '')
+
+
+@app.errorhandler(403)
+@app.errorhandler(404)
+@app.errorhandler(500)
+def handle_http_error(error):
+    code = getattr(error, 'code', 500) or 500
+    titles = {403: 'Forbidden', 404: 'Not Found', 500: 'Server Error'}
+    messages = {
+        403: 'You do not have permission to access this page.',
+        404: 'The requested page or resource could not be found.',
+        500: 'An unexpected server error occurred. Please retry; if it persists, check the server log.',
+    }
+    message = str(getattr(error, 'description', '') or messages.get(code, 'Request failed.'))[:240]
+    if code == 500 and (not message or message.startswith('The server encountered')):
+        message = messages[500]
+    if _wants_json_error():
+        return jsonify({'success': False, 'error': titles.get(code, 'Error'), 'message': message}), code
+    return render_template('error.html', code=code, title=titles.get(code, 'Error'), message=message), code
+
+
 with app.app_context():
     try:
         database.init_db()

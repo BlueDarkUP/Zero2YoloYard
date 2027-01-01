@@ -12,7 +12,7 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter, partition_dataset_frames
+from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -110,7 +110,7 @@ def process_semantic_frame_worker(args):
             else f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
         )
 
-        dst_img_path = os.path.join(target_img_dir, base_filename + '.jpg')
+        dst_img_path = os.path.join(target_img_dir, base_filename + export_image_extension())
         dst_mask_path = os.path.join(target_mask_dir, base_filename + '.png')
 
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
@@ -160,7 +160,7 @@ def process_semantic_frame_worker(args):
             image_aug = image
             mask_aug = mask
 
-        cv2.imwrite(dst_img_path, image_aug)
+        write_export_image(dst_img_path, image_aug)
         cv2.imwrite(dst_mask_path, mask_aug)
         return dst_img_path
 

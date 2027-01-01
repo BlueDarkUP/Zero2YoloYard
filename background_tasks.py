@@ -1283,7 +1283,8 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                     test_percent=test_percent,
                     augmentation_options=augmentation_options,
                     export_options=export_options,
-                    multilabel_strategy=export_options.get('multilabel_strategy', 'first')
+                    multilabel_strategy=export_options.get('multilabel_strategy', 'first'),
+                    export_image_format=(export_options.get('export_image_format') or settings_manager.load_settings().get('export_image_format', 'jpg'))
                 )
             finally:
                 export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
