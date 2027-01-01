@@ -89,7 +89,7 @@ class MultiShapeAnnotator {
         const cls = this.getSelectedClass();
         if (!cls) {
             if (typeof window.showToast === 'function') window.showToast('Select a class in the left panel first.', 2500);
-            else alert('Select a class in the left panel first.');
+            else window.sysAlert('Select a class in the left panel first.', 'warning');
             return null;
         }
         return cls;

@@ -1087,6 +1087,21 @@ html.modal-active-anim #mainTabs {
     padding: 0.85rem 1.5rem; 
 }
 
+
+/* Unified custom dialogs (replace native alert/confirm/prompt) */
+.modal-dialog { max-width: 440px; margin: 1.75rem auto; }
+.modal-content { border-radius: 14px; }
+.modal-header { padding: 1.1rem 1.5rem 0.9rem; align-items: center; }
+.modal-header .modal-title { font-size: 0.98rem; font-weight: 600; letter-spacing: 0.01em; }
+.modal-header .close { padding: 0.4rem 0.6rem; margin: -0.4rem -0.6rem -0.4rem auto; opacity: 0.65; text-shadow: none; color: var(--text-main); }
+.modal-header .close:hover { opacity: 1; }
+.modal-body { padding: 1.25rem 1.5rem; line-height: 1.65; }
+.modal-footer { padding: 0.9rem 1.5rem 1.25rem; gap: 0.6rem; flex-wrap: wrap; }
+.modal-footer .btn { min-width: 96px; padding: 0.42rem 1rem; border-radius: 8px; }
+.modal-footer .btn + .btn { margin-left: 0; }
+.modal-backdrop.show { opacity: 0.55; }
+#sysConfirmModal .modal-dialog, #sysPromptModal .modal-dialog { max-width: 420px; }
+
 /* Universal Toast Reset (Prevents Bootstrap flex-basis: 350px column stretching) */
 .toast {
     flex-basis: auto !important;

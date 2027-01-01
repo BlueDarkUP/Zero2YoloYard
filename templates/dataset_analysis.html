@@ -665,13 +665,13 @@ $(document).ready(function() {
     });
 
     // Save & Recompile Dataset
-    $('#btn-apply-and-regenerate').on('click', function() {
+    $('#btn-apply-and-regenerate').on('click', async function() {
         if (!analysisLoaded) { window.sysAlert('Data not loaded yet; regenerate blocked.', 'error'); return; }
         const $btn = $(this);
         const augOptions = getAugmentationOptions(false);
         const total = fullGalleryData.length;
         const factor = augOptions.enabled ? (augOptions.multiply_factor || 1) : 1;
-        if (!window.confirm('Save augmentation settings and regenerate? Source frames: ' + total + ', multiply: x' + factor + ', approx. ' + (total * factor) + ' images (overwrites previous zip).' + (augOptions.enabled ? '' : ' (augmentation currently disabled)'))) {
+        if (!(await window.z2yConfirm('Save augmentation settings and regenerate? Source frames: ' + total + ', multiply: x' + factor + ', approx. ' + (total * factor) + ' images (overwrites previous zip).' + (augOptions.enabled ? '' : ' (augmentation currently disabled)')))) {
             return;
         }
         $('#btn-save-aug-config').prop('disabled', true);

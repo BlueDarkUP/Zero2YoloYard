@@ -2547,7 +2547,7 @@
             if (!taskUuid) return;
             if (decision === 'REJECTED' && !notes) { window.sysAlert('Feedback is required when rejecting.', 'warning'); $('#review-notes-input').focus(); return; }
             if (decision === 'APPROVED' && /Missing boxes|Needs rework|Wrong class/i.test(notes)) {
-                if (!window.confirm('Notes contain negative keywords. Approve anyway?')) return;
+                if (!(await window.z2yConfirm('Notes contain negative keywords. Approve anyway?'))) return;
             }
             const $btns = $('#reviewDecisionModal button'); $btns.prop('disabled', true);
 
@@ -2691,7 +2691,7 @@
             }
             if (isNaN(_sf) || isNaN(_ef) || _sf < 0 || _ef < _sf) { window.sysAlert('Invalid frame range: require end >= start >= 0.', 'warning'); return; }
             if ($('#qa-new-annotator-select').val() === $('#qa-new-reviewer-select').val()
-                && !window.confirm('Annotator and reviewer are the same user. Continue?')) return;
+                && !(await window.z2yConfirm('Annotator and reviewer are the same user. Continue?'))) return;
             const $submitBtn = $(this).find('[type=submit]'); $submitBtn.prop('disabled', true);
             const payload = {
                 video_uuid: $('#qa-new-video-select').val(),
@@ -2805,7 +2805,7 @@
 
         $('#create-user-form').on('submit', async function(e) {
             e.preventDefault();
-            if ($('#new-user-role').val() === 'admin' && !window.confirm('This creates an Administrator with full permissions. Continue?')) return;
+            if ($('#new-user-role').val() === 'admin' && !(await window.z2yConfirm('This creates an Administrator with full permissions. Continue?'))) return;
             const $b = $(this).find('[type=submit]'); $b.prop('disabled', true);
             setTimeout(() => $b.prop('disabled', false), 3000);
             const payload = {
@@ -2937,7 +2937,7 @@
             if (!user) return;
             const nextStatus = !user.is_active;
             const actionName = nextStatus ? 'activate' : 'deactivate';
-            if (!confirm(`Confirm ${actionName} @${user.username}?`)) return;
+            if (!(await window.z2yConfirm(`Confirm ${actionName} @${user.username}?`))) return;
             try {
                 const resp = await fetch(`/api/users/${userId}`, {
                     method: 'PUT',
@@ -2959,7 +2959,7 @@
         window.deleteUserAccount = async function(userId) {
             const user = allTeamUsers.find(u => u.user_id === userId);
             if (!user) return;
-            if (!confirm(`Delete user @${user.username}? This cannot be undone.`)) return;
+            if (!(await window.z2yConfirm(`Delete user @${user.username}? This cannot be undone.`))) return;
             try {
                 const resp = await fetch(`/api/users/${userId}`, {
                     method: 'DELETE'
@@ -3770,8 +3770,8 @@
         }
 
         // Export settings.json
-        $('#btn-export-settings').on('click', function() {
-            if (settingsDirty && !window.confirm('You have unsaved changes; export includes only saved server settings. Continue?')) return;
+        $('#btn-export-settings').on('click', async function() {
+            if (settingsDirty && !(await window.z2yConfirm('You have unsaved changes; export includes only saved server settings. Continue?'))) return;
             fetch('/api/settings/export').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
                 .then(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'settings.json'; a.click(); URL.revokeObjectURL(a.href); window.sysAlert('Settings exported.', 'success'); })
                 .catch(err => window.sysAlert('Export failed: ' + err.message, 'error'));
@@ -4127,12 +4127,12 @@
         });
 
         let activePolls = {};
-        $(document).on('click', '.btn-download-model', function() {
+        $(document).on('click', '.btn-download-model', async function() {
             const btn = $(this);
             const modelId = btn.data('id');
             if (btn.prop('disabled')) return;
             const sizeTxt = btn.closest('tr').find('td').eq(3).text().trim();
-            if (!window.confirm('Download model ' + modelId + (sizeTxt && sizeTxt !== '--' ? ' (' + sizeTxt + ')' : '') + '?')) return;
+            if (!(await window.z2yConfirm('Download model ' + modelId + (sizeTxt && sizeTxt !== '--' ? ' (' + sizeTxt + ')' : '') + '?'))) return;
             const useMirror = $('#use-mirror-switch').is(':checked');
             
             btn.prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>STARTING...');
@@ -4400,13 +4400,13 @@
             $(this).next('.custom-file-label').text(name);
         });
 
-        $('#import-annotations-form').on('submit', function (e) {
+        $('#import-annotations-form').on('submit', async function (e) {
             e.preventDefault();
             const _archive0 = $('#import-archive')[0].files[0];
             const _path0 = $('#import-source-path').val().trim();
             if (_archive0 && _path0) { window.sysAlert('Provide either a ZIP file or a server path, not both.', 'warning'); return; }
             if (!_archive0 && !_path0) { window.sysAlert('Select a ZIP file or enter a server path.', 'warning'); return; }
-            if ($('#import-merge-mode').val() === 'replace' && !window.confirm('REPLACE will overwrite existing annotations. Continue?')) return;
+            if ($('#import-merge-mode').val() === 'replace' && !(await window.z2yConfirm('REPLACE will overwrite existing annotations. Continue?'))) return;
             const $btn = $(this).find('button[type="submit"]');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span>IMPORTING...');
             $('#import-job-status').empty();
@@ -4511,12 +4511,12 @@
             const n = ($(this).val() || []).length;
             $('#backup-video-count').text(n ? ' (' + n + ' selected)' : ' (none = all)');
         });
-        $('#btn-create-backup').on('click', function () {
+        $('#btn-create-backup').on('click', async function () {
             const scope = $('#backup-scope').val();
             if (scope === 'task' && !$('#backup-task-uuid').val().trim()) { window.sysAlert('Task UUID is required for TASK scope.', 'warning'); return; }
             if (scope === 'project' && !($('#backup-videos').val() || []).length
-                && !window.confirm('No videos selected — this will back up all videos. Continue?')) return;
-            if (scope === 'workspace' && !window.confirm('WORKSPACE backup includes all data (users/settings). Continue?')) return;
+                && !(await window.z2yConfirm('No videos selected — this will back up all videos. Continue?'))) return;
+            if (scope === 'workspace' && !(await window.z2yConfirm('WORKSPACE backup includes all data (users/settings). Continue?'))) return;
             const $btn = $(this).prop('disabled', true);
             const payload = {
                 scope: scope,

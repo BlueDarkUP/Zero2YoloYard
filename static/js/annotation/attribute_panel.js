@@ -216,8 +216,8 @@
             });
         });
 
-        delBtn.off('click').on('click', function () {
-            if (!window.confirm('Delete selected object? (Ctrl+Z to undo)')) return;
+        delBtn.off('click').on('click', async function () {
+            if (!(await window.z2yConfirm('Delete selected object? (Ctrl+Z to undo)'))) return;
             const core = getCore(); if (!core) return;
             const idx = core.annotations.objects.findIndex(o => o.id === core.selectedObjectId);
             if (idx >= 0) core.annotations.objects.splice(idx, 1);

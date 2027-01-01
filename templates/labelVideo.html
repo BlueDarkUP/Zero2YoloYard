@@ -648,8 +648,8 @@
                 </div>
                 <div class="d-flex align-items-center" style="gap: 6px; flex-shrink: 0;">
                     <label class="sr-only" for="conflict-history-select">Saved edit versions</label><select id="conflict-history-select" class="form-select form-select-sm bg-dark text-light border-secondary" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
-                    <button type="button" class="btn btn-xs btn-warning" onclick="if(window.annotationCore && confirm('Restore your local edits? This overwrites the server version and discards other saved versions.')) window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null)">Restore My Edits</button>
-                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="if(window.annotationCore && confirm('Keep server version? Your local edits will be discarded.')) window.annotationCore.dismissConflict()">Keep Server</button>
+                    <button type="button" class="btn btn-xs btn-warning" onclick="if(window.annotationCore) window.z2yConfirm('Restore your local edits? This overwrites the server version and discards other saved versions.').then(function(ok){ if(ok) window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null); })">Restore My Edits</button>
+                    <button type="button" class="btn btn-xs btn-outline-secondary" onclick="if(window.annotationCore) window.z2yConfirm('Keep server version? Your local edits will be discarded.').then(function(ok){ if(ok) window.annotationCore.dismissConflict(); })">Keep Server</button>
                 </div>
             </div>
             <div id="interpolation-banner" class="position-absolute" style="top: 20px; z-index: 100; min-width: 320px; display: none;">
@@ -1190,7 +1190,7 @@
             if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#clip-add-class-btn').click(); }
         });
 
-        $('#clip-run-zeroshot-btn').on('click', function() {
+        $('#clip-run-zeroshot-btn').on('click', async function() {
             const candidateClasses = [];
             $('.clip-class-check:checked').each(function() {
                 candidateClasses.push($(this).val());
@@ -1205,7 +1205,7 @@
             if (!modelName) { window.sysAlert('CLIP model is not loaded.', 'error'); return; }
             const promptTemplate = $('#clip-prompt-template').val() || 'a photo of a {}';
             if (!promptTemplate.includes('{}')) { window.sysAlert('Prompt template must contain the {} placeholder.', 'warning'); return; }
-            if (!window.confirm('Write CLIP pre-annotations to ' + ($('#clip-unlabeled-only').is(':checked') ? 'unlabeled frames' : 'ALL frames (may overwrite existing labels)') + '?')) return;
+            if (!(await window.z2yConfirm('Write CLIP pre-annotations to ' + ($('#clip-unlabeled-only').is(':checked') ? 'unlabeled frames' : 'ALL frames (may overwrite existing labels)') + '?'))) return;
             const confThreshold = parseFloat($('#clip-conf-threshold').val() || 0.40);
             const unlabeledOnly = $('#clip-unlabeled-only').is(':checked');
 
@@ -1381,7 +1381,7 @@
                 clusterCard.data('images', images);
             });
 
-            $('.btn-apply-cluster-tag').on('click', function() {
+            $('.btn-apply-cluster-tag').on('click', async function() {
                 const $btn = $(this);
                 const card = $(this).closest('.card');
                 const tagName = card.find('.cluster-tag-select').val();
@@ -1390,7 +1390,7 @@
                     window.sysAlert('Select a class first (create one in the sidebar if none exist).', 'warning');
                     return;
                 }
-                if (!window.confirm('Batch tag ' + images.length + ' images in this cluster as [' + tagName + ']?')) return;
+                if (!(await window.z2yConfirm('Batch tag ' + images.length + ' images in this cluster as [' + tagName + ']?'))) return;
                 $btn.prop('disabled', true);
 
                 $.ajax({
@@ -1431,11 +1431,11 @@
                 });
             });
 
-            $('.btn-flag-cluster-ambiguous').on('click', function() {
+            $('.btn-flag-cluster-ambiguous').on('click', async function() {
                 const $btn = $(this);
                 const card = $(this).closest('.card');
                 const images = card.data('images');
-                if (!window.confirm('Flag ' + images.length + ' images in this cluster as ambiguous?')) return;
+                if (!(await window.z2yConfirm('Flag ' + images.length + ' images in this cluster as ambiguous?'))) return;
                 $btn.prop('disabled', true);
 
                 $.ajax({
@@ -2812,11 +2812,11 @@
                 frameSlider.val(v).trigger('input');
             }
         });
-        frameSlider.on("input", function() {
+        frameSlider.on("input", async function() {
             const newFrameNumber = parseInt($(this).val());
             if (newFrameNumber === currentEditingFrame) return;
             if (!settings.autosave_enabled && window.__z2yDirty) {
-                if (!window.confirm('Current frame has unsaved changes that will be lost. Switch frame anyway?')) {
+                if (!(await window.z2yConfirm('Current frame has unsaved changes that will be lost. Switch frame anyway?'))) {
                     $(this).val(currentEditingFrame); return;
                 }
                 window.__z2yDirty = false;
@@ -3458,11 +3458,11 @@
                     text_prompt: promptText,
                     confidence: currentConf
                 }),
-                success: function(res) {
+                success: async function(res) {
                     if (res.success) {
                         const detectedCount = res.results.length;
                         if (detectedCount > 0) {
-                            if (!window.confirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?')) return;
+                            if (!(await window.z2yConfirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?'))) return;
                             showToast(`Found ${detectedCount} instances of "${promptText}".`, 3000);
                             let safeClassName = promptText;
                             if (!availableClasses.includes(safeClassName)) {
@@ -3637,9 +3637,9 @@
             }
         });
 
-        $('#exit-track-mode-btn').on('click', function() {
+        $('#exit-track-mode-btn').on('click', async function() {
             const n = Object.keys(trackedBboxCache || {}).length;
-            if (n > 0 && !window.confirm('Exiting will discard ' + n + ' unsaved tracked frame(s). Continue?')) return;
+            if (n > 0 && !(await window.z2yConfirm('Exiting will discard ' + n + ' unsaved tracked frame(s). Continue?'))) return;
             if (sam2TrackerUuid) $.ajax({ url: "/stopSam2Tracking", type: "POST", contentType: "application/json", data: JSON.stringify({ tracker_uuid: sam2TrackerUuid }) });
             exitReviewMode();
         });
@@ -3732,7 +3732,7 @@
             });
         });
 
-        $('#bbox-list').on('click', '.interpolate-btn', function(e) {
+        $('#bbox-list').on('click', '.interpolate-btn', async function(e) {
             e.stopPropagation();
             const clickedBox = bboxes[parseInt($(this).closest('li').data('index'))];
             const currentFrame = parseInt(frameSlider.val());
@@ -3745,7 +3745,7 @@
                 $('#interpolation-banner').slideDown(); showToast(`Keyframe 1 set. Move to target frame.`, 5000);
             } else if (interpolationState.objectId === clickedBox.id) {
                 if (currentFrame === interpolationState.startFrameData.frame_number) { showToast("Move to different frame.", 3000); return; }
-                if (!window.confirm('Interpolate frames ' + interpolationState.startFrameData.frame_number + ' -> ' + currentFrame + '? Intermediate frames will be overwritten.')) return;
+                if (!(await window.z2yConfirm('Interpolate frames ' + interpolationState.startFrameData.frame_number + ' -> ' + currentFrame + '? Intermediate frames will be overwritten.'))) return;
                 const endFrameData = { frame_number: currentFrame, bbox: JSON.parse(JSON.stringify(clickedBox)) };
                 const $btn = $(this); $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span>');
 
@@ -3867,11 +3867,11 @@
             redrawStaticCanvas();
         });
 
-        $('#accept-all-suggestions-btn').on('click', function() {
+        $('#accept-all-suggestions-btn').on('click', async function() {
             if (suggestionBboxes.length === 0) { showToast('No pending suggestions.', 2000); return; }
             const threshold = parseFloat($('#suggestion-threshold').val());
             const nAbove = suggestionBboxes.filter(x => x.score >= threshold).length;
-            if (!window.confirm('Accept ' + nAbove + ' / ' + suggestionBboxes.length + ' suggestions above threshold ' + threshold + '?')) return;
+            if (!(await window.z2yConfirm('Accept ' + nAbove + ' / ' + suggestionBboxes.length + ' suggestions above threshold ' + threshold + '?'))) return;
             let acceptedCount = 0; const remainingSuggestions = [];
 
             if ("{{ video_entity.annotation_type }}" !== "detection") {
@@ -3957,7 +3957,7 @@
 
         $('#finish-interactive-btn').on('click', clearInteractiveSession);
 
-        $(document).on("keydown", function(e) {
+        $(document).on("keydown", async function(e) {
             if (keyBindingTargetClass) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3974,7 +3974,7 @@
                     if (RESERVED.includes(newKey)) { window.sysAlert('Key [' + newKey.toUpperCase() + '] is reserved and cannot be bound.', 'warning'); return; }
                     let conflict = null;
                     Object.keys(customKeybindings).forEach(k => { if (customKeybindings[k] === newKey && k !== cls) conflict = k; });
-                    if (conflict && !window.confirm('Key [' + newKey.toUpperCase() + '] is bound to [' + conflict + ']. Rebind?')) return;
+                    if (conflict && !(await window.z2yConfirm('Key [' + newKey.toUpperCase() + '] is bound to [' + conflict + ']. Rebind?'))) return;
                     Object.keys(customKeybindings).forEach(k => {
                         if (customKeybindings[k] === newKey) delete customKeybindings[k];
                     });
@@ -4462,7 +4462,7 @@
         const minF = parseInt(slider.attr('min') || 0);
         const maxF = parseInt(slider.attr('max') || 100);
 
-        if (!window.confirm(`Auto-interpolate all gaps between frames ${minF}-${maxF}? Gap frames will be written.`)) {
+        if (!(await window.z2yConfirm(`Auto-interpolate all gaps between frames ${minF}-${maxF}? Gap frames will be written.`))) {
             return;
         }
 
@@ -4524,8 +4524,8 @@
 
     async function submitCurrentTaskForQa() {
         const taskUuid = "{{ task_entity.task_uuid }}";
-        if (window.__z2yDirty && !window.confirm("Current frame has unsaved changes. Submit anyway?")) return;
-        const notes = prompt("QA submission notes (optional):", "");
+        if (window.__z2yDirty && !(await window.z2yConfirm("Current frame has unsaved changes. Submit anyway?"))) return;
+        const notes = await window.z2yPrompt("QA submission notes (optional):", "");
         if (notes === null) return;
 
         try {
@@ -4555,11 +4555,11 @@
         }
         let notes = "";
         if (decision === 'REJECTED') {
-            notes = prompt("Rejection reason (required):", "");
+            notes = await window.z2yPrompt("Rejection reason (required):", "");
             if (notes !== null && !notes.trim()) { window.sysAlert("Rejection reason is required.", "warning"); return; }
             if (notes === null) return;
         } else {
-            notes = prompt("Approval notes (optional):", "");
+            notes = await window.z2yPrompt("Approval notes (optional):", "");
             if (notes === null) return;
         }
 

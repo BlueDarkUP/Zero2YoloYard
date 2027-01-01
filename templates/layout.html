@@ -650,13 +650,15 @@
     <div class="modal fade scale-in" id="sysConfirmModal" tabindex="-1" role="dialog">
         <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
             <div class="modal-content">
-                <div class="modal-body text-center pt-4 pb-3">
-                    <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 2rem;"></i>
-                    <p id="sysConfirmMessage" class="mt-3 font-weight-medium text-main small"></p>
+                <div class="modal-body text-center" style="padding: 1.75rem 1.75rem 0.5rem;">
+                    <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);">
+                        <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.45rem;line-height:1;"></i>
+                    </span>
+                    <p id="sysConfirmMessage" class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:0.92rem;line-height:1.65;white-space:pre-line;word-break:break-word;"></p>
                 </div>
-                <div class="modal-footer border-0 justify-content-center pb-4 pt-0">
-                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal" id="sysConfirmCancelBtn">Cancel</button>
-                    <button type="button" class="btn btn-sm btn-danger px-3" id="sysConfirmBtn">Confirm</button>
+                <div class="modal-footer border-0 justify-content-center" style="padding:1.1rem 1.75rem 1.6rem;gap:0.6rem;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal" id="sysConfirmCancelBtn" style="min-width:104px;padding:0.42rem 1rem;border-radius:8px;">Cancel</button>
+                    <button type="button" class="btn btn-sm btn-danger" id="sysConfirmBtn" style="min-width:104px;padding:0.42rem 1rem;border-radius:8px;">Confirm</button>
                 </div>
             </div>
         </div>
@@ -677,11 +679,11 @@
                     <p id="sysPromptMessage" class="text-muted small mb-2" style="font-size: 0.8rem;">
                         Enter text description:
                     </p>
-                    <input type="text" id="sysPromptInput" class="form-control form-control-sm tool-input mb-2" placeholder="e.g. 'a red plastic ball'...">
+                    <input type="text" id="sysPromptInput" class="form-control tool-input mb-2" style="border-radius:8px;padding:0.5rem 0.8rem;font-size:0.9rem;" placeholder="e.g. 'a red plastic ball'...">
                 </div>
-                <div class="modal-footer border-0 justify-content-end pb-3 pt-2 px-4">
-                    <button type="button" class="btn btn-sm btn-outline-secondary px-3" data-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-sm btn-primary font-weight-bold px-3" id="sysPromptBtn">Save</button>
+                <div class="modal-footer border-0 justify-content-end" style="padding:0.6rem 1.5rem 1.35rem;gap:0.6rem;">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-dismiss="modal" id="sysPromptCancelBtn" style="min-width:96px;padding:0.42rem 1rem;border-radius:8px;">Cancel</button>
+                    <button type="button" class="btn btn-sm btn-primary font-weight-bold" id="sysPromptBtn" style="min-width:96px;padding:0.42rem 1rem;border-radius:8px;">Save</button>
                 </div>
             </div>
         </div>
@@ -794,10 +796,12 @@
             window.sysAlert(message, type);
         };
         window.confirmSignOut = function(e) {
-            if (window.__z2yDirty && !window.confirm('Unsaved changes will be lost. Sign out anyway?')) {
-                e.preventDefault(); return false;
-            }
-            return true;
+            if (!window.__z2yDirty) return true;
+            e.preventDefault();
+            const href = (e.currentTarget && e.currentTarget.href) || '/api/auth/logout';
+            window.z2yConfirm('Unsaved changes will be lost. Sign out anyway?')
+                .then(function(ok) { if (ok) window.location.href = href; });
+            return false;
         };
 
         window.sysConfirm = function(message, callback, options) {
@@ -819,6 +823,15 @@
             $('#sysConfirmModal').off('hidden.bs.modal.sysconfirm').on('hidden.bs.modal.sysconfirm', function() {
                 if (!settled) { settled = true; if (options.onCancel) options.onCancel(); }
             });
+            const wrap = document.getElementById('sysConfirmIconWrap');
+            if (wrap) {
+                const c = level === 'danger' ? '239,68,68' : (level === 'warning' ? '245,158,11' : '56,189,248');
+                wrap.style.background = 'rgba(' + c + ',0.12)';
+                wrap.style.borderColor = 'rgba(' + c + ',0.3)';
+            }
+            $('#sysConfirmModal').off('keydown.sysconfirm').on('keydown.sysconfirm', function(e) {
+                if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $btn.click(); }
+            });
             $('#sysConfirmModal').modal('show');
             $('#sysConfirmModal').one('shown.bs.modal', function() { $btn.focus(); });
         };
@@ -829,12 +842,14 @@
             let defaultValue = "";
             let placeholder = "";
             let allowEmpty = false;
+            let onCancel = null;
             if (typeof options === 'object') {
                 title = options.title || title;
                 message = options.message || message;
                 defaultValue = options.defaultValue || "";
                 placeholder = options.placeholder || "";
                 allowEmpty = !!options.allowEmpty;
+                onCancel = options.onCancel || null;
             } else if (typeof options === 'string') {
                 title = options;
                 if (typeof arguments[1] === 'function') { callback = arguments[1]; }
@@ -851,10 +866,38 @@
                 $('#sysPromptModal').modal('hide');
                 if (callback) setTimeout(() => callback(val), 60);
             };
-            $('#sysPromptBtn').off('click').on('click', submit);
+            let promptSettled = false;
+            const origSubmit = submit;
+            $('#sysPromptModal').off('hidden.bs.modal.sysprompt').on('hidden.bs.modal.sysprompt', function() {
+                if (!promptSettled) { promptSettled = true; if (onCancel) onCancel(); }
+            });
+            $('#sysPromptBtn').off('click').on('click', function() { promptSettled = true; origSubmit(); });
             $('#sysPromptInput').off('keydown').on('keydown', function(e) {
                 if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
             });
+        };
+
+
+        // Promise wrappers replacing native alert/confirm/prompt everywhere.
+        window.z2yConfirm = function(message, options) {
+            return new Promise(function(resolve) {
+                options = Object.assign({}, options || {}, { onCancel: function() { resolve(false); } });
+                window.sysConfirm(message, function() { resolve(true); }, options);
+            });
+        };
+        window.z2yPrompt = function(message, defaultValue, options) {
+            return new Promise(function(resolve) {
+                window.sysPrompt(Object.assign({}, options || {}, {
+                    title: (options && options.title) || 'INPUT',
+                    message: message,
+                    defaultValue: defaultValue || '',
+                    allowEmpty: true,
+                    onCancel: function() { resolve(null); }
+                }), function(val) { resolve(val); });
+            });
+        };
+        window.z2yAlert = function(message, type) {
+            window.sysAlert(message, type || 'warning');
         };
 
         // ==================== SELF-SERVICE CHANGE PASSWORD ====================

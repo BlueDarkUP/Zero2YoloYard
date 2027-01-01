@@ -8,7 +8,7 @@
             <button id="btn-open-visual-clustering-side" class="btn btn-xs btn-outline-info mr-1" onclick="$('#btn-open-visual-clustering').click();">
                 <i class="bi bi-diagram-3"></i> Cluster
             </button>
-            <button id="btn-clear-classification" class="btn btn-xs btn-outline-danger" onclick="if(confirm('Clear classifications on this frame?') && window.annotationCore && window.annotationCore.annotator) window.annotationCore.annotator.clearClassification();">
+            <button id="btn-clear-classification" class="btn btn-xs btn-outline-danger" onclick="window.z2yConfirm('Clear classifications on this frame?').then(function(ok){ if(ok && window.annotationCore && window.annotationCore.annotator) window.annotationCore.annotator.clearClassification(); });">
                 <i class="bi bi-x-circle"></i> Clear
             </button>
         </div>

@@ -39,7 +39,7 @@ class SegmentationAnnotator {
                 if (typeof window.showToast === 'function') {
                     window.showToast("Select a polygon annotation first to add an interior hole.", 2500);
                 } else {
-                    alert("Select a polygon annotation first to add an interior hole.");
+                    window.sysAlert("Select a polygon annotation first to add an interior hole.", "warning");
                 }
                 return;
             }
@@ -310,7 +310,7 @@ class SegmentationAnnotator {
             if (typeof window.showToast === 'function') {
                 window.showToast("Please select a Class from the right sidebar first!", 3000);
             } else {
-                alert("Please select a Class from the right sidebar first!");
+                window.sysAlert("Please select a Class from the right sidebar first!", "warning");
             }
             return;
         }

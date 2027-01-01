@@ -198,7 +198,7 @@ class PoseAnnotator {
                 if (typeof window.showToast === 'function') {
                     window.showToast(warnMsg, 3500);
                 } else {
-                    alert(warnMsg);
+                    window.sysAlert(warnMsg, "warning");
                 }
                 return;
             }
@@ -253,7 +253,7 @@ class PoseAnnotator {
                         if (typeof window.showToast === 'function') {
                             window.showToast(warnMsg, 3500);
                         } else {
-                            alert(warnMsg);
+                            window.sysAlert(warnMsg, "warning");
                         }
                     }
                 },
@@ -263,13 +263,13 @@ class PoseAnnotator {
                     if (typeof window.showToast === 'function') {
                         window.showToast('⚠️ ' + msg, 3500);
                     } else {
-                        alert('⚠️ ' + msg);
+                        window.sysAlert(msg, 'warning');
                     }
                 }
             });
         });
 
-        $(document).off('click', '#btn-truelam-pose-dataset-batch').on('click', '#btn-truelam-pose-dataset-batch', function (e) {
+        $(document).off('click', '#btn-truelam-pose-dataset-batch').on('click', '#btn-truelam-pose-dataset-batch', async function (e) {
             if (e) { e.preventDefault(); e.stopPropagation(); }
 
             let cls = self.getSelectedClass();
@@ -289,12 +289,12 @@ class PoseAnnotator {
             if (!cls) {
                 const warnMsg = '⚠️ Please select a class or enter target text (e.g. person, dog)';
                 if (typeof window.showToast === 'function') window.showToast(warnMsg, 3500);
-                else alert(warnMsg);
+                else window.sysAlert(warnMsg, "warning");
                 return;
             }
 
             const promptToUse = customPrompt || cls;
-            if (!confirm(`🚀 Start SAM3 + GKDT Pose Auto-Labeling for full dataset?\n\nTarget Class: [${cls}]\nSearch Prompt: [${promptToUse}]\n\nPose skeletons will be automatically generated for all video frames in the background.`)) {
+            if (!(await window.z2yConfirm(`🚀 Start SAM3 + GKDT Pose Auto-Labeling for full dataset?\n\nTarget Class: [${cls}]\nSearch Prompt: [${promptToUse}]\n\nPose skeletons will be automatically generated for all video frames in the background.`))) {
                 return;
             }
 
@@ -322,12 +322,12 @@ class PoseAnnotator {
                         if (typeof window.showToast === 'function') {
                             window.showToast(`🚀 Dataset pose auto-labeling task started in background! (Class: ${cls})`, 4000);
                         } else {
-                            alert(`🚀 Dataset pose auto-labeling task started in background!`);
+                            window.sysAlert("Dataset pose auto-labeling task started in background.", "success");
                         }
                     } else {
                         const warnMsg = '⚠️ Failed to start dataset task: ' + (res.message || 'Unknown error');
                         if (typeof window.showToast === 'function') window.showToast(warnMsg, 3500);
-                        else alert(warnMsg);
+                        else window.sysAlert(warnMsg, "warning");
                     }
                 },
                 error: function(err) {
@@ -362,14 +362,14 @@ class PoseAnnotator {
             if (isNaN(startFrame) || isNaN(endFrame)) {
                 const msg = '⚠️ Please specify both Start Frame and End Frame for interpolation!';
                 if (typeof window.showToast === 'function') window.showToast(msg, 3000);
-                else alert(msg);
+                else window.sysAlert(msg, "warning");
                 return;
             }
 
             if (startFrame >= endFrame) {
                 const msg = '⚠️ End frame must be greater than start frame!';
                 if (typeof window.showToast === 'function') window.showToast(msg, 3000);
-                else alert(msg);
+                else window.sysAlert(msg, "warning");
                 return;
             }
 
@@ -404,20 +404,20 @@ class PoseAnnotator {
                                 if (typeof window.showToast === 'function') {
                                     window.showToast(`✨ ${res.message}`, 4000);
                                 } else {
-                                    alert(res.message);
+                                    window.sysAlert(res.message, "error");
                                 }
                                 self.core.fetchAnnotations();
                             } else {
                                 const err = res.message || 'Keypoint interpolation failed';
                                 if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
-                                else alert(err);
+                                else window.sysAlert(err, "error");
                             }
                         },
                         error: function (xhr) {
                             $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
                             const err = xhr.responseJSON?.message || 'Server timeout';
                             if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
-                            else alert(err);
+                            else window.sysAlert(err, "error");
                         }
                     });
                 },

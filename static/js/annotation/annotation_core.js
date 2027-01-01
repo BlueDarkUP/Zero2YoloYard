@@ -1053,7 +1053,7 @@ class AnnotationCore {
                         if (typeof window.showToast === 'function') {
                             window.showToast(msg + droppedOldestNote, 5000);
                         } else {
-                            alert(msg + droppedOldestNote);
+                            window.sysAlert(msg + droppedOldestNote, "error");
                         }
                         if (saveFrame === this.currentFrame) {
                             this.fetchAnnotations();
@@ -1072,7 +1072,7 @@ class AnnotationCore {
                         if (typeof window.showToast === 'function') {
                             window.showToast(errMsg, 5000);
                         } else {
-                            alert(errMsg);
+                            window.sysAlert(errMsg, "error");
                         }
                         lastResult = { success: false, status: res.status, ...(validObj ? data : {}) };
                         continue;
@@ -1136,7 +1136,7 @@ class AnnotationCore {
                     if (typeof window.showToast === 'function') {
                         window.showToast('❌ Annotation save failed! Check network or reload page.', 5000);
                     } else {
-                        alert('Annotation save failed, check network connection!');
+                        window.sysAlert('Annotation save failed, check network connection!', 'error');
                     }
                     lastResult = { success: false, error: err };
                 } finally {
