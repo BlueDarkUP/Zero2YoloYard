@@ -1120,8 +1120,11 @@ def store_video_frame_bboxes_text():
         frame_number = int(frame_num_raw)
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
+    raw_bt = data.get('bboxes_text')
+    if raw_bt is not None and not isinstance(raw_bt, str):
+        return jsonify({'success': False, 'message': 'Invalid bboxes_text: must be a string.'}), 400
     try:
-        bboxes_text = validate_bboxes_text(data.get('bboxes_text'))
+        bboxes_text = validate_bboxes_text(raw_bt)
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
 
@@ -1219,6 +1222,9 @@ def save_frame_annotations():
                 return jsonify({'success': False, 'message': "Invalid annotations_json: 'classifications' must be a list."}), 400
             if any(not isinstance(c, str) or not c.strip() for c in parsed_ann['classifications']):
                 return jsonify({'success': False, 'message': "Invalid annotations_json: every item in 'classifications' must be a non-empty string."}), 400
+            for c in parsed_ann['classifications']:
+                if c.strip().lower() in ('nan', '+nan', '-nan', 'inf', '+inf', '-inf', 'infinity', '+infinity', '-infinity', '1e999', '-1e999'):
+                    return jsonify({'success': False, 'message': f"Invalid classification label '{c}'."}), 400
         try:
             ann = AnnotationData.from_dict(parsed_ann)
             ann.sanitize_classifications()

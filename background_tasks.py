@@ -987,8 +987,8 @@ def start_tracking_task(video_uuid, tracker_uuid, tracker_name, scale, init_fram
         vid = cv2.VideoCapture(video_path)
         if not vid.isOpened(): raise IOError("Cannot open video file")
         vid.set(cv2.CAP_PROP_POS_FRAMES, init_frame_number)
-        session = {'status': 'RUNNING', 'current_frame': init_frame_number, 'bboxes_text': init_bboxes_text,
-                   'last_client_update': time.time(), 'stop_requested': False}
+        session = {'status': 'RUNNING', 'video_uuid': video_uuid, 'current_frame': init_frame_number,
+                   'bboxes_text': init_bboxes_text, 'last_client_update': time.time(), 'stop_requested': False}
         tracking_sessions[tracker_uuid] = session
         frame_number = init_frame_number
         trackers = None
@@ -1000,11 +1000,15 @@ def start_tracking_task(video_uuid, tracker_uuid, tracker_name, scale, init_fram
             if trackers is None or session['current_frame'] == frame_number:
                 from bbox_writer import parse_bboxes_text
                 bboxes, classes = parse_bboxes_text(session['bboxes_text'], scale)
-                tracker_fn = tracker_fns[tracker_name]
+                tkey = str(tracker_name or 'KCF').upper()
+                if tkey not in tracker_fns:
+                    tkey = next(iter(tracker_fns), 'MIL')
+                tracker_fn = tracker_fns[tkey]
                 trackers = []
                 for bbox in bboxes:
                     tracker = tracker_fn()
-                    tracker.init(frame, tuple(bbox))
+                    bx, by, bw, bh = [int(round(float(v))) for v in bbox[:4]]
+                    tracker.init(frame, (bx, by, max(1, bw), max(1, bh)))
                     trackers.append(tracker)
             new_bboxes = []
             for tracker in trackers:
@@ -1213,6 +1217,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         except ValueError:
             exporter = None
 
+        export_warnings = []
         if exporter is not None:
             exporter.export(
                 export_dir=dataset_dir,
@@ -1225,9 +1230,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 export_options=export_options,
                 multilabel_strategy=export_options.get('multilabel_strategy', 'first')
             )
+            export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
         else:
             # Format is provided by the industrial importer/exporter registry.
             import formats
+            fmt_exp = formats.get_exporter(export_format)
             formats.export_dataset(
                 export_format,
                 dataset_dir,
@@ -1241,6 +1248,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 attribute_schemas=attribute_schemas,
                 annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
             )
+            export_warnings.extend(getattr(fmt_exp, 'last_warnings', []) or [])
 
         database.update_dataset_status(dataset_uuid, status="PROCESSING", message="Creating ZIP archive...")
         zip_path_base = os.path.join(config.STORAGE_DIR, 'datasets', dataset_uuid)
@@ -1293,7 +1301,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
             logging.info(f"Auto-cleanup finished. Deleted {cleaned_count} unlabeled frame files to free up space.")
 
         logging.info(f"ZIP archive created at: {zip_path}")
-        database.update_dataset_status(dataset_uuid, status="READY", zip_path=zip_path, sorted_label_list=sorted_labels)
+        ready_msg = (
+            f"Completed with {len(export_warnings)} warning(s): {'; '.join(str(w) for w in export_warnings[:3])}"
+            if export_warnings else "Export completed."
+        )
+        database.update_dataset_status(dataset_uuid, status="READY", message=ready_msg, zip_path=zip_path, sorted_label_list=sorted_labels)
         logging.info(f"Dataset {dataset_uuid} task completed successfully.")
 
     except Exception as e:

@@ -1156,7 +1156,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "description": "Optional version tag for optimistic concurrency collision prevention."
+            "description": "Optimistic concurrency version tag (required unless force=True as admin)."
           },
           "force": {
             "type": "boolean",

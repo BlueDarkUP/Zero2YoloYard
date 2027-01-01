@@ -385,6 +385,9 @@ class AnnotationCore {
         const hadInFlightRestore = Boolean(
             st.status === 'saving' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution
         );
+        if (!st.conflictSnapshot && !hadInFlightRestore && st.status === 'clean') {
+            return;
+        }
         if (this._saveAbortControllers && this._saveAbortControllers.has(frameNum)) {
             try {
                 this._saveAbortControllers.get(frameNum).abort();
@@ -537,6 +540,12 @@ class AnnotationCore {
                 }
                 if (!Array.isArray(parsedAnn.objects) || !Array.isArray(parsedAnn.classifications)) {
                     throw new Error('Invalid annotations payload: objects and classifications arrays required');
+                }
+                if (parsedAnn.objects.some(o => !o || typeof o !== 'object' || Array.isArray(o))) {
+                    throw new Error('Invalid annotations payload: every object must be a plain object');
+                }
+                if (parsedAnn.classifications.some(c => typeof c !== 'string' || !c.trim())) {
+                    throw new Error('Invalid annotations payload: every classification must be a non-empty string');
                 }
                 this.annotations = parsedAnn;
                 this.currentVersion = data.version || (data.annotations && data.annotations._version) || 1;

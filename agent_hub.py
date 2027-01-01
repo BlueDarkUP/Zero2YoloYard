@@ -1727,6 +1727,9 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
+    if class_name not in database.get_all_class_labels():
+        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
+            raise ValueError(f"Class '{class_name}' not found.")
     process_all = bool(args.get("process_all_frames", True))
 
     if not video_uuids:
@@ -1736,6 +1739,9 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
+    if class_name not in database.get_all_class_labels():
+        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
+            raise ValueError(f"Class '{class_name}' not found.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -1786,6 +1792,9 @@ def handle_batch_apply_pose_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
+    if class_name not in database.get_all_class_labels():
+        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
+            raise ValueError(f"Class '{class_name}' not found.")
 
     task_uuid = str(uuid.uuid4())
     app_ctx = None
@@ -1969,6 +1978,8 @@ def handle_sam2_track_video(args: Dict[str, Any]) -> Dict[str, Any]:
     start_f = int(args.get("start_frame"))
     end_f = int(args.get("end_frame"))
     bboxes_text = args.get("init_bboxes_text")
+    if not v_uuid or not database.get_video_entity(v_uuid):
+        raise ValueError(f"Video '{v_uuid}' not found.")
 
     tracker_uuid = str(uuid.uuid4())
     threading.Thread(
@@ -2046,7 +2057,7 @@ def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="ag
             },
             "expected_version": {
                 "type": "integer",
-                "description": "Optional version tag for optimistic concurrency collision prevention."
+                "description": "Optimistic concurrency version tag (required unless force=True as admin)."
             },
             "force": {
                 "type": "boolean",
@@ -2532,6 +2543,8 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     points = args.get("points")
     holes = args.get("holes")
     keypoints = args.get("keypoints")
+    if bbox is None and points is None and keypoints is None:
+        raise ValueError("At least one geometry field (bbox, points, or keypoints) is required.")
     obj_id = args.get("object_id") or f"{obj_type}_{int(time.time()*1000)}_{uuid.uuid4().hex[:4]}"
 
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}

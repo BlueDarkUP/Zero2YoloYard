@@ -902,3 +902,62 @@ console.log(JSON.stringify({
             self.assertIn('12.00,14.00;18.00,20.00', xml_txt)
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
+
+    def test_2b8e5a8_feedback_cvat_json_kpt_bad_kpt_get_elements_sam2_bboxes_int(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        # 1. cvat_json exports keypoint as 'points' and skips bad keypoint without failing cvat_xml
+        import formats
+        from annotation_model import AnnotationData, AnnotationObject
+        out_dir = tempfile.mkdtemp(prefix='z2yy_cvat_json_kpt_')
+        try:
+            good_kp = AnnotationObject(id='k1', type='keypoint', label='person',
+                                       keypoints=[{'name': 'nose', 'x': 12, 'y': 14, 'v': 2}])
+            bad_kp = AnnotationObject(id='kbad', type='keypoint', label='person',
+                                      keypoints=[{'name': 'nose', 'x': 'bad', 'y': 14, 'v': 2}])
+            formats.export_dataset('cvat_json', out_dir, [{
+                'video_uuid': vu, 'frame_number': 0,
+                'annotations': AnnotationData(objects=[good_kp, bad_kp]), 'width': 128, 'height': 96,
+            }], ['person'])
+            with open(os.path.join(out_dir, 'annotations.json'), 'r', encoding='utf-8') as f:
+                cj = json.load(f)
+            self.assertEqual(len(cj['shapes']), 1)
+            self.assertEqual(cj['shapes'][0]['type'], 'points')
+
+            xml_dir = os.path.join(out_dir, 'xml')
+            formats.export_dataset('cvat_xml', xml_dir, [{
+                'video_uuid': vu, 'frame_number': 0,
+                'annotations': AnnotationData(objects=[good_kp, bad_kp]), 'width': 128, 'height': 96,
+            }], ['person'])
+            self.assertTrue(os.path.exists(os.path.join(xml_dir, 'annotations.xml')))
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+        # 2. agent sam2_track_video & batch_apply bogus checks
+        self.assertEqual(self._exec_agent('admin', 'z2yy_sam2_track_video', {
+            'video_uuid': 'no_such_vid', 'start_frame': 0, 'end_frame': 1, 'init_bboxes_text': '1,1,5,5,car'
+        }).status_code, 400)
+        self.assertEqual(self._exec_agent('admin', 'z2yy_batch_apply_class_to_videos', {
+            'class_name': 'no_such_cls_xyz', 'video_uuids': [vu]
+        }).status_code, 400)
+
+        # 3. bboxes_text int -> 400, classifications 'NaN' -> 400
+        self.assertEqual(self._post('/storeVideoFrameBboxesText', {
+            'video_uuid': vu, 'frame_number': 0, 'bboxes_text': 123, 'expected_version': 1
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {'objects': [], 'classifications': ['NaN']}
+        }, role='admin').status_code, 400)
+
+        # 4. GET bad object elements -> loaded=false in annotation_core.js
+        out = self._run_node_core_script("""
+sandbox.fetch = async () => ({
+  ok: true, status: 200,
+  json: async () => ({ success: true, version: 1, annotations: { objects: ['bad_elem'], classifications: [] } })
+});
+const core = new sandbox.AnnotationCore({ canvas: makeEl('canvas'), videoUuid: 'v1' });
+core.currentFrame = 0;
+await core.fetchAnnotations();
+console.log(JSON.stringify({ loaded: core._getFrameState(0).loaded }));
+""")
+        self.assertFalse(out['loaded'])

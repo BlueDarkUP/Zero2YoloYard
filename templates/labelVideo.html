@@ -1417,6 +1417,10 @@
                                 window.showToast(`❌ ${msg}`, 4000);
                             }
                         });
+                    },
+                    error: function(xhr) {
+                        const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Failed to fetch frame versions (HTTP ${xhr.status})`;
+                        window.showToast(`❌ ${msg}`, 4000);
                     }
                 });
             });
@@ -3527,16 +3531,21 @@
                 ? (window.annotationCore._getFrameState(startFrame).version || window.annotationCore.currentVersion || 1)
                 : (window.currentFrameVersion || 1);
             $.ajax({
-                url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json", async: false,
-                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer })
-            });
-
-            window.sysConfirm(`Start SAM2 tracking from frame ${startFrame} to ${userEndFrame}?`, function() {
-                $('#sam2-track-btn').prop("disabled", true);
-                setTrackingUiState(true);
-                trackedBboxCache = {};
-                trackedBboxCache[startFrame] = currentBboxes;
-                startTrackingSequence(startFrame, userEndFrame, currentBboxes);
+                url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
+                data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer }),
+                success: function() {
+                    window.sysConfirm(`Start SAM2 tracking from frame ${startFrame} to ${userEndFrame}?`, function() {
+                        $('#sam2-track-btn').prop("disabled", true);
+                        setTrackingUiState(true);
+                        trackedBboxCache = {};
+                        trackedBboxCache[startFrame] = currentBboxes;
+                        startTrackingSequence(startFrame, userEndFrame, currentBboxes);
+                    });
+                },
+                error: function(xhr) {
+                    const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Cannot save start frame (HTTP ${xhr.status})`;
+                    window.sysAlert(msg, 'error');
+                }
             });
         });
 

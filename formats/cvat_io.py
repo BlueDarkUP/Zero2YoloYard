@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import shutil
 import xml.etree.ElementTree as ET
@@ -589,10 +590,18 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
             return None
         elem.attrib["points"] = _points_to_str(pts[:8])
     elif obj.type == "keypoint" and obj.keypoints:
-        kpts = [
-            [float(kp.get("x", 0)), float(kp.get("y", 0))]
-            for kp in obj.keypoints if isinstance(kp, dict)
-        ]
+        kpts = []
+        for kp in obj.keypoints:
+            if not isinstance(kp, dict):
+                continue
+            try:
+                kx = float(kp.get("x"))
+                ky = float(kp.get("y"))
+                if not (math.isfinite(kx) and math.isfinite(ky)):
+                    return None
+                kpts.append([kx, ky])
+            except (TypeError, ValueError):
+                return None
         if not kpts:
             return None
         elem.attrib["points"] = _points_to_str(kpts)
@@ -823,7 +832,9 @@ class CvatJsonExporter(BaseFormatExporter):
 def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
     json_types = {"bbox": "rectangle", "polygon": "polygon", "polyline": "polyline",
                   "points": "points", "ellipse": "ellipse", "cuboid": "cuboid",
-                  "obb": "rotated_bbox"}
+                  "obb": "rotated_bbox", "keypoint": "points"}
+    if obj.type not in json_types:
+        return None
     payload = {
         "type": json_types.get(obj.type, TYPE_TO_TAG.get(obj.type, obj.type)),
         "label": obj.label,
@@ -851,6 +862,22 @@ def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
             payload["points"] = obj.points[:8]
         if not payload.get("cuboid") and not payload.get("points"):
             return None
+    elif obj.type == "keypoint" and obj.keypoints:
+        kpts = []
+        for kp in obj.keypoints:
+            if not isinstance(kp, dict):
+                continue
+            try:
+                kx = float(kp.get("x"))
+                ky = float(kp.get("y"))
+                if not (math.isfinite(kx) and math.isfinite(ky)):
+                    return None
+                kpts.append([kx, ky])
+            except (TypeError, ValueError):
+                return None
+        if not kpts:
+            return None
+        payload["points"] = kpts
     elif obj.points:
         payload["points"] = obj.points
     else:
