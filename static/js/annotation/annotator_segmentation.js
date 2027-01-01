@@ -818,6 +818,10 @@ class SegmentationAnnotator {
             ctx.fillStyle = (this.activeTool === 'brush') ? 'rgba(241, 245, 249, 0.12)' : 'rgba(239, 68, 68, 0.14)';
             ctx.fill();
             ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(this.hoverPoint.x, this.hoverPoint.y, this.px(2), 0, 2 * Math.PI);
+            ctx.fillStyle = (this.activeTool === 'brush') ? '#F1F5F9' : '#EF4444';
+            ctx.fill();
             ctx.restore();
         }
 
@@ -839,6 +843,8 @@ class SegmentationAnnotator {
         for (let obj of objects) {
             if (obj.type !== 'polygon' || !obj.polygon || obj.polygon.length < 3) continue;
             const isSelected = obj.id === selectedId;
+            const isHovered = obj.id === this.hoveredPolygonId;
+            const isDragging = isSelected && (this.isDraggingPolygon || this.draggedVertexTarget !== null);
             const classColor = this.getColorForClass(obj.label);
 
             ctx.beginPath();
@@ -860,13 +866,13 @@ class SegmentationAnnotator {
                 }
             }
 
-            ctx.fillStyle = this.core.colorWithAlpha(classColor, isSelected ? Math.min(0.55, this.core.maskOpacity) : this.core.fillAlphaForState('default'));
+            ctx.fillStyle = this.core.colorWithAlpha(classColor, isDragging ? Math.min(0.60, this.core.maskOpacity + 0.05) : (isSelected ? Math.min(0.55, this.core.maskOpacity) : (isHovered ? this.core.fillAlphaForState('hover') : this.core.fillAlphaForState('default'))));
             ctx.fill('evenodd');
 
             ctx.strokeStyle = isSelected ? '#ffffff' : classColor;
             const baseLw = (this.core && this.core.lineWidth) ? this.core.lineWidth : 2;
-            ctx.lineWidth = this.px(isSelected ? baseLw + 1 : baseLw);
-            ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : []);
+            ctx.lineWidth = this.px(isSelected ? baseLw + 1 : (isHovered ? baseLw + 0.5 : baseLw));
+            ctx.setLineDash(isDragging ? [this.px(4), this.px(3)] : (obj.occluded ? [this.px(6), this.px(4)] : []));
             ctx.stroke();
             ctx.setLineDash([]);
             if (obj.holes && obj.holes.length > 0) {
@@ -884,7 +890,7 @@ class SegmentationAnnotator {
                 });
                 ctx.restore();
             }
-            if (this.core.labelVisible(false, isSelected)) {
+            if (this.core.labelVisible(isHovered, isSelected)) {
                 const labelText = this.core.labelTextFor(obj);
                 const fontSize = Math.max(10, Math.round(this.px(11)));
                 ctx.save();

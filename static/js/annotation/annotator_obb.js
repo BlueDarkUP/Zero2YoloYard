@@ -588,6 +588,7 @@ class ObbAnnotator {
             if (obj.type !== 'obb' || !obj.points || obj.points.length < 4) return;
 
             const isSelected = obj.id === selectedObjectId;
+            const isDragging = isSelected && this.isInteracting;
             const corners = obj.points;
             const angleDeg = obj.angle_deg !== undefined ? obj.angle_deg : 0.0;
 
@@ -610,7 +611,7 @@ class ObbAnnotator {
                 ctx.strokeStyle = classColor;
                 ctx.lineWidth = this.px(baseLw);
             }
-            ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : []);
+            ctx.setLineDash(isDragging && this.selectedHandle !== 'rot' ? [this.px(4), this.px(3)] : (obj.occluded ? [this.px(6), this.px(4)] : []));
             ctx.fill();
             ctx.stroke();
 
@@ -618,7 +619,7 @@ class ObbAnnotator {
             const geom = this.computeGeometryFromCorners(corners);
             if (geom) {
                 const rad = (angleDeg * Math.PI) / 180.0;
-                const axisLen = 0.5 * Math.max(geom.w, geom.h);
+                const axisLen = 0.5 * geom.w;
                 const x1 = geom.cx - axisLen * Math.cos(rad);
                 const y1 = geom.cy - axisLen * Math.sin(rad);
                 const x2 = geom.cx + axisLen * Math.cos(rad);

@@ -582,6 +582,7 @@ class AnnotationCore {
             st.conflictSnapshot = null;
             if (this._conflictSaves) this._conflictSaves.delete(frameNum);
             this._updateConflictUI();
+            this._syncSaveBadge();
             return;
         }
         const hadInFlightRestore = Boolean(
@@ -632,6 +633,7 @@ class AnnotationCore {
         if (this._failedSaves) this._failedSaves.delete(frameNum);
         if (this._conflictSaves) this._conflictSaves.delete(frameNum);
         this._updateConflictUI();
+        this._syncSaveBadge();
         if (hadInFlightRestore && typeof window.showToast === 'function') {
             window.showToast(`⚠️ Keep Server requested: aborting restore and reloading server version.`, 3500);
         }
@@ -807,6 +809,7 @@ class AnnotationCore {
                                 fromConflictResolution: false
                             };
                             st.status = 'failed';
+                        this._syncSaveBadge();
                         }
                     }
                     st.blockedEditJson = null; // preserved via canvas/dirtySnapshot above
@@ -924,6 +927,7 @@ class AnnotationCore {
                                 fromConflictResolution: false
                             };
                             st.status = 'failed';
+                        this._syncSaveBadge();
                         }
                     }
                     st.blockedEditJson = null; // preserved via canvas/dirtySnapshot above
@@ -1035,6 +1039,7 @@ class AnnotationCore {
         st.dirtySnapshot = snapshot;
         st.status = 'queued';
         st.lastError = null;
+        this._syncSaveBadge();
         this._failedSaves.delete(frameNum);
         this._pendingSaves.set(frameNum, snapshot);
         this._saveQueue.add(frameNum);
@@ -1059,6 +1064,7 @@ class AnnotationCore {
                     continue;
                 }
                 st.status = 'saving';
+                this._syncSaveBadge();
                 const expectedVersion = st.version ?? (this._frameVersions ? this._frameVersions.get(saveFrame) : undefined) ?? snapshot.expectedVersion;
                 const payload = {
                     video_uuid: this.videoUuid,
@@ -1130,6 +1136,7 @@ class AnnotationCore {
                         }
                         st.dirtySnapshot = null;
                         st.status = 'conflict';
+                        this._syncSaveBadge();
                         st.loaded = false;
                         // Canvas still shows the conflicted mine during reload;
                         // only edits diverging from it count as blocked edits.
@@ -1156,6 +1163,7 @@ class AnnotationCore {
                         const detail = (validObj && data.message) ? data.message : (parseErr ? 'Invalid JSON response from server' : (!versionAdvanced ? 'Server did not advance version' : 'Server error'));
                         const errMsg = `❌ Annotation save failed (HTTP ${res.status}): ${detail}`;
                         st.status = 'failed';
+                        this._syncSaveBadge();
                         st.lastError = errMsg;
                         this._failedSaves.set(saveFrame, st.dirtySnapshot || snapshot);
                         this._pendingSaves.delete(saveFrame);
@@ -1185,11 +1193,13 @@ class AnnotationCore {
                             st.dirtySnapshot.discardedConflictCount = snapshot.discardedConflictCount;
                         }
                         st.status = 'queued';
+                        this._syncSaveBadge();
                         this._pendingSaves.set(saveFrame, st.dirtySnapshot);
                         this._saveQueue.add(saveFrame);
                     } else {
                         st.dirtySnapshot = null;
                         st.status = 'clean';
+                        this._syncSaveBadge();
                         st.lastError = null;
                         this._pendingSaves.delete(saveFrame);
                         this._failedSaves.delete(saveFrame);
@@ -1220,6 +1230,7 @@ class AnnotationCore {
                     }
                     console.error('[AnnotationCore] 标注保存失败:', err);
                     st.status = 'failed';
+                        this._syncSaveBadge();
                     st.lastError = String(err);
                     this._failedSaves.set(saveFrame, st.dirtySnapshot || snapshot);
                     this._pendingSaves.delete(saveFrame);
@@ -1238,6 +1249,7 @@ class AnnotationCore {
             return lastResult;
         } finally {
             this._isSaving = false;
+            this._syncSaveBadge();
             this._savePumpPromise = null;
         }
     }
@@ -1402,8 +1414,8 @@ class AnnotationCore {
 
                     if (typeof window.hoveredPreviewIndex !== 'undefined' && window.hoveredPreviewIndex === index) {
                         this.ctx.strokeStyle = '#FACC15';
-                        this.ctx.lineWidth = this.screenToCanvasPx(2.5);
-                        this.ctx.fillStyle = 'rgba(250, 204, 21, 0.28)';
+                        this.ctx.lineWidth = this.screenToCanvasPx(3.0);
+                        this.ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
                     } else {
                         this.ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
                         this.ctx.lineWidth = this.screenToCanvasPx(2.0);

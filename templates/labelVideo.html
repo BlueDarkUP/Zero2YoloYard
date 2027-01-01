@@ -1802,6 +1802,9 @@
             });
         });
 
+        function setSaveBadge(cls, text) {
+            $('#save-state-badge').text(text).removeClass('badge-secondary badge-success badge-danger badge-warning badge-info').addClass(cls);
+        }
         function performSave(frameNum, bboxesString, isSilent = false) {
             if (isReviewMode) {
                 trackedBboxCache[frameNum] = bboxesString;
@@ -1809,20 +1812,23 @@
             } else {
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
                 const expVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : 1;
+                setSaveBadge('badge-info', 'Saving...');
+                $('#save-bboxes').prop('disabled', true);
                 $.ajax({
                     url: "/storeVideoFrameBboxesText",
                     type: "POST",
                     contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: parseInt(frameNum), bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
+                        $('#save-bboxes').prop('disabled', false);
                         if (!response.success) {
-                            $('#save-state-badge').text('Save failed').removeClass('badge-secondary badge-success').addClass('badge-danger');
+                            setSaveBadge('badge-danger', response.conflict ? 'Conflict v' + (response.current_version || expVer) : 'Save Failed');
                             window.sysAlert('Save failed: ' + (response.message || 'Rejected by server'), 'error');
                             return;
                         }
                         if (response.success) {
-                            $('#save-state-badge').text('Saved v' + (response.version || '')).removeClass('badge-secondary badge-danger').addClass('badge-success');
-                            window.__z2yDirty = false;
+                            setSaveBadge('badge-success', 'Saved v' + (response.version || ''));
+                            window.__z2yDirty = JSON.stringify(bboxes) !== bboxesString && parseInt(frameSlider.val()) === frameNum;
                             if (window.cachedFrames) {
                                 const fd = window.cachedFrames.find(f => f.frame_number == frameNum);
                                 if (fd && response.version) fd.version = response.version;
@@ -1846,7 +1852,8 @@
                         }
                     },
                     error: function(xhr) {
-                        $('#save-state-badge').text('Save failed').removeClass('badge-secondary badge-success').addClass('badge-danger');
+                        $('#save-bboxes').prop('disabled', false);
+                        setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + expVer : 'Save Failed');
                         window.sysAlert('Save failed (HTTP ' + xhr.status + '). Edits not saved; please retry.', 'error');
                     }
                 });
@@ -1915,8 +1922,8 @@
                 const startBox = interpolationState.startFrameData.bbox;
                 const x = startBox.x1 * scaleX, y = startBox.y1 * scaleY, w = (startBox.x2 - startBox.x1) * scaleX, h = (startBox.y2 - startBox.y1) * scaleY;
                 staticCtx.strokeStyle = getColor('interpolationGhost');
-                staticCtx.lineWidth = 2 / dpr;
-                staticCtx.setLineDash([4 / dpr, 4 / dpr]);
+                staticCtx.lineWidth = 2;
+                staticCtx.setLineDash([4, 4]);
                 staticCtx.strokeRect(x, y, w, h);
                 staticCtx.setLineDash([]);
             }
@@ -1927,22 +1934,22 @@
                 const isHoveredClass = (hoveredClass !== null && box.label === hoveredClass);
                 if (index === selectedBboxIndex) {
                     staticCtx.strokeStyle = '#fff';
-                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 1) / dpr;
+                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 1);
                     staticCtx.shadowColor = getColor('selectionShadow');
                     staticCtx.shadowBlur = 15 / dpr;
                 } else if (isHoveredClass) {
                     staticCtx.strokeStyle = '#fff';
-                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 0.5) / dpr;
+                    staticCtx.lineWidth = ((settings.canvas_line_width || 2) + 0.5);
                     staticCtx.shadowColor = color;
                     staticCtx.shadowBlur = 20 / dpr;
                 } else {
                     staticCtx.strokeStyle = color;
-                    staticCtx.lineWidth = (settings.canvas_line_width || 2) / dpr;
+                    staticCtx.lineWidth = (settings.canvas_line_width || 2);
                     staticCtx.shadowBlur = 0;
                 }
                 if (interpolationState.isActive && box.id === interpolationState.objectId) {
                     staticCtx.strokeStyle = getColor('interpolationConfirm');
-                    staticCtx.setLineDash([5 / dpr, 3 / dpr]);
+                    staticCtx.setLineDash([5, 3]);
                 }
                 const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
                 const maskAlpha = (settings.canvas_mask_opacity !== undefined && settings.canvas_mask_opacity !== null) ? settings.canvas_mask_opacity : 0.35;
@@ -1950,7 +1957,7 @@
                 staticCtx.globalAlpha = index === selectedBboxIndex ? maskAlpha * 0.55 : (isHoveredClass ? maskAlpha * 0.45 : maskAlpha * 0.25);
                 staticCtx.fillRect(x, y, w, h);
                 staticCtx.globalAlpha = 1.0;
-                if (box.occluded) staticCtx.setLineDash([6 / dpr, 4 / dpr]);
+                if (box.occluded) staticCtx.setLineDash([6, 4]);
                 staticCtx.strokeRect(x, y, w, h);
                 staticCtx.setLineDash([]);
                 staticCtx.shadowBlur = 0;
@@ -1958,15 +1965,15 @@
                 if (labelMode === 'always' || (labelMode === 'hover' && (index === selectedBboxIndex || isHoveredClass))) {
                     const labelText = box.label + (box.occluded ? ' [OCC]' : '');
                     staticCtx.fillStyle = index === selectedBboxIndex ? '#FFFFFF' : (interpolationState.isActive && box.id === interpolationState.objectId ? getColor('interpolationConfirm') : color);
-                    staticCtx.font = `600 ${11/dpr}px 'JetBrains Mono', monospace`;
+                    staticCtx.font = `600 ${11}px 'JetBrains Mono', monospace`;
                     const textWidth = staticCtx.measureText(labelText).width;
-                    const textHeight = 16 / dpr;
-                    staticCtx.fillRect(x, y - textHeight, textWidth + (10 / dpr), textHeight);
+                    const textHeight = 16;
+                    staticCtx.fillRect(x, y - textHeight, textWidth + 10, textHeight);
                     staticCtx.fillStyle = '#09090B';
-                    staticCtx.fillText(labelText, x + (5 / dpr), y - (3 / dpr));
+                    staticCtx.fillText(labelText, x + 5, y - 3);
                 }
                 if (index === selectedBboxIndex && !isInteractiveMode) {
-                    const handleSize = ((settings.canvas_point_radius || 4) * 2) / dpr;
+                    const handleSize = (settings.canvas_point_radius || 4) * 2;
                     const halfHandle = handleSize / 2;
                     const handles = {
                         'top-left': { x: x, y: y }, 'top-middle': { x: x + w / 2, y: y }, 'top-right': { x: x + w, y: y },
@@ -1978,7 +1985,7 @@
                         staticCtx.fillStyle = getColor('handleFill');
                         staticCtx.fillRect(pos.x - halfHandle, pos.y - halfHandle, handleSize, handleSize);
                         staticCtx.strokeStyle = getColor('handleStroke');
-                        staticCtx.lineWidth = 1.5 / dpr;
+                        staticCtx.lineWidth = 1.5;
                         staticCtx.strokeRect(pos.x - halfHandle, pos.y - halfHandle, handleSize, handleSize);
                     }
                 }
@@ -1988,7 +1995,7 @@
                  const threshold = parseFloat($('#suggestion-threshold').val());
                  staticCtx.strokeStyle = getColor('suggestionStroke');
                  staticCtx.fillStyle = getColor('suggestionFill');
-                 staticCtx.lineWidth = 1.5 / dpr;
+                 staticCtx.lineWidth = 1.5;
                  suggestionBboxes.forEach(sug => {
                     if (sug.score >= threshold) {
                         const box = sug.box;
@@ -2004,9 +2011,11 @@
                 interactivePreviewBboxes.forEach((res, index) => {
                     if (res.score >= threshold) {
                          const box = res.box;
-                         staticCtx.strokeStyle = getColor('suggestionStroke');
-                         staticCtx.lineWidth = 1 / dpr;
+                         staticCtx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+                         staticCtx.fillStyle = 'rgba(245, 158, 11, 0.15)';
+                         staticCtx.lineWidth = 2;
                          const x = box[0] * scaleX, y = box[1] * scaleY, w = (box[2] - box[0]) * scaleX, h = (box[3] - box[1]) * scaleY;
+                         staticCtx.fillRect(x,y,w,h);
                          staticCtx.strokeRect(x,y,w,h);
                     }
                 });
@@ -2014,9 +2023,14 @@
 
             if (isInteractiveMode) {
                  staticCtx.strokeStyle = getColor('positiveExampleStroke');
-                 staticCtx.lineWidth = 2 / dpr;
-                 staticCtx.setLineDash([5/dpr, 3/dpr]);
+                 staticCtx.lineWidth = 2;
+                 staticCtx.setLineDash([5, 3]);
                  positiveExampleBboxes.forEach(box => {
+                      const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
+                      staticCtx.strokeRect(x,y,w,h);
+                 });
+                 staticCtx.strokeStyle = getColor('negativeSampleStroke');
+                 (typeof negativeExampleBboxes !== 'undefined' ? negativeExampleBboxes : []).forEach(box => {
                       const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
                       staticCtx.strokeRect(x,y,w,h);
                  });
@@ -2034,16 +2048,16 @@
                         const dpr = window.devicePixelRatio || 1;
                         let currentX = Math.max(0, Math.min(pos.x, frameImage.clientWidth));
                         let currentY = Math.max(0, Math.min(pos.y, frameImage.clientHeight));
-                        dynamicCtx.lineWidth = 2 / dpr;
+                        dynamicCtx.lineWidth = 2;
                         dynamicCtx.strokeStyle = getColor('positiveExampleStroke');
-                        dynamicCtx.setLineDash([5 / dpr, 3 / dpr]);
+                        dynamicCtx.setLineDash([5, 3]);
                         dynamicCtx.strokeRect(startX, startY, currentX - startX, currentY - startY);
                         dynamicCtx.setLineDash([]);
                     }
                     if (!isDrawing && !isReviewMode && !isDraggingBbox && pos && (isInteractiveMode || isSamModeActive || isLamModeActive)) {
                          const dpr = window.devicePixelRatio || 1;
                          dynamicCtx.strokeStyle = getColor('crosshair');
-                         dynamicCtx.lineWidth = 1 / dpr;
+                         dynamicCtx.lineWidth = 1;
                          dynamicCtx.beginPath();
                          dynamicCtx.moveTo(0, pos.y); dynamicCtx.lineTo(dynamicCanvas.width / dpr, pos.y);
                          dynamicCtx.moveTo(pos.x, 0); dynamicCtx.lineTo(pos.x, dynamicCanvas.height / dpr);
@@ -2063,7 +2077,7 @@
                 const res = interactivePreviewBboxes[hoveredPreviewIndex];
                 if (res) {
                      dynamicCtx.strokeStyle = getColor('suggestionHoverStroke');
-                     dynamicCtx.lineWidth = 2 / dpr;
+                     dynamicCtx.lineWidth = 2;
                      dynamicCtx.fillStyle = getColor('suggestionHoverFill');
                      const box = res.box;
                      const x = box[0] * scaleX, y = box[1] * scaleY, w = (box[2] - box[0]) * scaleX, h = (box[3] - box[1]) * scaleY;
@@ -2076,20 +2090,20 @@
                 const box = bboxes[selectedBboxIndex];
                 const color = stringToColor(box.label);
                 dynamicCtx.strokeStyle = '#fff';
-                dynamicCtx.lineWidth = ((settings.canvas_line_width || 2) + 1) / dpr;
+                dynamicCtx.lineWidth = ((settings.canvas_line_width || 2) + 1);
                 dynamicCtx.shadowColor = getColor('selectionShadow');
                 dynamicCtx.shadowBlur = 15 / dpr;
                 const x = box.x1 * scaleX, y = box.y1 * scaleY, w = (box.x2 - box.x1) * scaleX, h = (box.y2 - box.y1) * scaleY;
                 dynamicCtx.strokeRect(x, y, w, h);
                 dynamicCtx.shadowBlur = 0;
                 dynamicCtx.fillStyle = color;
-                dynamicCtx.font = `bold ${11/dpr}px 'JetBrains Mono', monospace`;
+                dynamicCtx.font = `bold ${11}px 'JetBrains Mono', monospace`;
                 const textWidth = dynamicCtx.measureText(box.label).width;
-                const textHeight = 16 / dpr;
+                const textHeight = 16;
                 dynamicCtx.fillRect(x, y - textHeight, textWidth + (8 / dpr), textHeight);
                 dynamicCtx.fillStyle = '#000000';
-                dynamicCtx.fillText(box.label.toUpperCase(), x + (4 / dpr), y - (3 / dpr));
-                const handleSize = ((settings.canvas_point_radius || 4) * 2) / dpr;
+                dynamicCtx.fillText(box.label.toUpperCase(), x + 4, y - 3);
+                const handleSize = (settings.canvas_point_radius || 4) * 2;
                 const halfHandle = handleSize / 2;
                 const handles = {
                     'top-left': { x: x, y: y }, 'top-middle': { x: x + w / 2, y: y }, 'top-right': { x: x + w, y: y },
@@ -2101,7 +2115,7 @@
                     dynamicCtx.fillStyle = getColor('handleFill');
                     dynamicCtx.fillRect(handlePos.x - halfHandle, handlePos.y - halfHandle, handleSize, handleSize);
                     dynamicCtx.strokeStyle = getColor('handleStroke');
-                    dynamicCtx.lineWidth = 1 / dpr;
+                    dynamicCtx.lineWidth = 1;
                     dynamicCtx.strokeRect(handlePos.x - halfHandle, handlePos.y - halfHandle, handleSize, handleSize);
                 }
             }
@@ -2109,9 +2123,9 @@
             if (isDrawing && currentPos) {
                 let currentX = Math.max(0, Math.min(currentPos.x, frameImage.clientWidth));
                 let currentY = Math.max(0, Math.min(currentPos.y, frameImage.clientHeight));
-                dynamicCtx.lineWidth = 2 / dpr;
+                dynamicCtx.lineWidth = 2;
                 dynamicCtx.strokeStyle = isInteractiveMode ? getColor('positiveExampleStroke') : '#38BDF8';
-                dynamicCtx.setLineDash([5 / dpr, 4 / dpr]);
+                dynamicCtx.setLineDash([5, 4]);
                 dynamicCtx.fillStyle = 'rgba(56, 189, 248, 0.14)';
                 dynamicCtx.fillRect(startX, startY, currentX - startX, currentY - startY);
                 dynamicCtx.strokeRect(startX, startY, currentX - startX, currentY - startY);
@@ -2119,12 +2133,16 @@
             }
 
             if (!isDrawing && !isReviewMode && !isDraggingBbox && currentPos) {
-                dynamicCtx.strokeStyle = getColor('crosshair');
-                dynamicCtx.lineWidth = 1 / dpr;
-                dynamicCtx.beginPath();
-                dynamicCtx.moveTo(0, currentPos.y); dynamicCtx.lineTo(dynamicCanvas.width / dpr, currentPos.y);
-                dynamicCtx.moveTo(currentPos.x, 0); dynamicCtx.lineTo(currentPos.x, dynamicCanvas.height / dpr);
-                dynamicCtx.stroke();
+                dynamicCtx.lineWidth = 1;
+                dynamicCtx.setLineDash([4, 4]);
+                [getColor('crosshairShadow'), getColor('crosshair')].forEach(style => {
+                    dynamicCtx.strokeStyle = style;
+                    dynamicCtx.beginPath();
+                    dynamicCtx.moveTo(0, currentPos.y); dynamicCtx.lineTo(dynamicCanvas.width / dpr, currentPos.y);
+                    dynamicCtx.moveTo(currentPos.x, 0); dynamicCtx.lineTo(currentPos.x, dynamicCanvas.height / dpr);
+                    dynamicCtx.stroke();
+                });
+                dynamicCtx.setLineDash([]);
             }
         }
 
@@ -4027,7 +4045,7 @@
                     window.sysAlert('Modifier combos are not supported. Press a single letter key.', 'warning');
                 } else if (e.key.length === 1) {
                     const newKey = e.key.toLowerCase();
-                    const RESERVED = ['s','a','d','h','r','c','0','1','2','3','4','5','6','7','8','9'];
+                    const RESERVED = ['s','a','d','h','r','c','b','p','l','e','k','v','0','1','2','3','4','5','6','7','8','9'];
                     if (RESERVED.includes(newKey)) { window.sysAlert('Key [' + newKey.toUpperCase() + '] is reserved and cannot be bound.', 'warning'); return; }
                     let conflict = null;
                     Object.keys(customKeybindings).forEach(k => { if (customKeybindings[k] === newKey && k !== cls) conflict = k; });
@@ -4055,13 +4073,13 @@
                 return;
             }
 
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); $('#save-bboxes').click(); return; }
             if (e.isComposing || e.keyCode === 229) return;
             if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
             if ($('.modal.show').length || $('#apply-scope-modal').is(':visible') || $('#keybind-modal').is(':visible')) return;
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('#save-bboxes').click(); return; }
             const key = e.key.toLowerCase();
 
-            if (key === 'c') { e.preventDefault(); isCKeyPressed = true; }
+            if (key === 'c' && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); isCKeyPressed = true; window.__z2yCKeyPressed = true; }
 
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "z") {
                 e.preventDefault(); redo();
@@ -4112,6 +4130,7 @@
                         break;
                     case "s": e.preventDefault(); $("#save-bboxes").click(); break;
                     case "c":
+                        if (e.ctrlKey || e.altKey || e.metaKey) break;
                         if ("{{ video_entity.annotation_type }}" === 'classification' && window.annotationCore && window.annotationCore.annotator && typeof window.annotationCore.annotator.clearClassification === 'function') {
                             e.preventDefault();
                             window.annotationCore.annotator.clearClassification();
@@ -4129,7 +4148,7 @@
                         break;
                 }
             }
-        }).on("keyup", function(e) { if (e.key.toLowerCase() === 'c') isCKeyPressed = false; });
+        }).on("keyup", function(e) { if (e.key.toLowerCase() === 'c') { isCKeyPressed = false; window.__z2yCKeyPressed = false; } });
 
         function performInitialLoad() {
             $.get('/listClasses', { video_uuid: videoUuid }, function(response) {

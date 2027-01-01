@@ -976,8 +976,9 @@ class PoseAnnotator {
             kps.forEach((kp, idx) => {
                 const v = kp.v;
                 const isSelectedPoint = isSelectedInstance && idx === this.selectedKeypointIndex;
+                const isDraggingPoint = isSelectedPoint && this.isDraggingPoint;
                 const basePr = (this.core && this.core.pointRadius) ? this.core.pointRadius : 4;
-                const radius = this.px(isSelectedPoint ? 7.0 : (isSelectedInstance ? 5.0 : basePr));
+                const radius = this.px(isDraggingPoint ? 7.5 : (isSelectedPoint ? 7.0 : (isSelectedInstance ? 5.0 : basePr)));
 
                 ctx.save();
                 ctx.beginPath();
@@ -986,10 +987,16 @@ class PoseAnnotator {
                 ctx.globalAlpha = v === 0 ? 0.45 : (isSelectedInstance ? 1.0 : 0.85);
                 ctx.fill();
                 ctx.lineWidth = this.px(isSelectedPoint ? 2.5 : 1.2);
-                ctx.strokeStyle = isSelectedPoint ? '#ffffff' : '#09090B';
+                ctx.strokeStyle = isDraggingPoint ? '#38BDF8' : (isSelectedPoint ? '#ffffff' : '#09090B');
                 ctx.globalAlpha = 1.0;
                 ctx.stroke();
 
+                if (isDraggingPoint) {
+                    const fontSize = Math.max(9, Math.round(this.px(10)));
+                    ctx.font = `${fontSize}px "JetBrains Mono", monospace`;
+                    ctx.fillStyle = '#F1F5F9';
+                    ctx.fillText(`(${Math.round(kp.x)}, ${Math.round(kp.y)})`, kp.x + radius + this.px(3), kp.y + radius + this.px(10));
+                }
                 if (isSelectedInstance) {
                     const fontSize = Math.max(9, Math.round(this.px(10)));
                     ctx.font = `${fontSize}px "JetBrains Mono", monospace`;

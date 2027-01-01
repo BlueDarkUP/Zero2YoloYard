@@ -136,6 +136,7 @@ class ClassificationAnnotator {
     }
 
     render(ctx, annotations) {
+        if (this.core.labelDisplayMode === 'never') return;
 
         const classifications = annotations.classifications || [];
         const isLabeled = classifications.length > 0;

@@ -19,6 +19,7 @@ class MultiShapeAnnotator {
 
         window.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if (window.__z2yCKeyPressed && String(e.key || '').toLowerCase() === 'c') return;
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (e.key === 'Enter') {
                 e.preventDefault();
@@ -691,7 +692,7 @@ class MultiShapeAnnotator {
             ctx.save();
             ctx.strokeStyle = color;
             ctx.lineWidth = lw;
-            ctx.setLineDash(obj.occluded ? [this.px(6), this.px(4)] : []);
+            ctx.setLineDash((this.drag && this.drag.id === obj.id && this.drag.moved) ? [this.px(4), this.px(3)] : (obj.occluded ? [this.px(6), this.px(4)] : []));
             let labelAt = null;
             if (obj.type === 'bbox' && obj.bbox) {
                 const [x1, y1, x2, y2] = obj.bbox;
