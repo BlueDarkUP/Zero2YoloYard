@@ -40,4 +40,16 @@ class TestSetup(unittest.TestCase):
         self.assertNotIn('id="wizard-speedrun" checked',self.s)
     def test_review_full(self): self.assertIn('rev-autosave',self.s); self.assertIn('rev-mirror',self.s)
 
+class TestRoot(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.s=read('templates/root.html')
+    def test_settings_load_guard(self): self.assertIn('settingsLoaded',self.s)
+    def test_class_colors_guard(self): self.assertIn('classColorsLoaded',self.s)
+    def test_restore_confirm(self): self.assertIn('确认恢复备份',self.s)
+    def test_import_default_merge(self): self.assertNotIn('value="replace" selected',self.s)
+    def test_no_ghost_users(self): self.assertNotIn("value=\"annotator\"",self.s)
+    def test_qa_yield_not_fake100(self): self.assertNotIn('pass_rate || 100',self.s)
+    def test_video_annotate_entry(self): self.assertIn('btn-annotate-video',self.s)
+    def test_aug_val_display(self): self.assertIn(".aug-val-display",self.s)
+
 if __name__=='__main__': unittest.main()

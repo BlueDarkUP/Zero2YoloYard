@@ -723,7 +723,7 @@
         </div>
 
         <div class="tab-pane" id="settings" role="tabpanel">
-            <form id="settings-form" class="settings-workspace-form">
+            <form id="settings-form" class="settings-workspace-form" novalidate>
                 <div class="settings-workspace-layout">
                     <!-- Left Sidebar Nav (Fixed & Stationary) -->
                     <div class="settings-sidebar-col">
@@ -801,11 +801,11 @@
                                                 <label class="small text-muted font-weight-bold">SYSTEM_PRESET</label>
                                                 <select id="setting-system-preset" class="form-control custom-select">
                                                     <option value="eco">Eco Lightweight (CPU / Low VRAM)</option>
-                                                    <option value="balanced" selected>Balanced Production (4G-6G VRAM)</option>
+                                                    <option value="balanced" selected>Balanced Production (建议 8G+ VRAM)</option>
                                                     <option value="pro">Pro High-Performance (8G-11G VRAM)</option>
                                                     <option value="research">Extreme Research (12G+ VRAM)</option>
                                                 </select>
-                                                <small class="text-muted font-monospace">Quickly align settings with compute tier.</small>
+                                                <small class="text-muted font-monospace">选择档位会回填下方模型/分辨率字段（保存后生效）；手动改字段后档位仅作记录。</small>
                                             </div>
                                         </div>
                                         <div class="form-row mt-2">
@@ -1220,7 +1220,7 @@
                                                 <label class="small text-muted font-weight-bold text-danger">ORPHAN_FRAME_CLEANUP</label>
                                                 <div class="custom-control custom-switch mt-2">
                                                     <input type="checkbox" class="custom-control-input" id="setting-auto-cleanup">
-                                                    <label class="custom-control-label font-monospace text-danger" for="setting-auto-cleanup">DELETE ON DATASET EXPORT</label>
+                                                    <label class="custom-control-label font-monospace text-danger" for="setting-auto-cleanup">DELETE ON DATASET EXPORT 编译数据集时删除未标注帧（不可恢复，慎开）</label>
                                                 </div>
                                             </div>
                                         </div>
@@ -1376,7 +1376,7 @@
                                     <div class="card-body">
                                         <div class="mb-3">
                                             <div class="d-flex justify-content-between small text-muted font-monospace mb-1">
-                                                <span>VOLUME DISK FREE SPACE</span>
+                                                <span>VOLUME DISK USED 已用比例</span>
                                                 <span id="storage-disk-val">Checking...</span>
                                             </div>
                                             <div class="progress" style="height: 8px;">
@@ -1411,7 +1411,7 @@
                                         <div class="px-3 pt-3 pb-2">
                                             <div class="custom-control custom-switch mb-2">
                                                 <input type="checkbox" class="custom-control-input" id="use-mirror-switch" checked>
-                                                <label class="custom-control-label text-main small font-monospace" for="use-mirror-switch">Enable domestic mirror acceleration (hf-mirror.com / ghfast.top, with auto-fallback)</label>
+                                                <label class="custom-control-label text-main small font-monospace" for="use-mirror-switch">Enable domestic mirror acceleration 镜像加速（下载时即时读取此开关；其余设置需 COMMIT 保存）</label>
                                             </div>
                                         </div>
                                         <div id="local-model-table-wrap" class="px-3 pb-3">
@@ -1462,7 +1462,7 @@
                             </span>
                             <div class="d-flex align-items-center" style="gap: 12px;">
                                 <span id="settings-save-hint" class="small text-muted font-monospace d-none d-md-inline" style="font-size: 0.72rem;">
-                                    All parameters verified before commit
+                                    保存前校验比例总和与数值；未保存修改有标记
                                 </span>
                                 <button type="submit" id="btn-save-settings" class="btn btn-primary px-5 font-weight-bold tracking-wider shadow-sm">
                                     <i class="bi bi-hdd-fill mr-2"></i>COMMIT_CHANGES
@@ -2091,6 +2091,26 @@
     $(document).ready(function() {
         $('.modal').appendTo("body");
         let currentSettings = {};
+        let settingsLoaded = false;
+        let classColorsLoaded = false;
+        let settingsDirty = false;
+        function setSettingsDirty(v) {
+            settingsDirty = v; window.__z2yDirty = v;
+            $('#settings-save-hint').text(v ? '● 有未保存修改 Unsaved changes' : '已保存 Saved');
+            $('#btn-save-settings').toggleClass('btn-warning', v).toggleClass('btn-primary', !v);
+        }
+        window.addEventListener('beforeunload', function(e) {
+            if (settingsDirty) { e.preventDefault(); e.returnValue = ''; }
+        });
+        // Keep current value selectable even if not among template options (cuda:1, workers=6...)
+        function setSelectValue($el, value) {
+            if (value === undefined || value === null || value === '') return;
+            const v = String(value);
+            if (!$el.find('option').filter(function() { return this.value === v; }).length) {
+                $el.append($('<option>').val(v).text(v + ' (current 当前值)'));
+            }
+            $el.val(v);
+        }
 
         const sysManualDb = {
             'gpu_device': { title: 'COMPUTATION_NODE', desc: 'Specifies the hardware accelerator for neural network operations.', tune: 'Prioritize NVIDIA_CUDA. Select CPU only if no dedicated GPU is available.', when: 'Switch if console reports CUDA Out-Of-Memory (OOM) errors or to reassign GPU workloads.' },
@@ -2129,6 +2149,8 @@
             'opencv_tracker': { title: 'LEGACY_TRACKER', desc: 'Fallback mathematical tracking algorithms (OpenCV) requiring zero GPU inference.', tune: 'CSRT (Accurate) / MOSSE (Ultra-fast).', when: 'Use to conserve power or when tracking perfectly rigid, translating objects without AI overhead.' }
         };
 
+        $('.info-trigger').attr('tabindex', '0').attr('role', 'button').attr('aria-label', '查看说明');
+        $(document).on('click focus', '.info-trigger', function(e) { $(this).trigger('mouseenter'); });
         $(document).on('mouseenter', '.info-trigger', function(e) {
             const key = $(this).data('key');
             const data = sysManualDb[key];
@@ -3116,15 +3138,19 @@
         }
 
         function loadSettings() {
+            $('#btn-save-settings').prop('disabled', true).attr('title', '设置加载中…');
             $.get('/api/settings', function(data) {
                 if (data.success) {
+                    settingsLoaded = true;
+                    $('#btn-save-settings').prop('disabled', false).removeAttr('title');
+                    setSettingsDirty(false);
                     currentSettings = data.settings;
                     const s = data.settings;
 
                     // 1. Hardware & System
-                    $('#setting-gpu-device').val(s.gpu_device || 'auto');
+                    setSelectValue($('#setting-gpu-device'), s.gpu_device || 'auto');
                     $('#setting-system-preset').val(s.system_preset || 'balanced');
-                    $('#setting-max-workers').val(s.max_workers || '8');
+                    setSelectValue($('#setting-max-workers'), s.max_workers || '8');
                     $('#setting-use-autocast').prop('checked', s.use_autocast !== false);
                     $('#setting-cuda-empty-cache').prop('checked', s.cuda_empty_cache_on_batch !== false);
 
@@ -3135,7 +3161,7 @@
                     $('#setting-enable-pose').prop('checked', s.enable_pose_model !== false);
 
                     // 3. SAM Tuning
-                    $('#setting-sam-model').val(s.sam_model_checkpoint || 'sam2.1_s.pt');
+                    setSelectValue($('#setting-sam-model'), s.sam_model_checkpoint || 'sam2.1_s.pt');
                     $('#setting-sam-mask-confidence').val(s.sam_mask_confidence ?? 0.70).trigger('input');
                     $('#setting-max-cache-size').val(s.max_cache_size || 30).trigger('input');
                     $('#setting-batch-tracking-conf').val(s.batch_tracking_conf ?? 0.30).trigger('input');
@@ -3145,15 +3171,15 @@
                     $('#setting-sam-box-padding').val(s.sam_box_padding ?? 0.0).trigger('input');
 
                     // 4. GKDT Model & Pose Parameters
-                    $('#setting-gkdt-model-type').val(s.gkdt_model_type || 'GKDT-L');
-                    $('#setting-gkdt-detector').val(s.gkdt_detector_backend || 'LocateAnything-3B');
+                    setSelectValue($('#setting-gkdt-model-type'), s.gkdt_model_type || 'GKDT-L');
+                    setSelectValue($('#setting-gkdt-detector'), s.gkdt_detector_backend || 'LocateAnything-3B');
                     $('#setting-gkdt-kpt-conf').val(s.gkdt_kpt_conf_threshold ?? 0.25).trigger('input');
                     $('#setting-gkdt-bbox-padding').val(s.gkdt_bbox_padding ?? 0.20).trigger('input');
                     $('#setting-gkdt-default-schema').val(s.gkdt_default_schema || 'COCO_17');
                     $('#setting-opencv-tracker').val(s.default_opencv_tracker || 'CSRT');
 
                     // 5. CLIP Model & Parameters
-                    $('#setting-clip-model').val(s.clip_model_checkpoint || 'clip-vit-base-patch32');
+                    setSelectValue($('#setting-clip-model'), s.clip_model_checkpoint || 'clip-vit-base-patch32');
                     $('#setting-clip-ensemble').prop('checked', s.clip_use_prompt_ensemble !== false);
                     $('#setting-clip-negative').prop('checked', s.clip_negative_filter !== false);
                     $('#setting-clip-kmeans-source').val(s.clip_kmeans_feature_source || 'semantic');
@@ -3181,8 +3207,8 @@
 
                     // 8. Quality Control & MobileNet
                     const mName = s.mobilenet_model_name || 'mobilenet_v3_large';
-                    $('#setting-mobilenet-model').val(mName);
-                    $('#setting-mobilenet-model-qc').val(mName);
+                    setSelectValue($('#setting-mobilenet-model'), mName);
+                    setSelectValue($('#setting-mobilenet-model-qc'), mName);
                     updateMobileNetBadges();
 
                     $('#setting-qc-semantic-weight').val(s.qc_semantic_weight ?? 0.70).trigger('input');
@@ -3207,7 +3233,12 @@
                     $('#use-mirror-switch').prop('checked', s.use_mirror_acceleration !== false);
 
                     loadClassColorManager();
+                } else {
+                    window.sysAlert('设置加载失败，已禁用保存以免用默认值覆盖真实配置：' + (data.message || ''), 'error');
                 }
+            }).fail(function(xhr) {
+                window.sysAlert('设置加载失败（HTTP ' + xhr.status + '），已禁用保存以免覆盖真实配置。请刷新重试。', 'error');
+                $('#settings-save-hint').text('⚠ 设置未加载，保存已禁用');
             });
 
             // Update disk space in storage panel
@@ -3215,14 +3246,16 @@
                 if (hw.disk_total_gb > 0) {
                     $('#storage-disk-val').text(hw.disk_free_gb + ' GB FREE / ' + hw.disk_total_gb + ' GB TOTAL');
                     const used = Math.round(((hw.disk_total_gb - hw.disk_free_gb) / hw.disk_total_gb) * 100);
-                    $('#storage-disk-progress').css('width', used + '%');
-                }
-            });
+                    $('#storage-disk-progress').css('width', used + '%').attr('aria-valuenow', used);
+                } else { $('#storage-disk-val').text('获取失败'); }
+            }).fail(function() { $('#storage-disk-val').text('获取失败'); });
         }
 
         function loadClassColorManager() {
+            classColorsLoaded = false;
             $.get('/listClasses', function(data) {
                 if (data.success) {
+                    classColorsLoaded = true;
                     const container = $('#class-color-manager');
                     container.empty();
                     if (!data.labels || data.labels.length === 0) {
@@ -3232,15 +3265,21 @@
                     const classColors = (currentSettings && currentSettings.class_colors) ? currentSettings.class_colors : {};
                     data.labels.forEach(label => {
                         const color = (Object.prototype.hasOwnProperty.call(classColors, label) && classColors[label]) || '#3b82f6';
-                        const item = `
-                        <div class="d-flex align-items-center bg-surface border px-2 py-1 mr-2 mb-2" style="border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
-                            <input type="color" class="border-0 p-0 mr-2" value="${color}" data-class-name="${label}"
-                                   style="width: 26px; height: 26px; cursor: pointer; background: none;" title="COLOR: ${label}">
-                            <span class="small font-weight-bold text-truncate text-main font-monospace" style="max-width: 140px;">${label}</span>
-                        </div>`;
-                        container.append(item);
+                        const $item = $('<div class="d-flex align-items-center bg-surface border px-2 py-1 mr-2 mb-2" style="border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></div>');
+                        const $input = $('<input type="color" class="border-0 p-0 mr-2" style="width: 26px; height: 26px; cursor: pointer; background: none;">')
+                            .val(/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#3b82f6')
+                            .attr('data-class-name', label).attr('title', label).attr('aria-label', '颜色 ' + label);
+                        const $span = $('<span class="small font-weight-bold text-truncate text-main font-monospace" style="max-width: 140px;"></span>')
+                            .text(label).attr('title', label);
+                        $item.append($input, $span);
+                        container.append($item);
                     });
+                    container.append('<p class="text-muted small w-100 mt-1">改色后需点底部 COMMIT_CHANGES 才保存；两类同色请自行避免。删类/改名在标注页侧栏。</p>');
+                } else {
+                    $('#class-color-manager').html('<p class="text-danger small pl-2">类别颜色加载失败，保存时不会提交颜色（不会清空已有配色）。</p>');
                 }
+            }).fail(function() {
+                $('#class-color-manager').html('<p class="text-danger small pl-2">类别颜色加载失败，保存时不会提交颜色（不会清空已有配色）。</p>');
             });
         }
 
@@ -3264,7 +3303,7 @@
         function setupAugmentationListeners(contextSelector) {
             const context = $(contextSelector);
             context.on('input', 'input[type="range"]', function() {
-                $(this).closest('div').find('.val-display').text($(this).val());
+                $(this).closest('div').find('.val-display, .aug-val-display').text($(this).val());
             });
             context.on('change', '.aug-option input[type="checkbox"]', function() {
                 const controlsId = $(this).closest('.aug-option').data('controls');
@@ -3416,8 +3455,50 @@
         });
 
         // Submit Settings Form
+        $('#settings-form').on('change input', 'select, input', function() { if (settingsLoaded) setSettingsDirty(true); });
+        $('#settings-form').on('keydown', 'input[type=number], input[type=text]', function(e) {
+            if (e.key === 'Enter') { e.preventDefault(); }
+        });
+        // Preset fills fields (same table as setup wizard).
+        $('#setting-system-preset').on('change', function() {
+            const PRESETS = {
+                eco: {sam:'sam2.1_t.pt', fe:false, pose:false, gkdt:'GKDT-L', det:'GroundingDINO', clip:'clip-vit-base-patch32', res:720},
+                balanced: {sam:'sam2.1_s.pt', fe:true, pose:true, gkdt:'GKDT-L', det:'LocateAnything-3B', clip:'clip-vit-base-patch32', res:1080},
+                pro: {sam:'sam2.1_b.pt', fe:true, pose:true, gkdt:'GKDT-L', det:'LocateAnything-3B', clip:'clip-vit-base-patch16', res:1080},
+                research: {sam:'sam2.1_l.pt', fe:true, pose:true, gkdt:'GKDT-H', det:'LocateAnything-3B', clip:'clip-vit-large-patch14', res:0}
+            };
+            const p = PRESETS[$(this).val()]; if (!p) return;
+            setSelectValue($('#setting-sam-model'), p.sam);
+            $('#setting-enable-feature-extractor').prop('checked', p.fe);
+            $('#setting-enable-pose').prop('checked', p.pose);
+            setSelectValue($('#setting-gkdt-model-type'), p.gkdt);
+            setSelectValue($('#setting-gkdt-detector'), p.det);
+            setSelectValue($('#setting-clip-model'), p.clip);
+            setSelectValue($('#setting-video-max-resolution'), p.res);
+            window.sysAlert('已按档位回填字段，点 COMMIT_CHANGES 保存后生效。', 'info');
+        });
+        // Model master switches disable sub-controls.
+        function syncModelSwitches() {
+            const map = [['#setting-enable-sam', '#pane-v-sam'], ['#setting-enable-pose', null], ['#setting-enable-cls', null]];
+            $('#setting-sam-model, #setting-sam-mask-confidence, #setting-nms-iou-threshold').prop('disabled', !$('#setting-enable-sam').is(':checked'));
+            $('#setting-gkdt-model-type, #setting-gkdt-detector').prop('disabled', !$('#setting-enable-pose').is(':checked'));
+            $('#setting-clip-model').prop('disabled', !$('#setting-enable-cls').is(':checked'));
+        }
+        $('#setting-enable-sam, #setting-enable-pose, #setting-enable-cls').on('change', syncModelSwitches);
         $('#settings-form').on('submit', function(e) {
             e.preventDefault();
+            if (!settingsLoaded) { window.sysAlert('设置尚未成功加载，禁止保存（防止默认值覆盖）。请刷新。', 'error'); return; }
+            const splitSum = ['#setting-train-percent','#setting-eval-percent','#setting-test-percent']
+                .reduce((a, id) => a + (parseFloat($(id).val()) || 0), 0);
+            if (Math.abs(splitSum - 100) > 0.01) { window.sysAlert('Train/Val/Test 合计为 ' + splitSum + '%，必须等于 100%。', 'error'); return; }
+            const qcSum = (parseFloat($('#setting-qc-semantic-weight').val()) || 0) + (parseFloat($('#setting-qc-color-weight').val()) || 0);
+            if (Math.abs(qcSum - 1) > 0.001) { window.sysAlert('QC 权重合计为 ' + qcSum.toFixed(2) + '，必须等于 1.00。', 'error'); return; }
+            let nanField = null;
+            $('#settings-form input[type=number]').each(function() {
+                if (this.value !== '' && isNaN(parseFloat(this.value))) nanField = this;
+                if (this.value === '') nanField = nanField || this;
+            });
+            if (nanField) { window.sysAlert('有数字框为空或非法，请填好再保存（空值会被服务器丢弃、保留旧值）。', 'error'); nanField.focus(); return; }
             const $btn = $('#btn-save-settings');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> SAVING...');
 
@@ -3508,9 +3589,9 @@
                 export_coord_precision: parseInt($('#setting-export-precision').val()),
 
                 // Mirrors & Classes
-                use_mirror_acceleration: $('#use-mirror-switch').is(':checked'),
-                class_colors: classColors
+                use_mirror_acceleration: $('#use-mirror-switch').is(':checked')
             };
+            if (classColorsLoaded) settingsData.class_colors = classColors;
 
             $.ajax({
                 url: '/api/settings', type: 'POST', contentType: 'application/json',
@@ -3518,7 +3599,15 @@
                 success: function(response) {
                     $btn.prop('disabled', false).html('<i class="bi bi-hdd-fill mr-2"></i>COMMIT_CHANGES');
                     if (response.success) {
-                        window.sysAlert(response.restart_required ? "CONFIGURATION_SAVED. RESTART REQUIRED FOR DEVICE/SAM CHANGES." : "CONFIGURATION_SAVED_SUCCESSFULLY.", 'success');
+                        currentSettings = Object.assign({}, currentSettings, settingsData);
+                        setSettingsDirty(false);
+                        if (response.warnings && response.warnings.length) {
+                            window.sysAlert('已保存，但有值被丢弃/修正：' + response.warnings.join(' '), 'warning');
+                        } else if (response.restart_required) {
+                            window.sysAlert('已保存。设备/SAM 相关变更需重启服务才完全生效（后端已清缓存）。RESTART REQUIRED.', 'warning');
+                        } else {
+                            window.sysAlert('CONFIGURATION_SAVED_SUCCESSFULLY. 设置已保存。', 'success');
+                        }
                     } else { showError(response.message); }
                 },
                 error: function(xhr) {
@@ -3530,6 +3619,7 @@
 
         // Reset scroll position to top when switching category tabs
         $('#settings-v-tabs a[data-toggle="pill"]').on('shown.bs.tab', function() {
+            try { history.replaceState(null, '', '#settings/' + this.getAttribute('href').slice(1)); } catch (e) {}
             const scrollEl = document.getElementById('settings-scroll-pane');
             if (scrollEl) {
                 scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3564,8 +3654,8 @@
         // Global wheel lock in settings view: prevent window/navbar from moving when scrolling over non-scrollable areas
         window.addEventListener('wheel', function(e) {
             if ($('body').hasClass('settings-active-view')) {
-                const insideScrollable = e.target.closest && (e.target.closest('#settings-scroll-pane') || e.target.closest('.settings-sidebar-inner'));
-                if (!insideScrollable) {
+                const insideScrollable = e.target.closest && (e.target.closest('#settings-scroll-pane') || e.target.closest('.settings-sidebar-inner') || e.target.closest('.modal'));
+                if (!insideScrollable && e.target.closest && e.target.closest('#settings-form')) {
                     e.preventDefault();
                 }
             }
@@ -3588,7 +3678,10 @@
 
         // Export settings.json
         $('#btn-export-settings').on('click', function() {
-            window.location.href = '/api/settings/export';
+            if (settingsDirty && !window.confirm('有未保存修改，导出的是服务器已保存值，不含未保存修改。继续导出？')) return;
+            fetch('/api/settings/export').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+                .then(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'settings.json'; a.click(); URL.revokeObjectURL(a.href); window.sysAlert('设置已导出。', 'success'); })
+                .catch(err => window.sysAlert('导出失败：' + err.message, 'error'));
         });
 
         // Import settings.json
@@ -3597,25 +3690,29 @@
         });
         $('#file-import-settings').on('change', function() {
             const file = this.files[0];
+            this.value = '';
             if (!file) return;
-            const formData = new FormData();
-            formData.append('file', file);
-            $.ajax({
-                url: '/api/settings/import', type: 'POST', data: formData,
-                processData: false, contentType: false,
-                success: function(res) {
-                    if (res.success) {
-                        window.sysAlert('Settings imported successfully! Reloading values...', 'success');
-                        loadSettings();
-                    } else { showError(res.message); }
-                },
-                error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'IMPORT_FAILED'); }
-            });
+            window.sysConfirm('导入将覆盖全部当前设置' + (settingsDirty ? '（含未保存修改）' : '') + '，确定导入 ' + file.name + '？', function() {
+                const formData = new FormData();
+                formData.append('file', file);
+                $.ajax({
+                    url: '/api/settings/import', type: 'POST', data: formData,
+                    processData: false, contentType: false,
+                    success: function(res) {
+                        if (res.success) {
+                            const warn = (res.warnings && res.warnings.length) ? ' 警告：' + res.warnings.join(' ') : '';
+                            window.sysAlert('设置已导入。' + warn + (res.restart_required ? ' 需重启服务生效。' : ''), warn ? 'warning' : 'success');
+                            setSettingsDirty(false); loadSettings();
+                        } else { showError(res.message); }
+                    },
+                    error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'IMPORT_FAILED'); }
+                });
+            }, {confirmText: '导入并覆盖'});
         });
 
         // Factory Reset Settings
         $('#btn-reset-settings').on('click', function() {
-            window.sysConfirm("WARNING: RESET ALL SYSTEM CONFIGURATIONS TO FACTORY DEFAULTS?", function() {
+            window.sysConfirm("恢复出厂设置将重置全部配置（含类别颜色与镜像开关），可能需要重启。确定？", function() {
                 $.ajax({
                     url: '/api/settings/reset', type: 'POST',
                     success: function(res) {
@@ -3623,19 +3720,21 @@
                             window.sysAlert('Settings restored to factory defaults.', 'success');
                             loadSettings();
                         } else { showError(res.message); }
-                    }
+                    },
+                    error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'RESET_FAILED 重置失败'); }
                 });
-            });
+            }, {confirmText: '恢复出厂'});
         });
 
         $('#clear-cache-btn').on('click', function() {
             const $btn = $(this);
-            window.sysConfirm("CONFIRM: PURGE 'SMART SELECT' CACHE?", function() {
+            window.sysConfirm("清除 SAM3 帧特征缓存？下次 Smart Select 会重新计算，不删标注。", function() {
                 $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> PURGING...');
                 $.ajax({
                     url: '/api/clear_cache', type: 'POST',
-                    success: function(res) { window.sysAlert(res.message, 'success'); },
-                    complete: function() { $btn.prop('disabled', false).html('<i class="bi bi-eraser-fill"></i> PURGE_CACHE'); }
+                    success: function(res) { window.sysAlert(res.message || (res.success ? '缓存已清' : '清除失败'), res.success ? 'success' : 'error'); },
+                    error: function(xhr) { showError(xhr.responseJSON ? xhr.responseJSON.message : 'CLEAR_CACHE_FAILED'); },
+                    complete: function() { $btn.prop('disabled', false).html('<i class="bi bi-eraser-fill mr-1"></i> PURGE SAM3 FRAME CACHE'); }
                 });
             });
         });
