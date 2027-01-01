@@ -1406,6 +1406,49 @@ input[type=range]:disabled { opacity: 0.4; cursor: not-allowed; }
 #sys-toast-container { z-index: var(--z-toast) !important; }
 .sys-toast { animation: none; }
 
+
+/* Modal base + per-modal widths DS-M01..M04 */
+.modal-dialog { width: calc(100vw - 24px); max-width: 460px; margin: 24px auto; }
+.modal-dialog.modal-sm { max-width: 380px; }
+.modal-dialog.modal-lg { max-width: 780px; }
+.modal-dialog.modal-xl { max-width: 1080px; }
+#sysConfirmModal .modal-dialog { max-width: 380px; }
+#sysPromptModal .modal-dialog { max-width: 440px; }
+#selfChangePasswordModal .modal-dialog, #resetUserPasswordModal .modal-dialog { max-width: 420px; }
+#uploadVideoModal .modal-dialog, #importModelModal .modal-dialog, #preAnnotateModal .modal-dialog, #reviewDecisionModal .modal-dialog, #taskHistoryModal .modal-dialog, #apply-scope-modal .modal-dialog { max-width: 480px; }
+#createDatasetModal .modal-dialog { max-width: 640px; }
+#importAnnotationsModal .modal-dialog, #labelVideoClipModal .modal-dialog { max-width: 760px; }
+#backupRestoreModal .modal-dialog { max-width: 780px; }
+#manageTasksModal .modal-dialog { max-width: 740px; }
+#createQaTaskModal .modal-dialog { max-width: 680px; }
+#createUserModal .modal-dialog { max-width: 460px; }
+#editUserRoleModal .modal-dialog { max-width: 380px; }
+#labelVideoClusterModal .modal-dialog { max-width: 1060px; }
+.modal-content { max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
+.modal-header { min-height: 46px; padding: 10px 16px; background: var(--bg-surface-secondary); border-bottom: 1px solid var(--border-color); align-items: center; }
+.modal-header .modal-title { font-size: 14px; font-weight: 600; letter-spacing: 0; }
+.modal-header .close { width: 28px; height: 28px; padding: 0; margin: 0 0 0 auto; border-radius: var(--radius-sm); color: var(--text-secondary); opacity: 1; text-shadow: none; }
+.modal-header .close:hover { background: var(--bg-hover); color: var(--text-main); }
+.modal-body { padding: 16px; overflow-y: auto; font-size: 13px; line-height: 1.54; color: var(--text-body); }
+.modal-footer { min-height: 52px; padding: 10px 16px; gap: 8px; background: var(--bg-surface-secondary); border-top: 1px solid var(--border-color); }
+.modal-footer .btn { min-width: 88px; height: 32px; padding: 0 14px; border-radius: var(--radius-sm); }
+.modal .form-group { margin-bottom: 12px; }
+.modal label { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; }
+#backup-list, #task-list-in-modal { max-height: 220px; overflow-y: auto; }
+#task-history-timeline { max-height: 380px !important; overflow-y: auto; }
+#dataset-videos { min-height: 132px; }
+/* Dropzone DS-C19 / EXT-08 */
+.custom-file { height: auto; min-height: 56px; }
+.custom-file-input { height: 56px; cursor: pointer; }
+.custom-file-label { min-height: 56px; height: auto; padding: 10px 12px; border: 1px dashed var(--border-highlight) !important; border-radius: var(--radius-sm) !important; background: var(--bg-input); color: var(--text-secondary); font-size: 12px; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: none; }
+.custom-file-label::after { height: 100%; display: flex; align-items: center; background: var(--bg-surface-secondary); color: var(--text-secondary); border-left: 1px solid var(--border-color); }
+.custom-file:hover .custom-file-label { border-color: var(--border-active) !important; background: var(--bg-hover); }
+.custom-file.is-dragover .custom-file-label { border: 2px dashed var(--color-primary) !important; background: var(--color-primary-bg); color: var(--color-primary); }
+.custom-file.is-drag-invalid .custom-file-label { border: 2px dashed var(--color-danger) !important; background: var(--color-danger-bg); color: var(--color-danger-text); }
+.custom-file-label.selected { border-style: solid !important; border-color: var(--color-primary-border) !important; background: var(--color-primary-bg); color: var(--text-main); }
+.custom-file-input:focus-visible ~ .custom-file-label { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.custom-file-input:disabled ~ .custom-file-label { opacity: 0.45; cursor: not-allowed; }
+
 /* Reduced motion DS-A11 / ACC-05: full coverage */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {

@@ -26,7 +26,7 @@
     }
 
     .pulse-dot.syncing {
-        background-color: #3b82f6;
+        background-color: var(--color-primary);
         box-shadow: none;
     }
 
@@ -754,7 +754,7 @@
                                 <i class="bi bi-hdd mr-2 text-secondary"></i> Storage & Housekeeping
                             </a>
                             <a class="nav-link d-flex align-items-center" id="tab-v-network" data-toggle="pill" href="#pane-v-network" role="tab">
-                                <i class="bi bi-globe2 mr-2" style="color: #a78bfa;"></i> Network & Model Hub
+                                <i class="bi bi-globe2 mr-2" style="color: var(--color-primary);"></i> Network & Model Hub
                             </a>
                             <a class="nav-link d-flex align-items-center" id="tab-v-classes" data-toggle="pill" href="#pane-v-classes" role="tab">
                                 <i class="bi bi-tags mr-2 text-warning"></i> Class Colors & Schema
@@ -1080,12 +1080,12 @@
                                 </div>
 
                                 <!-- MobileNetV3 Dataset AI Quality Review (QC) -->
-                                <div class="card settings-section mb-4" style="border-color: #38bdf8;">
-                                    <div class="card-header d-flex justify-content-between align-items-center" style="background: rgba(56, 189, 248, 0.08); border-bottom: 1px solid rgba(56, 189, 248, 0.25);">
-                                        <span style="color: #38bdf8; font-weight: 700; letter-spacing: 0.05em;">
+                                <div class="card settings-section mb-4" style="border-color: var(--color-info-border);">
+                                    <div class="card-header d-flex justify-content-between align-items-center" style="background: var(--color-info-bg); border-bottom: 1px solid var(--color-info-border);">
+                                        <span style="color: var(--color-info-text); font-weight: 700; letter-spacing: 0.05em;">
                                             <i class="bi bi-cpu mr-2"></i> MOBILENETV3 DATASET AI QUALITY REVIEW (QC)
                                         </span>
-                                        <span id="mobilenet-status-badge" class="badge font-monospace" style="font-size: 0.7rem; background: rgba(148, 163, 184, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.4);">CHECKING...</span>
+                                        <span id="mobilenet-status-badge" class="badge font-monospace" style="font-size: 0.7rem; background: var(--bg-surface-secondary); color: var(--text-secondary); border: 1px solid var(--border-highlight);">CHECKING...</span>
                                     </div>
                                     <div class="card-body">
                                         <div class="form-row">
@@ -1100,7 +1100,7 @@
                                             <div class="form-group col-md-5 d-flex flex-column justify-content-center">
                                                 <label class="small text-muted font-weight-bold">LOCAL WEIGHT STATUS & ACTION</label>
                                                 <div class="d-flex align-items-center" style="gap: 10px;">
-                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-now" style="background: rgba(14,165,233,0.15); color: #38bdf8; border: 1px solid rgba(14,165,233,0.4); font-size: 0.75rem;">
+                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-now" style="background: var(--color-info-bg); color: var(--color-info-text); border: 1px solid var(--color-info-border); font-size: 0.75rem;">
                                                         <i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD
                                                     </button>
                                                     <span id="mobilenet-quick-download-status" class="small text-muted font-monospace"></span>
@@ -1330,8 +1330,8 @@
                                             <div class="form-group col-md-5 mb-0 d-flex flex-column justify-content-center">
                                                 <label class="small text-muted font-weight-bold">MODEL WEIGHT STATUS</label>
                                                 <div class="d-flex align-items-center" style="gap: 10px;">
-                                                    <span id="mobilenet-qc-status-badge" class="badge font-monospace" style="font-size: 0.75rem; background: rgba(148, 163, 184, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.4);">CHECKING...</span>
-                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-qc" style="background: rgba(14,165,233,0.15); color: #38bdf8; border: 1px solid rgba(14,165,233,0.4); font-size: 0.75rem;">
+                                                    <span id="mobilenet-qc-status-badge" class="badge font-monospace" style="font-size: 0.75rem; background: var(--bg-surface-secondary); color: var(--text-secondary); border: 1px solid var(--border-highlight);">CHECKING...</span>
+                                                    <button type="button" class="btn btn-sm font-monospace" id="btn-download-mobilenet-qc" style="background: var(--color-info-bg); color: var(--color-info-text); border: 1px solid var(--color-info-border); font-size: 0.75rem;">
                                                         <i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD
                                                     </button>
                                                     <span id="mobilenet-qc-quick-download-status" class="small text-muted font-monospace"></span>
@@ -1501,12 +1501,12 @@
 
                             <!-- 8. NETWORK & MODEL HUB -->
                             <div class="tab-pane fade" id="pane-v-network" role="tabpanel">
-                                <div class="card settings-section mb-4" id="local-model-mgmt-card" style="border-color: #7c3aed; border-width: 2px;">
-                                    <div class="card-header d-flex align-items-center justify-content-between" style="background: linear-gradient(90deg, rgba(124,58,237,0.18) 0%, rgba(124,58,237,0.06) 100%); border-bottom: 1px solid rgba(124,58,237,0.35);">
-                                        <span style="color: #a78bfa; font-weight: 700; letter-spacing: 0.08em;">
+                                <div class="card settings-section mb-4" id="local-model-mgmt-card" style="border-color: var(--color-primary-border);">
+                                    <div class="card-header d-flex align-items-center justify-content-between" style="background: var(--color-primary-bg); border-bottom: 1px solid var(--color-primary-border);">
+                                        <span style="color: var(--color-primary); font-weight: 700; letter-spacing: 0.08em;">
                                             <i class="bi bi-hdd-stack mr-2"></i>LOCAL MODEL REPOSITORY & ACCELERATION
                                         </span>
-                                        <button type="button" id="btn-refresh-models" class="btn btn-sm font-monospace" style="background: rgba(124,58,237,0.18); color: #a78bfa; border: 1px solid rgba(124,58,237,0.5); font-size: 0.75rem;" title="Rescan local weights">
+                                        <button type="button" id="btn-refresh-models" class="btn btn-sm font-monospace" style="background: var(--color-primary-bg); color: var(--color-primary); border: 1px solid var(--color-primary-border); font-size: 0.75rem;" title="Rescan local weights">
                                             <i class="bi bi-arrow-clockwise mr-1"></i>REFRESH
                                         </button>
                                     </div>
@@ -1518,12 +1518,12 @@
                                             </div>
                                         </div>
                                         <div id="local-model-table-wrap" class="px-3 pb-3">
-                                            <div id="local-model-loading" class="text-center py-4" style="color: #6b7280;">
+                                            <div id="local-model-loading" class="text-center py-4" style="color: var(--text-muted);">
                                                 <i class="bi bi-hourglass-split mr-1"></i><span class="font-monospace small">SCANNING LOCAL WEIGHTS...</span>
                                             </div>
                                             <table class="table table-sm mb-0" id="local-model-table" style="display:none; font-size: 0.8rem;">
                                                 <thead>
-                                                    <tr style="color: #9ca3af; border-bottom: 1px solid rgba(124,58,237,0.2);">
+                                                    <tr style="color: var(--text-secondary); border-bottom: 1px solid var(--border-color);">
                                                         <th class="font-monospace border-0 pl-0">ENGINE</th>
                                                         <th class="font-monospace border-0">MODEL</th>
                                                         <th class="font-monospace border-0">FORMAT</th>
@@ -1716,7 +1716,7 @@
             For images with multiple labels in a frame, only the first label is taken to comply with the standard Softmax single-label classification paradigm.
         </small>
     </div>
-    <div class="card mb-3 border-secondary" style="background: rgba(255,255,255,0.02);">
+    <div class="card mb-3 border-secondary" style="background: var(--bg-surface-secondary);">
         <div class="card-body p-3">
             <div class="d-flex justify-content-between align-items-center">
                 <h6 class="mb-0 font-weight-bold text-uppercase text-primary">Data Augmentation</h6>
@@ -2703,7 +2703,8 @@
             const taskUuid = $('#review-task-uuid').val();
             const notes = $('#review-notes-input').val().trim();
             if (!taskUuid) return;
-            if (decision === 'REJECTED' && !notes) { window.sysAlert('Feedback is required when rejecting.', 'warning'); $('#review-notes-input').focus(); return; }
+            if (decision === 'REJECTED' && !notes) { $('#review-notes-input').addClass('is-invalid').focus(); window.sysAlert('Feedback is required when rejecting.', 'warning'); return; }
+            $('#review-notes-input').removeClass('is-invalid');
             if (decision === 'APPROVED' && /Missing boxes|Needs rework|Wrong class/i.test(notes)) {
                 if (!(await window.z2yConfirm('Notes contain negative keywords. Approve anyway?'))) return;
             }
@@ -3152,10 +3153,53 @@
             }
         }
 
-        $('.custom-file-input').on('change', function() {
-            let fileName = $(this).val().split('\\').pop();
-            $(this).next('.custom-file-label').addClass("selected").text(fileName).attr('title', fileName);
+        function z2yFileAccepted(input, file) {
+            const accept = (input.getAttribute('accept') || '').split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
+            if (!accept.length) return true;
+            const name = file.name.toLowerCase();
+            return accept.some(rule => rule === '*/*' || (rule.endsWith('/*') ? file.type.startsWith(rule.slice(0, -1)) : name.endsWith(rule)));
+        }
+        function z2yShowSelectedFile(input) {
+            const file = input.files && input.files[0];
+            const $label = $(input).next('.custom-file-label');
+            if (!file) { $label.removeClass('selected').text($label.data('placeholder') || 'SELECT_FILE...').removeAttr('title'); return; }
+            const size = file.size >= 1048576 ? (file.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(file.size / 1024)) + ' KB';
+            $label.addClass('selected').text(file.name + ' (' + size + ')').attr('title', file.name);
+        }
+        $('.custom-file').each(function() {
+            const input = this.querySelector('.custom-file-input');
+            const $label = $(this).find('.custom-file-label');
+            if (!input || !$label.length) return;
+            $label.data('placeholder', $label.text());
+            ['dragenter', 'dragover'].forEach(type => this.addEventListener(type, event => {
+                event.preventDefault();
+                const file = event.dataTransfer && event.dataTransfer.items && event.dataTransfer.items[0];
+                const invalid = file && file.kind === 'file' && file.type && !z2yFileAccepted(input, {name: '', type: file.type}) && (input.getAttribute('accept') || '').includes('/');
+                this.classList.toggle('is-drag-invalid', !!invalid);
+                this.classList.toggle('is-dragover', !invalid);
+            }));
+            ['dragleave', 'drop'].forEach(type => this.addEventListener(type, event => {
+                event.preventDefault();
+                this.classList.remove('is-dragover', 'is-drag-invalid');
+            }));
+            this.addEventListener('drop', event => {
+                const files = event.dataTransfer && event.dataTransfer.files;
+                if (!files || !files.length) return;
+                if (!z2yFileAccepted(input, files[0])) {
+                    this.classList.add('is-drag-invalid');
+                    window.sysAlert('Unsupported file type. Allowed: ' + (input.getAttribute('accept') || 'any file'), 'warning');
+                    setTimeout(() => this.classList.remove('is-drag-invalid'), 1600);
+                    return;
+                }
+                try {
+                    const transfer = new DataTransfer();
+                    Array.from(files).forEach(file => transfer.items.add(file));
+                    input.files = transfer.files;
+                } catch (err) { window.sysAlert('Drop is not supported here; click to select the file.', 'warning'); return; }
+                $(input).trigger('change');
+            });
         });
+        $('.custom-file-input').on('change', function() { z2yShowSelectedFile(this); });
 
         function getStatusBadge(status, message) {
             let badgeClass = 'secondary';
@@ -3511,7 +3555,7 @@
                     }
                     const classColors = (currentSettings && currentSettings.class_colors) ? currentSettings.class_colors : {};
                     data.labels.forEach(label => {
-                        const color = (Object.prototype.hasOwnProperty.call(classColors, label) && classColors[label]) || '#3b82f6';
+                        const color = (Object.prototype.hasOwnProperty.call(classColors, label) && classColors[label]) || '#2563EB';
                         const $item = $('<div class="d-flex align-items-center bg-surface border px-2 py-1 mr-2 mb-2" style="border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></div>');
                         const $input = $('<input type="color" class="border-0 p-0 mr-2" style="width: 26px; height: 26px; cursor: pointer; background: none;">')
                             .val(/^#[0-9a-fA-F]{6}$/.test(color) ? color : '#3b82f6')
@@ -4282,13 +4326,13 @@
                     res.models.forEach(m => {
                         let statusHtml = '';
                         if (m.present) {
-                            statusHtml = `<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY</span>`;
+                            statusHtml = `<span class="badge badge-success font-monospace" style="background: var(--color-success-bg); color: var(--color-success-text); border: 1px solid var(--color-success-border);">READY</span>`;
                         } else if (m.download_status && m.download_status.status === 'downloading') {
                             const pct = Math.min(100, Math.max(0, m.download_status.percent || 0));
                             statusHtml = `
                                 <div id="dl-container-${m.id}" class="d-flex flex-column align-items-end w-100">
                                     <div class="small text-info font-monospace mb-1 dl-text-${m.id}" style="font-size: 0.65rem;">${m.download_status.progress || 'DOWNLOADING...'}</div>
-                                    <div class="progress w-100" style="height: 6px; background: rgba(255,255,255,0.1); border-radius: 3px;">
+                                    <div class="progress w-100" style="height: 6px; background: var(--bg-surface-secondary); border-radius: 3px;">
                                         <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${m.id}" role="progressbar" style="width: ${pct}%"></div>
                                     </div>
                                 </div>
@@ -4297,7 +4341,7 @@
                         } else {
                             statusHtml = `
                                 <div id="dl-container-${m.id}" class="d-flex align-items-center justify-content-end w-100">
-                                    <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${m.id}" style="background: rgba(14,165,233,0.15); color: #38bdf8; border: 1px solid rgba(14,165,233,0.4); font-size: 0.7rem; letter-spacing: 0.05em;"><i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD</button>
+                                    <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${m.id}" style="background: var(--color-info-bg); color: var(--color-info-text); border: 1px solid var(--color-info-border); font-size: 0.7rem; letter-spacing: 0.05em;"><i class="bi bi-cloud-arrow-down mr-1"></i>DOWNLOAD</button>
                                 </div>
                             `;
                         }
@@ -4308,7 +4352,7 @@
                         } else if (m.size_mb > 0) {
                             sizeStr = `<span class="text-warning" title="Incomplete download file present">${m.size_mb} MB (Partial)</span>`;
                         }
-                        const rareBadge = m.rare_format ? `<span class="badge ml-1 font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; font-size: 0.65rem;">Niche format</span>` : '';
+                        const rareBadge = m.rare_format ? `<span class="badge ml-1 font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); font-size: 0.65rem;">Niche format</span>` : '';
 
                         html += `
                             <tr>
@@ -4380,7 +4424,7 @@
                 container.html(`
                     <div class="d-flex flex-column align-items-end w-100">
                         <div class="small text-info font-monospace mb-1 dl-text-${modelId}" style="font-size: 0.65rem;">CONNECTING...</div>
-                        <div class="progress w-100" style="height: 6px; background: rgba(255,255,255,0.1); border-radius: 3px;">
+                        <div class="progress w-100" style="height: 6px; background: var(--bg-surface-secondary); border-radius: 3px;">
                             <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${modelId}" role="progressbar" style="width: 0%"></div>
                         </div>
                     </div>
@@ -4409,17 +4453,17 @@
                         } else if (res.status.status === 'ready') {
                             clearInterval(activePolls[modelId]);
                             delete activePolls[modelId];
-                            container.html(`<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY</span>`);
+                            container.html(`<span class="badge badge-success font-monospace" style="background: var(--color-success-bg); color: var(--color-success-text); border: 1px solid var(--color-success-border);">READY</span>`);
                             loadLocalModelsStatus();
                         } else if (res.status.status === 'error') {
                             clearInterval(activePolls[modelId]);
                             delete activePolls[modelId];
                             window.sysAlert('Error downloading ' + modelId + ': ' + res.status.message, 'error');
                             container.html(`
-                                <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.4); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
+                                <button class="btn btn-sm font-monospace py-0 px-2 btn-download-model" data-id="${modelId}" style="background: var(--color-danger-bg); color: var(--color-danger-text); border: 1px solid var(--color-danger-border); font-size: 0.7rem;"><i class="bi bi-arrow-repeat mr-1"></i>RETRY</button>
                             `);
                             if (isThisMobilenet) {
-                                const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">ERROR</span>`;
+                                const badgeHtml = `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">ERROR</span>`;
                                 $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(badgeHtml);
                                 $('#btn-download-mobilenet-now, #btn-download-mobilenet-qc')
                                     .show().prop('disabled', false).html('<i class="bi bi-arrow-repeat mr-1"></i>RETRY');
@@ -4448,12 +4492,12 @@
                 const isDownloading = (activePolls[currentSelected] !== undefined) || (m && m.download_status && m.download_status.status === 'downloading');
                 const isError = !isReady && !isDownloading && (m && m.download_status && m.download_status.status === 'error');
                 const statusBadge = isReady ?
-                    `<span class="badge badge-success font-monospace" style="background: rgba(16,185,129,0.2); color: #10b981; border: 1px solid rgba(16,185,129,0.5);">READY (${m.size_mb} MB)</span>` :
+                    `<span class="badge badge-success font-monospace" style="background: var(--color-success-bg); color: var(--color-success-text); border: 1px solid var(--color-success-border);">READY (${m.size_mb} MB)</span>` :
                     (isDownloading ?
                         `<span class="badge badge-info font-monospace"><i class="spinner-border spinner-border-sm mr-1"></i>DOWNLOADING</span>` :
                         (isError ?
-                            `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">ERROR</span>` :
-                            `<span class="badge badge-warning font-monospace" style="background: rgba(245,158,11,0.2); color: #f59e0b; border: 1px solid rgba(245,158,11,0.5);">NOT DOWNLOADED</span>`));
+                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">ERROR</span>` :
+                            `<span class="badge badge-warning font-monospace" style="background: var(--color-warning-bg); color: var(--color-warning-text); border: 1px solid rgba(245,158,11,0.5);">NOT DOWNLOADED</span>`));
 
                 $('#mobilenet-status-badge, #mobilenet-qc-status-badge').html(statusBadge);
 

@@ -689,7 +689,7 @@
         <div class="modal-dialog modal-dialog-centered modal-sm" role="document">
             <div class="modal-content">
                 <div class="modal-body text-center" style="padding: 1.75rem 1.75rem 0.5rem;">
-                    <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:50%;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);">
+                    <span id="sysConfirmIconWrap" style="display:inline-flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:50%;background:var(--color-danger-bg);border:1px solid var(--color-danger-border);">
                         <i id="sysConfirmIcon" class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.45rem;line-height:1;"></i>
                     </span>
                     <p id="sysConfirmMessage" class="font-weight-medium text-main" style="margin:1rem 0 0;font-size:0.92rem;line-height:1.65;white-space:pre-line;word-break:break-word;"></p>
@@ -733,7 +733,7 @@
             <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
                 <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--border-color) !important;">
                     <div class="d-flex align-items-center">
-                        <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 34px; height: 34px; border-radius: var(--radius-xs); background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.35); color: #f59e0b;">
+                        <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 34px; height: 34px; border-radius: var(--radius-xs); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); color: var(--color-warning-text);">
                             <i class="bi bi-key-fill" style="font-size: 1.1rem;"></i>
                         </div>
                         <div>
@@ -1049,19 +1049,29 @@
             }
         };
 
-        $(document).on('show.bs.modal', '.modal', function () {
+        $(document).on('show.bs.modal', '.modal', function (event) {
             const openCount = $('.modal.show').length;
-            const newZ = 1050 + openCount * 20;
+            const newZ = Math.min(1060 + openCount * 20, 1280);
             $(this).css('z-index', newZ);
+            if (event.relatedTarget) this._z2yReturnFocus = event.relatedTarget;
+            else if (document.activeElement && document.activeElement !== document.body) this._z2yReturnFocus = document.activeElement;
             setTimeout(function () {
                 const $backdrop = $('.modal-backdrop').last();
                 $backdrop.css('z-index', newZ - 10);
             }, 10);
         });
 
+        $(document).on('shown.bs.modal', '.modal', function () {
+            if (this.contains(document.activeElement) && document.activeElement !== this) return;
+            const $target = $(this).find('input:not([type=hidden]):not(:disabled), select:not(:disabled), textarea:not(:disabled)').first();
+            if ($target.length) $target.focus();
+        });
+
         $(document).on('hidden.bs.modal', '.modal', function () {
             if ($('.modal.show').length > 0) {
                 $('body').addClass('modal-open');
+            } else if (this._z2yReturnFocus && document.contains(this._z2yReturnFocus)) {
+                this._z2yReturnFocus.focus();
             }
         });
     </script>
