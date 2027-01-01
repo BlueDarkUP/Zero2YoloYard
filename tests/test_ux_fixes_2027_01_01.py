@@ -27,4 +27,17 @@ class TestGlobalLayout(unittest.TestCase):
     def test_lang_zh(self):
         self.assertIn('lang="zh-CN"', self.layout)
 
+class TestSetup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.s=read('templates/setup.html')
+    def test_hardware_fail_branch(self): self.assertIn('硬件探测失败',self.s)
+    def test_no_auto_override_user_preset(self): self.assertIn('userTouchedPreset',self.s)
+    def test_preset_copy_matches_params(self):
+        self.assertIn('Res: 720p',self.s); self.assertNotIn('Workers:',self.s)
+    def test_enter_does_not_submit_early(self): self.assertIn("e.key === 'Enter'",self.s)
+    def test_autosave_default_on_speedrun_off(self):
+        self.assertIn('id="wizard-autosave" checked',self.s)
+        self.assertNotIn('id="wizard-speedrun" checked',self.s)
+    def test_review_full(self): self.assertIn('rev-autosave',self.s); self.assertIn('rev-mirror',self.s)
+
 if __name__=='__main__': unittest.main()

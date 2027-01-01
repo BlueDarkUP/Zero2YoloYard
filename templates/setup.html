@@ -270,7 +270,7 @@
                             <span id="disk-percent-text">0%</span>
                         </div>
                         <div class="progress" style="height: 6px;">
-                            <div id="disk-progress-bar" class="progress-bar bg-info" role="progressbar" style="width: 0%"></div>
+                            <div id="disk-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="磁盘已用比例" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%"></div>
                         </div>
                     </div>
                 </div>
@@ -285,7 +285,7 @@
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
                             <div class="font-weight-bold">Enable Domestic Mirror Acceleration (HF-Mirror / GH-Fast)</div>
-                            <div class="text-muted small">Automatically routes checkpoint weights via high-speed mirrors with automatic official fallback. Highly recommended for users in mainland China.</div>
+                            <div class="text-muted small">Automatically routes checkpoint weights via high-speed mirrors with automatic official fallback. 中国大陆用户强烈推荐开启（HF-Mirror / GH-Fast，失败自动回退官方源）。</div>
                         </div>
                         <div class="custom-control custom-switch ml-3">
                             <input type="checkbox" class="custom-control-input" id="wizard-use-mirror" checked>
@@ -310,43 +310,43 @@
             <div class="row">
                 <!-- Eco / CPU -->
                 <div class="col-md-6 col-lg-3 mb-3">
-                    <div class="preset-card" data-preset="eco">
+                    <div class="preset-card" data-preset="eco" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <span class="preset-badge badge-secondary">CPU ONLY / ECO</span>
                             <i class="bi bi-battery-charging text-muted font-size-lg"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Eco Lightweight</h6>
-                        <p class="text-muted small mb-2">Low RAM/VRAM footprint. SAM 2.1 Tiny, CLIP ViT-B/32, GKDT-L, 512px resolution.</p>
+                        <p class="text-muted small mb-2">Low RAM/VRAM footprint. SAM 2.1 Tiny, CLIP ViT-B/32, Pose Off, 720p resolution.</p>
                         <div class="font-monospace small text-muted border-top border-theme pt-2">
                             • SAM: Tiny<br>
                             • SAM 3: Off<br>
-                            • Res: 512px<br>
-                            • Workers: 2-4
+                            • Res: 720p<br>
+                            • Pose: Off
                         </div>
                     </div>
                 </div>
 
                 <!-- Balanced -->
                 <div class="col-md-6 col-lg-3 mb-3">
-                    <div class="preset-card selected" data-preset="balanced">
+                    <div class="preset-card selected" data-preset="balanced" tabindex="0" role="radio" aria-checked="true">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-warning">4G~6G VRAM</span>
-                            <i class="bi bi-check-circle-fill text-warning font-size-lg"></i>
+                            <span class="preset-badge badge-warning">建议 8G+ VRAM*</span>
+                            <i class="bi bi-check-circle-fill text-warning font-size-lg preset-check"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Balanced (Recommended)</h6>
-                        <p class="text-muted small mb-2">Ideal for consumer GPUs (RTX 3050/4050/2060). Fast point-clicks and open vocabulary.</p>
+                        <p class="text-muted small mb-2">Fast point-clicks and open vocabulary. *GKDT-L(~6.3GB)+LocateAnything-3B+SAM3 同时加载显存需求高，6G 卡请关 Pose 或 SAM3。</p>
                         <div class="font-monospace small text-muted border-top border-theme pt-2">
                             • SAM: Small<br>
                             • SAM 3: On (Retrieval)<br>
-                            • Res: 640px<br>
-                            • Workers: 8
+                            • Res: 1080p<br>
+                            • Pose: GKDT-L
                         </div>
                     </div>
                 </div>
 
                 <!-- Pro -->
                 <div class="col-md-6 col-lg-3 mb-3">
-                    <div class="preset-card" data-preset="pro">
+                    <div class="preset-card" data-preset="pro" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <span class="preset-badge badge-primary">8G~11G VRAM</span>
                             <i class="bi bi-cpu text-primary font-size-lg"></i>
@@ -355,16 +355,16 @@
                         <p class="text-muted small mb-2">High accuracy & fast tracking. SAM 2.1 Base+, CLIP ViT-B/16, TrueLAM batch pose.</p>
                         <div class="font-monospace small text-muted border-top border-theme pt-2">
                             • SAM: Base+<br>
-                            • SAM 3: Full Precision<br>
-                            • Res: 640px / 1024px<br>
-                            • Workers: 8-16
+                            • SAM 3: On<br>
+                            • Res: 1080p<br>
+                            • CLIP: ViT-B/16
                         </div>
                     </div>
                 </div>
 
                 <!-- Research -->
                 <div class="col-md-6 col-lg-3 mb-3">
-                    <div class="preset-card" data-preset="research">
+                    <div class="preset-card" data-preset="research" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <span class="preset-badge badge-success">12G+ WORKSTATION</span>
                             <i class="bi bi-stars text-success font-size-lg"></i>
@@ -375,7 +375,7 @@
                             • SAM: Large<br>
                             • Pose: GKDT-H<br>
                             • CLIP: ViT-L/14<br>
-                            • Res: 1024px
+                            • Res: Native (原始分辨率)
                         </div>
                     </div>
                 </div>
@@ -400,14 +400,14 @@
                 <div class="config-card-body">
                     <div class="form-row">
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">COMPUTE ACCELERATOR</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-gpu-device">COMPUTE ACCELERATOR</label>
                             <select id="wizard-gpu-device" class="form-control custom-select">
                                 <option value="auto">AUTO_DETECT (CUDA / CPU)</option>
                                 <option value="cpu">CPU_ONLY (SAFE)</option>
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">SAM 2.1 MODEL WEIGHT</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-sam-model">SAM 2.1 MODEL WEIGHT</label>
                             <select id="wizard-sam-model" class="form-control custom-select">
                                 <option value="none" data-level="0">DISABLE SAM (LOWEST FOOTPRINT)</option>
                                 <option value="sam2.1_t.pt" data-level="1">SAM 2.1 TINY (~75 MB)</option>
@@ -417,7 +417,7 @@
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">SAM 3 OPEN-VOCABULARY RETRIEVAL</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-feature-extractor">SAM 3 OPEN-VOCABULARY RETRIEVAL</label>
                             <select id="wizard-feature-extractor" class="form-control custom-select">
                                 <option value="on" selected>ENABLE (SMART SELECT / LAM / QC)</option>
                                 <option value="off">DISABLE (SAVES ~3.3GB VRAM)</option>
@@ -435,14 +435,14 @@
                 <div class="config-card-body">
                     <div class="form-row">
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">POSE ESTIMATION SWITCH</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-pose-model">POSE ESTIMATION SWITCH</label>
                             <select id="wizard-pose-model" class="form-control custom-select">
                                 <option value="on" selected>ENABLE GROUNDED KEYPOINT TRANSFORMER</option>
                                 <option value="off">DISABLE POSE ESTIMATION</option>
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">GKDT ARCHITECTURE & WEIGHT</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-gkdt-model-type">GKDT ARCHITECTURE & WEIGHT</label>
                             <select id="wizard-gkdt-model-type" class="form-control custom-select font-monospace">
                                 <option value="GKDT-L" selected>GKDT-L (App / DINOv3-L, ~6.3 GB)</option>
                                 <option value="GKDT-H">GKDT-H (App High-Precision / DINOv3-H, ~12.9 GB)</option>
@@ -451,7 +451,7 @@
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">DETECTOR BACKEND (BOUNDING BOX)</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-gkdt-detector">DETECTOR BACKEND (BOUNDING BOX)</label>
                             <select id="wizard-gkdt-detector" class="form-control custom-select font-monospace">
                                 <option value="LocateAnything-3B" selected>LocateAnything-3B (NVIDIA 3B, Highest Acc)</option>
                                 <option value="GroundingDINO">GroundingDINO Swin-T</option>
@@ -470,14 +470,14 @@
                 <div class="config-card-body">
                     <div class="form-row">
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">CLASSIFICATION SWITCH</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-cls-model">CLASSIFICATION SWITCH</label>
                             <select id="wizard-cls-model" class="form-control custom-select">
                                 <option value="on" selected>ENABLE CLIP ZERO-SHOT & K-MEANS</option>
                                 <option value="off">DISABLE CLASSIFICATION MODULE</option>
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">CLIP MODEL CHECKPOINT</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-clip-model">CLIP MODEL CHECKPOINT</label>
                             <select id="wizard-clip-model" class="form-control custom-select font-monospace">
                                 <option value="clip-vit-base-patch32" selected>clip-vit-base-patch32 (Fast, ~605 MB)</option>
                                 <option value="clip-vit-base-patch16">clip-vit-base-patch16 (Fine-grain, ~599 MB)</option>
@@ -514,9 +514,9 @@
                 <div class="config-card-body">
                     <div class="form-row">
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">FRAME EXTRACTION STRATEGY</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-extraction-mode">FRAME EXTRACTION STRATEGY</label>
                             <select id="wizard-extraction-mode" class="form-control custom-select">
-                                <option value="all" selected>EXTRACT ALL FRAMES (1:1 NATIVE)</option>
+                                <option value="all" selected>EXTRACT ALL FRAMES (1:1 NATIVE) 抽全部帧（占磁盘，长视频慎选）</option>
                                 <option value="fps_1">1 FRAME PER SECOND (1 FPS)</option>
                                 <option value="fps_2">2 FRAMES PER SECOND (2 FPS)</option>
                                 <option value="fps_5">5 FRAMES PER SECOND (5 FPS)</option>
@@ -534,7 +534,7 @@
                             <input type="range" class="custom-range" id="wizard-jpeg-quality" min="40" max="100" step="5" value="85">
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">MAX FRAME RESOLUTION LIMIT</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-max-resolution">MAX FRAME RESOLUTION LIMIT</label>
                             <select id="wizard-max-resolution" class="form-control custom-select font-monospace">
                                 <option value="1080" selected>DOWNSAMPLE TO 1080P (SAFE)</option>
                                 <option value="720">DOWNSAMPLE TO 720P (FAST)</option>
@@ -552,7 +552,7 @@
                 <div class="config-card-body">
                     <div class="form-row">
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">DEFAULT TOOL MODE</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-annotation-mode">DEFAULT TOOL MODE</label>
                             <select id="wizard-annotation-mode" class="form-control custom-select">
                                 <option value="manual" selected>MANUAL DRAW RECTANGLE</option>
                                 <option value="sam">SAM 2.1 (CLICK-TO-SEGMENT)</option>
@@ -563,32 +563,32 @@
                         <div class="form-group col-md-4">
                             <label class="font-weight-bold small text-muted">SPEEDRUN MODE (AUTO-NEXT)</label>
                             <div class="custom-control custom-switch mt-2">
-                                <input type="checkbox" class="custom-control-input" id="wizard-speedrun" checked>
-                                <label class="custom-control-label font-monospace text-warning" for="wizard-speedrun">AUTO ADVANCE ON TAGGING</label>
+                                <input type="checkbox" class="custom-control-input" id="wizard-speedrun">
+                                <label class="custom-control-label font-monospace text-warning" for="wizard-speedrun">AUTO ADVANCE ON TAGGING 打标后自动下一帧</label>
                             </div>
                         </div>
                         <div class="form-group col-md-4">
                             <label class="font-weight-bold small text-muted">NAVIGATION AUTO-SAVE</label>
                             <div class="custom-control custom-switch mt-2">
-                                <input type="checkbox" class="custom-control-input" id="wizard-autosave">
-                                <label class="custom-control-label font-monospace" for="wizard-autosave">SAVE ON FRAME NAVIGATE</label>
+                                <input type="checkbox" class="custom-control-input" id="wizard-autosave" checked>
+                                <label class="custom-control-label font-monospace" for="wizard-autosave">SAVE ON FRAME NAVIGATE 切帧自动保存（推荐开，关掉切帧会丢未保存标注）</label>
                             </div>
                         </div>
                     </div>
                     <div class="form-row mt-2">
                         <div class="form-group col-md-4">
                             <label class="font-weight-bold small text-muted">DATASET TRAIN/VAL/TEST SPLIT</label>
-                            <input type="text" class="form-control font-monospace" value="70% Train / 20% Val / 10% Test" readonly>
+                            <div class="form-control font-monospace" aria-readonly="true">70% Train / 20% Val / 10% Test</div>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">SPLIT ISOLATION STRATEGY</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-split-strategy">SPLIT ISOLATION STRATEGY</label>
                             <select id="wizard-split-strategy" class="form-control custom-select">
                                 <option value="group_by_video" selected>GROUP BY VIDEO UUID (PREVENTS LEAKAGE)</option>
                                 <option value="random">RANDOM UNIFORM SHUFFLE</option>
                             </select>
                         </div>
                         <div class="form-group col-md-4">
-                            <label class="font-weight-bold small text-muted">ZIP EXPORT COMPRESSION</label>
+                            <label class="font-weight-bold small text-muted" for="wizard-zip-compression">ZIP EXPORT COMPRESSION</label>
                             <select id="wizard-zip-compression" class="form-control custom-select">
                                 <option value="standard" selected>STANDARD (DEFLATED)</option>
                                 <option value="fast">FAST (STORE ONLY)</option>
@@ -626,7 +626,14 @@
                             <tr><td class="text-muted pl-4">DETECTOR_BACKEND:</td><td class="font-weight-bold" id="rev-detector">LocateAnything-3B</td></tr>
                             <tr><td class="text-muted pl-4">CLIP_CLASSIFICATION:</td><td class="font-weight-bold" id="rev-clip">ViT-B/32 (Ensembling)</td></tr>
                             <tr><td class="text-muted pl-4">FRAME_EXTRACTION:</td><td class="font-weight-bold" id="rev-extract">All Frames @ 85% JPEG</td></tr>
-                            <tr><td class="text-muted pl-4">DATASET_SPLIT:</td><td class="font-weight-bold" id="rev-split">70 / 20 / 10 (Group by Video)</td></tr>
+                            <tr><td class="text-muted pl-4">DATASET_SPLIT:</td><td class="font-weight-bold" id="rev-split">70 / 20 / 10</td></tr>
+                            <tr><td class="text-muted pl-4">MAX_RESOLUTION:</td><td class="font-weight-bold" id="rev-maxres">1080p</td></tr>
+                            <tr><td class="text-muted pl-4">POSE / CLS:</td><td class="font-weight-bold" id="rev-posecls">ON / ON</td></tr>
+                            <tr><td class="text-muted pl-4">DEFAULT_TOOL:</td><td class="font-weight-bold" id="rev-tool">MANUAL</td></tr>
+                            <tr><td class="text-muted pl-4">AUTOSAVE 切帧保存:</td><td class="font-weight-bold" id="rev-autosave">ON</td></tr>
+                            <tr><td class="text-muted pl-4">SPEEDRUN 自动下一帧:</td><td class="font-weight-bold" id="rev-speedrun">OFF</td></tr>
+                            <tr><td class="text-muted pl-4">MIRROR 镜像加速:</td><td class="font-weight-bold" id="rev-mirror">ON</td></tr>
+                            <tr><td class="text-muted pl-4">ZIP_COMPRESSION:</td><td class="font-weight-bold" id="rev-zip">STANDARD</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -634,7 +641,7 @@
 
             <div class="alert alert-info rounded-0 small font-monospace">
                 <i class="bi bi-info-circle-fill mr-1"></i>
-                Settings will be atomically saved to <code>settings.json</code>. You can change any setting at any time from the Config tab on the main dashboard.
+                设置将保存到 <code>settings.json</code>，之后可在主界面 Config 页随时修改。提交只是保存设置，不会立即下载模型。
             </div>
 
             <div class="d-flex justify-content-between align-items-center mt-4">
@@ -655,6 +662,9 @@
 $(document).ready(function() {
     let currentStep = 1;
     let selectedPreset = 'balanced';
+    let userTouchedPreset = false;
+    let visitedSteps = new Set([1]);
+    let submitting = false;
 
     // Range input live badges
     $('#wizard-jpeg-quality').on('input', function() {
@@ -670,12 +680,15 @@ $(document).ready(function() {
         $('.wizard-step-panel').removeClass('active');
         $(`#step-panel-${step}`).addClass('active');
 
+        visitedSteps.add(step);
         $('.step-indicator').each(function() {
             const s = parseInt($(this).data('step'));
-            $(this).removeClass('active completed');
-            if (s === step) $(this).addClass('active');
-            else if (s < step) $(this).addClass('completed');
+            $(this).removeClass('active completed').removeAttr('aria-current');
+            if (s === step) $(this).addClass('active').attr('aria-current', 'step');
+            else if (visitedSteps.has(s)) $(this).addClass('completed');
         });
+        const $panel = $(`#step-panel-${step}`);
+        $panel.attr('tabindex', '-1');
 
         if (step === 5) updateReviewTable();
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -683,7 +696,7 @@ $(document).ready(function() {
 
     $('.btn-next').on('click', function() { goToStep($(this).data('next')); });
     $('.btn-prev').on('click', function() { goToStep($(this).data('prev')); });
-    $('.step-indicator').on('click', function() { goToStep($(this).data('step')); });
+    $('.step-indicator').on('click', function() { if (!submitting) goToStep($(this).data('step')); });
 
     // Preset selection logic
     const PRESETS = {
@@ -709,11 +722,19 @@ $(document).ready(function() {
         }
     };
 
-    $('.preset-card').on('click', function() {
-        $('.preset-card').removeClass('selected');
-        $(this).addClass('selected');
-        selectedPreset = $(this).data('preset');
+    function selectPresetCard($card, byUser) {
+        $('.preset-card').removeClass('selected').attr('aria-checked', 'false');
+        $('.preset-card .preset-check').remove();
+        $card.addClass('selected').attr('aria-checked', 'true');
+        $card.find('.d-flex').first().append('<i class="bi bi-check-circle-fill text-warning font-size-lg preset-check"></i>');
+        selectedPreset = $card.data('preset');
+        if (byUser) userTouchedPreset = true;
         applyPreset(selectedPreset);
+        saveDraft();
+    }
+    $('.preset-card').on('click', function() { selectPresetCard($(this), true); });
+    $('.preset-card').on('keydown', function(e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectPresetCard($(this), true); }
     });
 
     function applyPreset(presetKey) {
@@ -732,32 +753,33 @@ $(document).ready(function() {
 
     // Hardware Telemetry Detection
     $.get('/api/detect_hardware', function(hw) {
+        hw = hw || {};
         $('#hardware-loading').hide();
         $('#hardware-info').fadeIn();
 
-        $('#hw-gpu').text(hw.has_cuda ? hw.gpu_name : 'CPU ONLY / NO CUDA');
-        $('#hw-vram').text(hw.has_cuda ? hw.vram_gb + ' GB' : 'N/A');
+        $('#hw-gpu').text(hw.has_cuda ? (hw.gpu_name || 'CUDA GPU') : 'CPU ONLY / NO CUDA');
+        $('#hw-vram').text(hw.has_cuda && hw.vram_gb > 0 ? hw.vram_gb + ' GB' : 'N/A');
         $('#hw-ram').text(hw.ram_gb > 0 ? hw.ram_gb + ' GB' : 'UNKNOWN');
-        $('#hw-cpu').text(hw.cpu_cores + ' CORES');
+        $('#hw-cpu').text(hw.cpu_cores > 0 ? hw.cpu_cores + ' CORES' : 'UNKNOWN');
 
         if (hw.disk_total_gb > 0) {
             $('#hw-disk').text(hw.disk_free_gb + ' GB / ' + hw.disk_total_gb + ' GB');
             const usedPercent = Math.round(((hw.disk_total_gb - hw.disk_free_gb) / hw.disk_total_gb) * 100);
             $('#disk-percent-text').text(usedPercent + '% USED');
-            $('#disk-progress-bar').css('width', usedPercent + '%');
+            $('#disk-progress-bar').css('width', usedPercent + '%').attr('aria-valuenow', usedPercent);
             if (hw.disk_free_gb < 10) {
                 $('#disk-progress-bar').removeClass('bg-info bg-warning').addClass('bg-danger');
             } else if (hw.disk_free_gb < 30) {
                 $('#disk-progress-bar').removeClass('bg-info bg-danger').addClass('bg-warning');
             }
         } else {
-            $('#hw-disk').text('AVAILABLE');
+            $('#hw-disk').text('UNKNOWN 未知');
         }
 
         // Populate CUDA devices
         if (hw.gpu_devices && hw.gpu_devices.length > 0) {
             hw.gpu_devices.forEach(dev => {
-                $('#wizard-gpu-device').append(`<option value="${dev.id}">CUDA: ${dev.name}</option>`);
+                $('#wizard-gpu-device').append($('<option>').val(dev.id).text('CUDA: ' + dev.name));
             });
         }
 
@@ -780,7 +802,13 @@ $(document).ready(function() {
         }
 
         $('#hw-tier').removeClass('badge-primary').addClass(tierClass).text(tierLabel);
-        $(`.preset-card[data-preset="${recommendedPreset}"]`).trigger('click');
+        if (!userTouchedPreset) {
+            selectPresetCard($(`.preset-card[data-preset="${recommendedPreset}"]`), false);
+        } else if (recommendedPreset !== selectedPreset) {
+            window.sysAlert && window.sysAlert('硬件探测推荐 ' + recommendedPreset.toUpperCase() + ' 档，你已手动选择，未覆盖你的选择。', 'info');
+        }
+    }).fail(function() {
+        $('#hardware-loading').html('<div class="text-warning">硬件探测失败，请手动选择下面的预设档位。Hardware detection failed — please choose a preset manually.</div>');
     });
 
     function updateReviewTable() {
@@ -792,14 +820,81 @@ $(document).ready(function() {
         $('#rev-detector').text($('#wizard-gkdt-detector option:selected').text());
         $('#rev-clip').text($('#wizard-clip-model option:selected').text() + ($('#wizard-clip-ensemble').is(':checked') ? ' (Ensemble)' : ''));
         $('#rev-extract').text($('#wizard-extraction-mode option:selected').text() + ' @ ' + $('#wizard-jpeg-quality').val() + '%');
-        $('#rev-split').text($('#wizard-split-strategy option:selected').text());
+        $('#rev-split').text('70 / 20 / 10 · ' + $('#wizard-split-strategy option:selected').text());
+        $('#rev-maxres').text($('#wizard-max-resolution option:selected').text());
+        $('#rev-posecls').text(($('#wizard-pose-model').val() === 'on' ? 'ON' : 'OFF') + ' / ' + ($('#wizard-cls-model').val() === 'on' ? 'ON' : 'OFF'));
+        $('#rev-tool').text($('#wizard-annotation-mode option:selected').text());
+        $('#rev-autosave').text($('#wizard-autosave').is(':checked') ? 'ON' : 'OFF（切帧丢未保存标注！）');
+        $('#rev-speedrun').text($('#wizard-speedrun').is(':checked') ? 'ON' : 'OFF');
+        $('#rev-mirror').text($('#wizard-use-mirror').is(':checked') ? 'ON' : 'OFF');
+        $('#rev-zip').text($('#wizard-zip-compression option:selected').text());
+        // Preset label must not lie after manual tweaks.
+        const p = PRESETS[selectedPreset];
+        const diverged = p && ($('#wizard-sam-model').val() !== p.sam_model || $('#wizard-max-resolution').val() !== p.max_res || $('#wizard-feature-extractor').val() !== p.feature_extractor);
+        $('#rev-preset').text(selectedPreset.toUpperCase() + (diverged ? '（已手动修改）' : ''));
     }
 
+    // Switch state labels flip with the toggle.
+    $('.custom-control-input[type=checkbox]').each(function() {
+        const $label = $('label[for="' + this.id + '"]');
+        const base = $label.text().replace(/\s*(ENABLED|DISABLED)\s*$/, '');
+        const sync = () => $label.text(base + ' — ' + (this.checked ? 'ENABLED 已开' : 'DISABLED 已关'));
+        $(this).on('change', sync); sync();
+    });
+    // Incompatible combos: CPU-only + GKDT-H, SAM off + SAM default tool.
+    function checkCombos() {
+        const cpu = $('#wizard-gpu-device').val() === 'cpu';
+        const gkdtH = String($('#wizard-gkdt-model-type').val()).indexOf('GKDT-H') === 0;
+        if (cpu && gkdtH) window.sysAlert && window.sysAlert('CPU_ONLY 与 GKDT-H（~12.9GB）组合极慢，建议改 GKDT-L 或关 Pose。', 'warning');
+        if ($('#wizard-sam-model').val() === 'none' && $('#wizard-annotation-mode').val() === 'sam') {
+            $('#wizard-annotation-mode').val('manual');
+            window.sysAlert && window.sysAlert('SAM 已禁用，默认工具已改回手动绘制。', 'warning');
+        }
+        const poseOff = $('#wizard-pose-model').val() !== 'on';
+        $('#wizard-gkdt-model-type, #wizard-gkdt-detector').prop('disabled', poseOff);
+        const clsOff = $('#wizard-cls-model').val() !== 'on';
+        $('#wizard-clip-model, #wizard-clip-ensemble').prop('disabled', clsOff);
+    }
+    $('#wizard-gpu-device, #wizard-gkdt-model-type, #wizard-sam-model, #wizard-annotation-mode, #wizard-pose-model, #wizard-cls-model').on('change', checkCombos);
+    checkCombos();
+    // Draft persistence (refresh-safe).
+    function saveDraft() {
+        try {
+            const data = {preset: selectedPreset};
+            $('#wizard-form select, #wizard-form input').each(function() { if (this.id) data[this.id] = this.type === 'checkbox' ? this.checked : $(this).val(); });
+            sessionStorage.setItem('z2y_setup_draft', JSON.stringify(data));
+        } catch (e) {}
+    }
+    try {
+        const draft = JSON.parse(sessionStorage.getItem('z2y_setup_draft') || 'null');
+        if (draft) {
+            Object.keys(draft).forEach(id => {
+                const el = document.getElementById(id); if (!el) return;
+                if (el.type === 'checkbox') el.checked = !!draft[id]; else $(el).val(draft[id]);
+            });
+            if (draft.preset && PRESETS[draft.preset]) { selectedPreset = draft.preset; userTouchedPreset = true;
+                $('.preset-card').removeClass('selected').attr('aria-checked','false');
+                $(`.preset-card[data-preset="${draft.preset}"]`).addClass('selected').attr('aria-checked','true'); }
+            $('#wizard-jpeg-quality').trigger('input'); checkCombos();
+        }
+    } catch (e) {}
+    $('#wizard-form').on('change input', 'select, input', saveDraft);
+    // Enter = next step, never implicit submit before review.
+    $('#wizard-form').on('keydown', function(e) {
+        if (e.key === 'Enter' && !e.isComposing && currentStep < 5 && e.target.tagName !== 'BUTTON') {
+            e.preventDefault(); goToStep(currentStep + 1);
+        }
+    });
+    window.addEventListener('beforeunload', function(e) {
+        if (!submitting && sessionStorage.getItem('z2y_setup_draft')) { e.preventDefault(); e.returnValue = ''; }
+    });
     // Submit handler
     $('#wizard-form').on('submit', function(e) {
         e.preventDefault();
         const $btn = $('#btn-complete-setup');
-        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> BOOTING ENGINE...');
+        if (submitting) return; submitting = true;
+        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> 保存设置中 Saving settings...');
+        $('.btn-prev, .btn-next, .step-indicator').prop('disabled', true);
 
         const samVal = $('#wizard-sam-model').val();
 
@@ -808,7 +903,7 @@ $(document).ready(function() {
             gpu_device: $('#wizard-gpu-device').val(),
 
             enable_sam_model: samVal !== 'none',
-            sam_model_checkpoint: samVal === 'none' ? 'sam2.1_t.pt' : samVal,
+            sam_model_checkpoint: samVal === 'none' ? null : samVal,
             enable_feature_extractor: $('#wizard-feature-extractor').val() === 'on',
 
             enable_pose_model: $('#wizard-pose-model').val() === 'on',
@@ -834,14 +929,18 @@ $(document).ready(function() {
 
         $.ajax({
             url: '/api/complete_setup',
+            timeout: 30000,
             type: 'POST',
             contentType: 'application/json',
             data: JSON.stringify(payload),
             success: function(res) {
                 if (res.success) {
-                    setTimeout(() => { window.location.href = '/'; }, 600);
+                    try { sessionStorage.removeItem('z2y_setup_draft'); } catch (e) {}
+                    window.sysAlert && window.sysAlert('设置已保存，正在进入主界面。Settings saved.', 'success');
+                    setTimeout(() => { window.location.href = '/'; }, 900);
                 } else {
                     window.sysAlert('Error saving setup: ' + (res.message || 'Unknown error'), 'error');
+                    submitting = false; $('.btn-prev, .btn-next, .step-indicator').prop('disabled', false);
                     $btn.prop('disabled', false).html('Save Configuration & Launch <i class="bi bi-rocket-takeoff ml-2"></i>');
                 }
             },
