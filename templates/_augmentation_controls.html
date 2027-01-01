@@ -63,12 +63,14 @@
     }
 </style>
 
+<div class="small text-muted mb-2"><span class="aug-enabled-summary">已启用增强项计数加载中…</span>
+<button type="button" class="btn btn-xs btn-outline-secondary ml-2 aug-reset-defaults">恢复默认（hflip/rotate/HSV/BC 开）</button></div>
 <div class="accordion" id="aug-accordion">
 
     <!-- 1. Geometric Transforms -->
     <div class="card aug-card">
         <div class="card-header aug-card-header" id="headingGeo">
-            <button class="btn aug-btn-link" type="button" data-toggle="collapse" data-target="#collapse-geometric">
+            <button class="btn aug-btn-link" type="button" data-toggle="collapse" data-target="#collapse-geometric" aria-expanded="true" aria-controls="collapse-geometric">
                 <i class="bi bi-arrows-move"></i> Geometric Transforms
             </button>
         </div>
@@ -195,7 +197,7 @@
     <!-- 2. Crop & Pad -->
     <div class="card aug-card">
         <div class="card-header aug-card-header">
-            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-crop">
+            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-crop" aria-expanded="false" aria-controls="collapse-crop">
                 <i class="bi bi-crop"></i> Crop & Pad
             </button>
         </div>
@@ -224,7 +226,7 @@
     <!-- 3. Color & Lighting -->
     <div class="card aug-card">
         <div class="card-header aug-card-header">
-            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-color">
+            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-color" aria-expanded="false" aria-controls="collapse-color">
                 <i class="bi bi-palette"></i> Color & Lighting
             </button>
         </div>
@@ -305,7 +307,7 @@
     <!-- 4. Blur & Noise -->
     <div class="card aug-card">
         <div class="card-header aug-card-header">
-            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-blur">
+            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-blur" aria-expanded="false" aria-controls="collapse-blur">
                 <i class="bi bi-droplet-half"></i> Blur & Noise
             </button>
         </div>
@@ -359,7 +361,7 @@
     <!-- 5. Dropout & Cutout -->
     <div class="card aug-card">
         <div class="card-header aug-card-header">
-            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-dropout">
+            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-dropout" aria-expanded="false" aria-controls="collapse-dropout">
                 <i class="bi bi-grid-3x3"></i> Dropout (Cutout)
             </button>
         </div>
@@ -396,7 +398,7 @@
     <!-- 6. Advanced -->
     <div class="card aug-card">
         <div class="card-header aug-card-header">
-            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-advanced">
+            <button class="btn aug-btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse-advanced" aria-expanded="false" aria-controls="collapse-advanced">
                 <i class="bi bi-puzzle"></i> Advanced
             </button>
         </div>
@@ -421,3 +423,40 @@
         </div>
     </div>
 </div>
+<script>
+(function(){
+  function refreshAugSummary(scope){
+    var root = scope || document;
+    root.querySelectorAll('.aug-enabled-summary').forEach(function(el){
+      var container = el.closest('.card, form, #preview-aug-controls, body');
+      var boxes = (container||document).querySelectorAll('.aug-option input[type=checkbox][id$="-enabled"]');
+      var on = Array.prototype.filter.call(boxes, function(b){return b.checked;}).length;
+      el.textContent = '已启用增强 ' + on + ' / ' + boxes.length + ' 项（折叠区内也计入）';
+    });
+  }
+  document.addEventListener('change', function(e){
+    if (e.target.matches && e.target.matches('.aug-option input[type=checkbox]')) {
+      refreshAugSummary();
+      // contradiction: enabled but p=0
+      var opt = e.target.closest('.aug-option');
+      if (opt && e.target.checked) {
+        var p = opt.querySelector('input[type=range][id$="-p"]');
+        if (p && parseFloat(p.value) === 0 && window.sysAlert) window.sysAlert('该增强已启用但概率 p=0，实际不会生效。', 'warning');
+      }
+    }
+    if (e.target.classList && e.target.classList.contains('aug-reset-defaults')) {}
+  });
+  document.addEventListener('click', function(e){
+    if (e.target.classList && e.target.classList.contains('aug-reset-defaults')) {
+      var defaults = {'aug-hflip-enabled':1,'aug-rotate-enabled':1,'aug-hsv-enabled':1,'aug-bc-enabled':1};
+      document.querySelectorAll('.aug-option input[type=checkbox][id$="-enabled"]').forEach(function(b){
+        b.checked = !!defaults[b.id]; b.dispatchEvent(new Event('change', {bubbles:true}));
+      });
+      refreshAugSummary();
+    }
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){refreshAugSummary();});
+  else refreshAugSummary();
+  setTimeout(refreshAugSummary, 800);
+})();
+</script>

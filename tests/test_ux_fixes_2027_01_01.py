@@ -52,4 +52,12 @@ class TestRoot(unittest.TestCase):
     def test_video_annotate_entry(self): self.assertIn('btn-annotate-video',self.s)
     def test_aug_val_display(self): self.assertIn(".aug-val-display",self.s)
 
+class TestDatasetAnalysis(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.s=read('templates/dataset_analysis.html')
+    def test_save_disabled_until_loaded(self): self.assertIn('analysisLoaded',self.s)
+    def test_chart_pinned(self): self.assertIn('chart.js@4',self.s)
+    def test_preview_seq(self): self.assertIn('previewSeq',self.s)
+    def test_dirty_guard(self): self.assertIn('augDirty',self.s)
+
 if __name__=='__main__': unittest.main()
