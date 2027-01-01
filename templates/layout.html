@@ -156,7 +156,7 @@
         .sys-toast.toast-success { border-left-color: var(--color-success) !important; }
         .sys-toast.toast-warning { border-left-color: var(--color-warning) !important; }
         .sys-toast.toast-info { border-left-color: var(--color-info) !important; }
-        
+
         .sys-toast .toast-header {
             background-color: transparent !important;
             border-bottom: 1px solid var(--border-color) !important;
@@ -189,7 +189,7 @@
             color: var(--text-secondary);
             text-shadow: none;
             opacity: 0.75;
-            outline: none;
+
             font-size: 1.15rem;
             font-weight: 300;
             line-height: 1;
@@ -202,7 +202,7 @@
             opacity: 1;
             transform: none;
         }
-    
+
         /* ==================== FLOATING ANIMATED OVERLAY SCROLLBAR ==================== */
         html {
             scrollbar-width: none !important;
@@ -315,7 +315,7 @@
 
         .sys-floating-scrollbar.is-dragging .sys-scrollbar-thumb {
             cursor: grabbing !important;
-            
+
         }
 
     </style>
@@ -351,7 +351,7 @@
                 <!-- User Profile Dropdown Pill / Sign In Action -->
                 {% if current_user %}
                 <div class="dropdown mr-3">
-                    <button type="button" class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); outline: none; box-shadow: none;">
+                    <button type="button" class="btn btn-sm d-flex align-items-center py-1 px-2 border dropdown-toggle" id="userNavDropdown" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm); color: var(--text-main); box-shadow: none;">
                         <div class="d-flex align-items-center justify-content-center mr-2" style="width: 22px; height: 22px; border-radius: 50%; background: var(--bg-surface-hover); border: 1px solid var(--border-highlight); font-size: 0.72rem; color: var(--color-primary-accent);">
                             <i class="bi bi-person-fill"></i>
                         </div>
@@ -364,7 +364,7 @@
                         <div class="px-3 py-2 border-bottom" style="border-color: var(--border-color) !important;">
                             <div class="font-weight-bold text-main" style="font-size: 0.84rem;">{{ current_user.display_name or current_user.username }}</div>
                             <div class="small text-muted font-monospace mt-1" style="font-size: 0.68rem;">
-                                @{{ current_user.username }} &bull; 
+                                @{{ current_user.username }} &bull;
                                 {% if current_user.role == 'admin' %}
                                 <span class="badge badge-primary font-monospace" style="font-size: 0.6rem;">ADMIN</span>
                                 {% elif current_user.role == 'reviewer' %}
@@ -406,7 +406,7 @@
                         <span class="status-indicator" id="nav-conn-dot"></span> <span id="nav-conn-text">Checking…</span>
                     </div>
                 </div>
-                
+
             </div>
         </div>
     </nav>
@@ -709,7 +709,7 @@
                     <h6 id="sysPromptTitle" class="modal-title font-weight-bold text-main text-uppercase">
                         <i class="bi bi-pencil mr-2"></i> Edit Prompt
                     </h6>
-                    <button type="button" class="close text-secondary" data-dismiss="modal" aria-label="Close" style="outline: none;">
+                    <button type="button" class="close text-secondary" data-dismiss="modal" aria-label="Close">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>
@@ -741,7 +741,7 @@
                             <span class="text-muted font-monospace" style="font-size: 0.65rem;">UPDATE ACCOUNT SECURITY CREDENTIALS</span>
                         </div>
                     </div>
-                    <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close" style="outline: none;">
+                    <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close">
                         <span aria-hidden="true">&times;</span>
                     </button>
                 </div>

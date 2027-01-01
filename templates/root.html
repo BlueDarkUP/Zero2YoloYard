@@ -1487,7 +1487,7 @@
                                             </div>
                                         </div>
                                         <div class="alert alert-secondary rounded-0 small font-monospace">
-                                            <i class="bi bi-folder-fill mr-1 text-primary"></i> STORAGE_PATH: <code>local_storage/</code> &nbsp;|&nbsp; 
+                                            <i class="bi bi-folder-fill mr-1 text-primary"></i> STORAGE_PATH: <code>local_storage/</code> &nbsp;|&nbsp;
                                             <i class="bi bi-database-fill mr-1 text-warning"></i> DATABASE: <code>ftc_ml.db</code> (SQLite WAL Mode)
                                         </div>
                                         <div class="d-flex flex-wrap mt-3">
@@ -2155,7 +2155,7 @@
         <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
             <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--border-color) !important;">
                 <div class="d-flex align-items-center">
-                    <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; border-radius: var(--radius-xs); background: rgba(234, 179, 8, 0.15); border: 1px solid rgba(234, 179, 8, 0.3); color: #eab308;">
+                    <div class="mr-3 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px; border-radius: var(--radius-xs); background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); color: var(--color-warning-text);">
                         <i class="bi bi-shield-lock" style="font-size: 1rem;"></i>
                     </div>
                     <div>
@@ -2163,7 +2163,7 @@
                         <span class="text-muted font-monospace" style="font-size: 0.65rem;">ADMINISTRATIVE CREDENTIAL OVERRIDE</span>
                     </div>
                 </div>
-                <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close" style="outline: none;">
+                <button type="button" class="close text-muted" data-dismiss="modal" aria-label="Close">
                     <span aria-hidden="true">&times;</span>
                 </button>
             </div>
@@ -2171,7 +2171,7 @@
                 <div class="modal-body p-4">
                     <div id="reset-pw-alert" class="alert alert-danger py-2 px-3 small font-monospace" style="display: none; border-radius: var(--radius-xs); border-left: 3px solid var(--color-danger); background: var(--color-danger-bg); color: var(--color-danger-text);"></div>
                     <input type="hidden" id="reset-pw-user-id">
-                    
+
                     <div class="form-group mb-3">
                         <label class="small font-weight-bold text-secondary font-monospace" style="font-size: 0.72rem;">NEW PASSWORD</label>
                         <div class="position-relative d-flex align-items-center">
@@ -4390,9 +4390,9 @@
             const sizeTxt = btn.closest('tr').find('td').eq(3).text().trim();
             if (!(await window.z2yConfirm('Download model ' + modelId + (sizeTxt && sizeTxt !== '--' ? ' (' + sizeTxt + ')' : '') + '?'))) return;
             const useMirror = $('#use-mirror-switch').is(':checked');
-            
+
             btn.prop('disabled', true).html('<i class="spinner-border spinner-border-sm mr-1"></i>STARTING...');
-            
+
             $.ajax({
                 url: '/api/local_models/download',
                 type: 'POST',
@@ -4430,7 +4430,7 @@
                     </div>
                 `);
             }
-            
+
             activePolls[modelId] = setInterval(() => {
                 $.get('/api/local_models/download_status/' + modelId, function(res) {
                     if (res.success && res.status) {

@@ -142,7 +142,7 @@
         width: 100%;
         background: transparent;
     }
-    input[type=range].custom-range:focus { outline: none; }
+    input[type=range].custom-range:focus { }
     input[type=range].custom-range::-webkit-slider-thumb {
         -webkit-appearance: none;
         height: 16px;
@@ -328,7 +328,7 @@
         opacity: 1;
         transform: scale(1);
         transition: transform 160ms var(--ease-enter), opacity 160ms var(--ease-enter);
-        
+
     }
         .keybind-modal-header {
         display: flex;
@@ -456,7 +456,7 @@
         font-variant-numeric: tabular-nums;
         text-align: right;
         width: 50px;
-        outline: none;
+
         padding: 0;
     }
     .target-frame-input::-webkit-outer-spin-button,
@@ -478,7 +478,7 @@
         transition: none;
         display: flex;
         align-items: center;
-        outline: none;
+
     }
     .target-frame-btn:hover {
         color: var(--color-primary);
@@ -1000,12 +1000,12 @@
         <div class="keybind-modal-header">
             <i class="bi bi-keyboard-fill text-primary mr-2" style="font-size: 1.3rem;"></i>
             <span class="font-weight-bold">ASSIGN HOTKEY SHORTCUT</span>
-            <button type="button" class="close text-secondary ml-auto" id="close-keybind-modal-btn" aria-label="Close" style="outline: none;">&times;</button>
+            <button type="button" class="close text-secondary ml-auto" id="close-keybind-modal-btn" aria-label="Close">&times;</button>
         </div>
         <div class="keybind-modal-body">
             <div class="mb-2 text-muted small">Target Class:</div>
             <div id="keybind-target-class-badge" class="target-class-pill mb-3">-</div>
-            
+
             <div class="key-press-box">
                 <div id="keybind-display-ring" class="key-display-ring">
                     <span id="keybind-live-display">...</span>
@@ -1267,7 +1267,7 @@
 
                     if (res.success) {
                         window.sysAlert(`CLIP Zero-Shot complete! Pre-annotated ${res.updated_count} of ${res.total_scanned} frames.`, 'success');
-                        
+
                         let html = `
                             <div class="alert alert-success font-monospace small">
                                 <i class="bi bi-check-circle-fill mr-1"></i> Pre-annotated <strong>${res.updated_count}</strong> frames with threshold >= ${confThreshold}.
@@ -1376,7 +1376,7 @@
             clusters.forEach((cluster, idx) => {
                 const clusterId = cluster.cluster_id;
                 const images = cluster.images || [];
-                
+
                 let classOptionsHtml = '<option value="" selected disabled>Select Tag...</option>';
                 definedClasses.forEach(cls => {
                     classOptionsHtml += `<option value="${window.escapeHtmlText ? escapeHtmlText(cls) : cls}">${window.escapeHtmlText ? escapeHtmlText(cls) : cls}</option>`;
@@ -1629,7 +1629,7 @@
         window.isLamModeActive = false;
         window.isInteractiveMode = false;
         window.isTrueLamModeActive = false;
-        
+
         let sam2TrackerUuid = null;
         let sam2EventSource = null;
         let isReviewMode = false;
@@ -1873,7 +1873,7 @@
 
             const dpr = window.devicePixelRatio || 1;
             const rect = frameImage.getBoundingClientRect();
-            
+
             staticCanvas.style.width = `${rect.width}px`;
             staticCanvas.style.height = `${rect.height}px`;
             staticCanvas.width = Math.round(rect.width * dpr);
@@ -2498,7 +2498,7 @@
             historyIndex = 0;
             redrawStaticCanvas();
             renderBboxList();
-            renderClassList(); 
+            renderClassList();
         }
 
         function addClass(className) {
@@ -2885,7 +2885,7 @@
                 if (window.annotationCore) {
                     window.annotationCore.saveAnnotations();
                 } else {
-                    performSave(currentEditingFrame, formatBboxesToString(), true); 
+                    performSave(currentEditingFrame, formatBboxesToString(), true);
                 }
             }
 
@@ -3468,7 +3468,7 @@
             window.isTrueLamModeActive = isTrueLamModeActive;
             $(this).toggleClass('active', isTrueLamModeActive);
             $('#sam3-true-lam-controls').toggle(isTrueLamModeActive);
-            
+
             if (isTrueLamModeActive) {
                 $(this).html('<i class="bi bi-chat-square-text-fill"></i> TRUE LAM ON').addClass('btn-warning text-dark').removeClass('btn-outline-warning');
                 if (isSamModeActive) $('#sam-toggle-btn').click();
@@ -3496,10 +3496,10 @@
 
             const frameNumber = parseInt(frameSlider.val());
             const $btn = $(this);
-            
+
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> SCANNING...');
-            canvasContainer.addClass('sam-loading'); 
-            $('body').css('cursor', 'wait'); 
+            canvasContainer.addClass('sam-loading');
+            $('body').css('cursor', 'wait');
             showToast(`SAM 3.1 scanning for "${promptText}"...`, 5000);
 
             let currentConf = parseFloat($('#result-threshold').val());
@@ -3579,8 +3579,8 @@
                                 res.results.forEach(item => {
                                     const b = item.box;
                                     bboxes.push({
-                                        x1: b[0], y1: b[1], x2: b[2], y2: b[3], 
-                                        label: safeClassName, 
+                                        x1: b[0], y1: b[1], x2: b[2], y2: b[3],
+                                        label: safeClassName,
                                         id: self.crypto.randomUUID()
                                     });
                                 });
@@ -3601,7 +3601,7 @@
                 },
                 complete: function() {
                     $btn.prop('disabled', false).html('<i class="bi bi-search"></i> Scan & Segment');
-                    canvasContainer.removeClass('sam-loading'); 
+                    canvasContainer.removeClass('sam-loading');
                     $('body').css('cursor', 'default');
                 }
             });
