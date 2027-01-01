@@ -168,7 +168,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid px-4 px-lg-5 py-4 content-wrapper fade-in">
+<div class="container-fluid px-4 px-lg-5 py-4 content-wrapper">
     <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center page-header pb-3 mb-4 mt-2 border-bottom" style="border-color: var(--border-color) !important;">
         <div class="mb-2 mb-md-0">
             <div class="d-flex align-items-center mb-1.5 flex-wrap" style="gap: 0.6rem;">
@@ -1018,7 +1018,7 @@ $(document).ready(function() {
             }
 
             const item = document.createElement('div');
-            item.className = 'gallery-item fade-in';
+            item.className = 'gallery-item';
             item.setAttribute('data-index', i);
             item.innerHTML = `
                 <button type="button" class="btn btn-link p-0 gallery-img-btn" aria-label="View original frame ${image.frame}"><img src="${annotatedUrl}" alt="Frame ${image.frame}" loading="lazy" onerror="this.alt='Image load failed';this.style.minHeight='80px';"></button>

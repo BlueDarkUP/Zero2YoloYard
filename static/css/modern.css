@@ -1,7 +1,5 @@
 /* Design System */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
 :root {
     --bg-body: #0d0f12;
     --bg-surface: #14171d;
@@ -1089,7 +1087,10 @@ html.modal-active-anim #mainTabs {
 
 
 /* Unified custom dialogs (replace native alert/confirm/prompt) */
-.modal-dialog { max-width: 440px; margin: 1.75rem auto; }
+.modal-dialog { max-width: 460px; margin: 1.75rem auto; }
+.modal-dialog.modal-sm { max-width: 380px; }
+.modal-dialog.modal-lg { max-width: 780px; }
+.modal-dialog.modal-xl { max-width: 1080px; }
 .modal-content { border-radius: 14px; }
 .modal-header { padding: 1.1rem 1.5rem 0.9rem; align-items: center; }
 .modal-header .modal-title { font-size: 0.98rem; font-weight: 600; letter-spacing: 0.01em; }
@@ -1219,14 +1220,10 @@ html.modal-active-anim #mainTabs {
         rgba(255, 255, 255, 0) 100%
     );
     background-size: 200% 100%;
-    animation: progressShimmer 2s infinite linear;
+    
     pointer-events: none;
 }
 
-@keyframes progressShimmer {
-    0% { transform: translateX(-100%); }
-    100% { transform: translateX(100%); }
-}
 
 /* Status Indicators & Live Pulses */
 .status-indicator {
@@ -1236,54 +1233,14 @@ html.modal-active-anim #mainTabs {
     border-radius: 50%;
     background-color: var(--color-success);
     box-shadow: 0 0 8px var(--color-success);
-    animation: indicatorPulse 2.4s infinite cubic-bezier(0.4, 0, 0.6, 1);
+    
 }
 
-@keyframes indicatorPulse {
-    0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 6px var(--color-success); }
-    50% { opacity: 0.6; transform: scale(1.18); box-shadow: 0 0 14px var(--color-success); }
-}
 
-.badge-pulse {
-    animation: badgePulse 2s infinite cubic-bezier(0.4, 0, 0.6, 1);
-}
-
-@keyframes badgePulse {
-    0%, 100% { transform: scale(1); filter: brightness(1); }
-    50% { transform: scale(1.05); filter: brightness(1.18); }
-}
 
 /* Core Fluid Animations */
-.fade-in { animation: fadeIn 0.32s var(--ease-smooth) forwards; }
-.slide-in-up { animation: slideInUp 0.36s var(--ease-spring) forwards; }
-.scale-in { animation: scaleIn 0.28s var(--ease-spring) forwards; }
 
-@keyframes fadeIn {
-    from { opacity: 0; transform: translateY(5px); }
-    to { opacity: 1; transform: translateY(0); }
-}
 
-@keyframes slideInUp {
-    from { opacity: 0; transform: translateY(18px); }
-    to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes scaleIn {
-    from { opacity: 0; transform: scale(0.95) translateY(4px); }
-    to { opacity: 1; transform: scale(1) translateY(0); }
-}
-
-/* Staggered Container for Lists and Grids */
-.stagger-in > * {
-    opacity: 0;
-    animation: fadeIn 0.35s var(--ease-smooth) forwards;
-}
-.stagger-in > *:nth-child(1) { animation-delay: 0.03s; }
-.stagger-in > *:nth-child(2) { animation-delay: 0.06s; }
-.stagger-in > *:nth-child(3) { animation-delay: 0.09s; }
-.stagger-in > *:nth-child(4) { animation-delay: 0.12s; }
-.stagger-in > *:nth-child(5) { animation-delay: 0.15s; }
-.stagger-in > *:nth-child(6) { animation-delay: 0.18s; }
 
 /* Gallery */
 .gallery-item {
@@ -1388,3 +1345,7 @@ html.modal-active-anim #mainTabs {
     opacity: 1;
     transform: translateX(-2px);
 }
+
+/* Real spinner for refresh icons (BUG-19: was referenced but never defined) */
+.spin-animation { display: inline-block; animation: z2y-spin 0.75s linear infinite; }
+@keyframes z2y-spin { to { transform: rotate(360deg); } }
