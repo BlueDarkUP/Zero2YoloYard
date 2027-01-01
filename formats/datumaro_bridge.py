@@ -27,9 +27,11 @@ from .base import (
     ImportedFrame,
     ImportedObject,
     ImportedSequence,
+    UniqueNameAllocator,
     guess_annotation_type,
     image_size,
     natural_key,
+    warn_datumaro_image_format,
 )
 
 try:
@@ -535,6 +537,7 @@ class DatumaroExporter(BaseFormatExporter):
         effective_classification = self.classification_mode or annotation_type == "classification"
 
         self.last_warnings: List[str] = []
+        id_allocator = UniqueNameAllocator()
         items = []
         real_media_count = 0
         missing_media_count = 0
@@ -612,8 +615,13 @@ class DatumaroExporter(BaseFormatExporter):
                 if self.caption_mode:
                     for cls in ann.classifications:
                         annotations.append(Caption(cls))
+            # Duplicate frame numbers (e.g. same-stem images from one
+            # sequence) would collide as Datumaro item ids / media
+            # names; suffix later collisions like native exporters do.
+            item_id, _ = id_allocator.claim(
+                str(frame.get("frame_number", 0)), "")
             items.append(dm.DatasetItem(
-                id=str(frame.get("frame_number", 0)),
+                id=item_id,
                 subset=subset_map.get(id(frame), "train"),
                 media=media_obj,
                 annotations=annotations,
@@ -632,6 +640,9 @@ class DatumaroExporter(BaseFormatExporter):
         export_opts = dict(self.exporter_options)
         export_opts.update(options.get("datumaro_options", {}) or {})
         dataset.export(export_dir, self.datumaro_key, save_media=save_media, **export_opts)
+        warn_datumaro_image_format(
+            self, options, self.key,
+            real_media_count if save_media else 0)
 
 
 def _frame_image_path(frame: Dict[str, Any]) -> Optional[str]:

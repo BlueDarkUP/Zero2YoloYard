@@ -30,6 +30,74 @@ class ObbAnnotator {
         return Math.max(0.5, screenPx / (this.core.zoom || 1.0));
     }
 
+    toast(message, ms) {
+        if (typeof window.showToast === 'function') window.showToast(message, ms || 2500);
+    }
+
+    // Cancel semantics: roll an in-progress drag back to its snapshot
+    // (Esc / frame switch), discard an unfinished new-OBB drag.
+    cancelCurrent() {
+        if (this.isInteracting && this.initialObbState) {
+            const obj = (this.core.annotations.objects || []).find(o => o.id === this.initialObbState.id);
+            if (obj) {
+                const snap = JSON.parse(JSON.stringify(this.initialObbState));
+                Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
+                Object.assign(obj, snap);
+            }
+        }
+        this.isInteracting = false;
+        this.selectedHandle = null;
+        this.dragStartPoint = null;
+        this.initialObbState = null;
+        this.isDrawingNew = false;
+        this.drawStartPoint = null;
+        this.drawEndPoint = null;
+        this.hoveredObbId = null;
+        if (this.core.canvas) this.core.canvas.style.cursor = 'default';
+        this.syncControlsWithSelected();
+        if (this.core) this.core.render();
+    }
+
+    // Nearest handle (rot/corners) of one OBB within radius, or null.
+    nearestHandle(pt, obj) {
+        const handles = this.getHandlePositions(obj);
+        if (!handles) return null;
+        const radius = this.px(10.0);
+        let best = null, bestD2 = radius * radius;
+        for (const k of ['rot', 'c0', 'c1', 'c2', 'c3']) {
+            const dx = pt.x - handles[k].x, dy = pt.y - handles[k].y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= bestD2) { bestD2 = d2; best = k; }
+        }
+        return best;
+    }
+
+    // Cursor + hover from what's under the pointer (after mouseup).
+    refreshCursor(pt) {
+        if (!pt) return;
+        const sorted = this.core.getSortedObjects().slice().reverse();
+        this.hoveredObbId = null;
+        for (const o of sorted) {
+            if (o.type === 'obb' && o.points && o.points.length >= 4 &&
+                this.isPointInsidePolygon(pt, o.points)) {
+                this.hoveredObbId = o.id;
+                break;
+            }
+        }
+        if (!this.core.canvas) return;
+        const selectedObj = this.getSelectedObject();
+        if (selectedObj && selectedObj.type === 'obb') {
+            const k = this.nearestHandle(pt, selectedObj);
+            if (k === 'rot') { this.core.canvas.style.cursor = 'grab'; return; }
+            if (k) { this.core.canvas.style.cursor = 'crosshair'; return; }
+            if (this.isPointInsidePolygon(pt, selectedObj.points)) {
+                this.core.canvas.style.cursor = 'move';
+                return;
+            }
+        }
+        this.core.canvas.style.cursor = this.hoveredObbId ? 'move' : 'default';
+    }
+
     initControls() {
         const self = this;
 
@@ -90,7 +158,9 @@ class ObbAnnotator {
                     this.adjustSelectedAngle(e.shiftKey ? -15.0 : 15.0);
                 }
             } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (this.isDrawingNew) {
+                if (this.isInteracting) {
+                    this.cancelCurrent();
+                } else if (this.isDrawingNew) {
                     this.isDrawingNew = false;
                     this.drawStartPoint = null;
                     this.drawEndPoint = null;
@@ -229,82 +299,51 @@ class ObbAnnotator {
     onMouseDown(pt, e) {
         if (e.button !== 0) return; // Left click only
 
-        // 1. Check if clicking handles of the currently selected OBB
+        // 1. Handles of the currently selected OBB (nearest wins).
         const selectedObj = this.getSelectedObject();
         if (selectedObj && selectedObj.type === 'obb') {
-            const handles = this.getHandlePositions(selectedObj);
-            if (handles) {
-                const handleRadius = this.px(10.0);
-
-                // Rotation handle
-                if (Math.hypot(pt.x - handles.rot.x, pt.y - handles.rot.y) <= handleRadius) {
-                    this.selectedHandle = 'rot';
-                    this.isInteracting = true;
-                    this.dragStartPoint = pt;
-                    this.initialObbState = JSON.parse(JSON.stringify(selectedObj));
-                    return;
-                }
-
-                // Corner handles
-                const cornerKeys = ['c0', 'c1', 'c2', 'c3'];
-                for (let k of cornerKeys) {
-                    if (Math.hypot(pt.x - handles[k].x, pt.y - handles[k].y) <= handleRadius) {
-                        this.selectedHandle = k;
-                        this.isInteracting = true;
-                        this.dragStartPoint = pt;
-                        this.initialObbState = JSON.parse(JSON.stringify(selectedObj));
-                        return;
-                    }
-                }
+            const k = this.nearestHandle(pt, selectedObj);
+            if (k) {
+                this.selectedHandle = k;
+                this.isInteracting = true;
+                this.dragStartPoint = pt;
+                this.initialObbState = JSON.parse(JSON.stringify(selectedObj));
+                return;
             }
         }
 
-        // 1.5 Check if clicking handles of any existing OBB
-        const objects = this.core.annotations.objects || [];
-        for (let i = objects.length - 1; i >= 0; i--) {
-            const o = objects[i];
-            if (o.type === 'obb' && o.points && o.points.length >= 4) {
-                const handles = this.getHandlePositions(o);
-                if (handles) {
-                    const handleRadius = this.px(10.0);
-                    if (Math.hypot(pt.x - handles.rot.x, pt.y - handles.rot.y) <= handleRadius) {
-                        this.core.selectedObjectId = o.id;
-                        this.selectedHandle = 'rot';
-                        this.isInteracting = true;
-                        this.dragStartPoint = pt;
-                        this.initialObbState = JSON.parse(JSON.stringify(o));
-                        this.syncControlsWithSelected();
-                        this.updateSidebarList();
-                        this.core.render();
-                        return;
-                    }
-                    const cornerKeys = ['c0', 'c1', 'c2', 'c3'];
-                    for (let k of cornerKeys) {
-                        if (Math.hypot(pt.x - handles[k].x, pt.y - handles[k].y) <= handleRadius) {
-                            this.core.selectedObjectId = o.id;
-                            this.selectedHandle = k;
-                            this.isInteracting = true;
-                            this.dragStartPoint = pt;
-                            this.initialObbState = JSON.parse(JSON.stringify(o));
-                            this.syncControlsWithSelected();
-                            this.updateSidebarList();
-                            this.core.render();
-                            return;
-                        }
-                    }
-                }
-            }
+        // 1.5 Handles of any other OBB: topmost-first (reverse z_order,
+        // same order as hover), nearest handle overall.
+        const sortedDesc = this.core.getSortedObjects().slice().reverse();
+        let bestHandle = null, bestHandleObj = null, bestHandleD2 = Infinity;
+        for (const o of sortedDesc) {
+            if (o.type !== 'obb' || !o.points || o.points.length < 4) continue;
+            if (selectedObj && o.id === selectedObj.id) continue;
+            const k = this.nearestHandle(pt, o);
+            if (!k) continue;
+            const handles = this.getHandlePositions(o);
+            const d2 = (pt.x - handles[k].x) ** 2 + (pt.y - handles[k].y) ** 2;
+            if (d2 < bestHandleD2) { bestHandleD2 = d2; bestHandle = k; bestHandleObj = o; }
+        }
+        if (bestHandleObj) {
+            this.core.selectedObjectId = bestHandleObj.id;
+            this.selectedHandle = bestHandle;
+            this.isInteracting = true;
+            this.dragStartPoint = pt;
+            this.initialObbState = JSON.parse(JSON.stringify(bestHandleObj));
+            this.syncControlsWithSelected();
+            this.updateSidebarList();
+            this.core.render();
+            return;
         }
 
-        // 2. Check if clicking inside any existing OBB
+        // 2. Inside any existing OBB: topmost first (reverse z_order).
         let hitObj = null;
-        for (let i = objects.length - 1; i >= 0; i--) {
-            const o = objects[i];
-            if (o.type === 'obb' && o.points && o.points.length >= 4) {
-                if (this.isPointInsidePolygon(pt, o.points)) {
-                    hitObj = o;
-                    break;
-                }
+        for (const o of sortedDesc) {
+            if (o.type === 'obb' && o.points && o.points.length >= 4 &&
+                this.isPointInsidePolygon(pt, o.points)) {
+                hitObj = o;
+                break;
             }
         }
 
@@ -394,8 +433,9 @@ class ObbAnnotator {
                 const localX = Math.abs(dx * ux + dy * uy);
                 const localY = Math.abs(dx * vx + dy * vy);
 
-                const newW = Math.max(10.0, localX * 2.0);
-                const newH = Math.max(10.0, localY * 2.0);
+                // Floor is min(10, original size): never inflate a small OBB.
+                const newW = Math.max(Math.min(10.0, initGeom.w), localX * 2.0);
+                const newH = Math.max(Math.min(10.0, initGeom.h), localY * 2.0);
 
                 obj.points = this.buildCornersFromCenter(cx, cy, newW, newH, angleDeg);
                 if (!obj.obb) obj.obb = {};
@@ -432,26 +472,21 @@ class ObbAnnotator {
         // Hover cursor hints
         const selectedObj = this.getSelectedObject();
         if (selectedObj && selectedObj.type === 'obb') {
-            const handles = this.getHandlePositions(selectedObj);
-            if (handles) {
-                const handleRadius = this.px(10.0);
-                if (Math.hypot(pt.x - handles.rot.x, pt.y - handles.rot.y) <= handleRadius) {
-                    this.core.canvas.style.cursor = 'grab';
-                    if (prevHovered !== this.hoveredObbId) this.core.render();
-                    return;
-                }
-                for (let k of ['c0', 'c1', 'c2', 'c3']) {
-                    if (Math.hypot(pt.x - handles[k].x, pt.y - handles[k].y) <= handleRadius) {
-                        this.core.canvas.style.cursor = 'crosshair';
-                        if (prevHovered !== this.hoveredObbId) this.core.render();
-                        return;
-                    }
-                }
-                if (this.isPointInsidePolygon(pt, selectedObj.points)) {
-                    this.core.canvas.style.cursor = 'move';
-                    if (prevHovered !== this.hoveredObbId) this.core.render();
-                    return;
-                }
+            const k = this.nearestHandle(pt, selectedObj);
+            if (k === 'rot') {
+                this.core.canvas.style.cursor = 'grab';
+                if (prevHovered !== this.hoveredObbId) this.core.render();
+                return;
+            }
+            if (k) {
+                this.core.canvas.style.cursor = 'crosshair';
+                if (prevHovered !== this.hoveredObbId) this.core.render();
+                return;
+            }
+            if (selectedObj.points && this.isPointInsidePolygon(pt, selectedObj.points)) {
+                this.core.canvas.style.cursor = 'move';
+                if (prevHovered !== this.hoveredObbId) this.core.render();
+                return;
             }
         }
 
@@ -463,8 +498,8 @@ class ObbAnnotator {
         if (this.isInteracting) {
             this.isInteracting = false;
             this.selectedHandle = null;
-            this.core.canvas.style.cursor = 'default';
             this.initialObbState = null;
+            this.refreshCursor(pt);
             this.core.saveAnnotations();
             this.core.render();
             return;
@@ -481,7 +516,17 @@ class ObbAnnotator {
 
             const dx = Math.abs(p1.x - p0.x);
             const dy = Math.abs(p1.y - p0.y);
-            if (dx < 8 || dy < 8) {
+            // Anti-misclick (both sides tiny) + anti-zero-area only: a
+            // slender 200x5 OBB is legitimate, a 100x0 line is not.
+            if (dx < 8 && dy < 8) {
+                this.toast('OBB too small to create (drag a larger area).', 2200);
+                this.refreshCursor(pt);
+                this.core.render();
+                return;
+            }
+            if (dx * dy <= 4) {
+                this.toast(`OBB rejected: near-zero area (${Math.round(dx)}x${Math.round(dy)}).`, 2200);
+                this.refreshCursor(pt);
                 this.core.render();
                 return;
             }
@@ -503,6 +548,9 @@ class ObbAnnotator {
                 id: newId,
                 type: 'obb',
                 label: currentClass,
+                z_order: typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0,
+                attributes: {},
+                occluded: false,
                 points: corners,
                 angle_deg: 0.0,
                 obb: {
@@ -518,6 +566,7 @@ class ObbAnnotator {
 
             this.core.annotations.objects.push(newObj);
             this.core.selectedObjectId = newId;
+            this.refreshCursor(pt);
             this.core.saveAnnotations();
             this.syncControlsWithSelected();
             this.updateSidebarList();
@@ -581,6 +630,7 @@ class ObbAnnotator {
                         this.core.selectedObjectId = null;
                         this.syncControlsWithSelected();
                     }
+                    if (this.hoveredObbId === obj.id) this.hoveredObbId = null;
                     this.core.saveAnnotations();
                     this.updateSidebarList();
                     this.core.render();
@@ -604,7 +654,7 @@ class ObbAnnotator {
 
     drawCapsule(ctx, text, x, y) {
         ctx.save();
-        const fontSize = Math.max(10, Math.round(this.px(11)));
+        const fontSize = this.px(11);
         ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
         const padX = this.px(5), padY = this.px(2);
         const w = ctx.measureText(text).width + padX * 2;
@@ -699,7 +749,7 @@ class ObbAnnotator {
 
                 if (this.core.labelVisible(isHovered, isSelected)) {
                     ctx.save();
-                    const fontSize = Math.max(10, Math.round(this.px(11)));
+                    const fontSize = this.px(11);
                     ctx.font = `bold ${fontSize}px "JetBrains Mono", sans-serif`;
                     const textWidth = ctx.measureText(tagText).width;
                     const padX = this.px(5), padY = this.px(2);
@@ -758,7 +808,7 @@ class ObbAnnotator {
 
                         // Corner index, centered in the handle
                         ctx.save();
-                        const cornerFontSize = Math.max(8, Math.round(this.px(9)));
+                        const cornerFontSize = this.px(9);
                         ctx.font = `600 ${cornerFontSize}px "JetBrains Mono", monospace`;
                         ctx.fillStyle = '#FFFFFF';
                         ctx.textAlign = 'center';

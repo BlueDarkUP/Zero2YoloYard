@@ -137,8 +137,8 @@ class ClassificationAnnotator {
     }
 
     render(ctx, annotations) {
-        // Classification capsule is frame-level state, not an object label:
-        // DS-G10 does not subject it to canvas_label_display_mode 'never'.
+        // labelDisplayMode 'never' hides every canvas label, capsule included.
+        if (this.core.labelDisplayMode === 'never') return;
 
         const classifications = annotations.classifications || [];
         const isLabeled = classifications.length > 0;
@@ -147,7 +147,7 @@ class ClassificationAnnotator {
 
         const badgeX = this.core.screenToCanvasPx(16);
         const badgeY = this.core.screenToCanvasPx(16);
-        const fontSize = Math.max(10, Math.round(this.core.screenToCanvasPx(13)));
+        const fontSize = this.core.screenToCanvasPx(13);
 
         ctx.font = `600 ${fontSize}px "Inter", sans-serif`;
 

@@ -2845,6 +2845,7 @@ def clear_cache():
 
 
 @app.route('/api/local_models/status', methods=['GET'])
+@roles_required('admin')
 def get_local_models_status():
     """
     扫描项目中所有已知的本地推理模型权重，返回各模型的存在状态和文件大小。
@@ -2873,6 +2874,7 @@ def get_local_models_status():
     return jsonify({"success": True, "models": results})
 
 @app.route('/api/local_models/download', methods=['POST'])
+@roles_required('admin')
 def download_local_model():
     """触发模型下载"""
     data = request.get_json(silent=True)
@@ -2893,6 +2895,7 @@ def download_local_model():
         return jsonify({"success": False, "message": msg}), 400
 
 @app.route('/api/local_models/download_status/<model_id>', methods=['GET'])
+@roles_required('admin')
 def get_local_model_download_status(model_id):
     """查询模型下载状态"""
     status = local_model_manager.get_download_status(model_id)

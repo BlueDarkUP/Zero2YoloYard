@@ -11,7 +11,10 @@ class SegmentationAnnotator {
         this.paintTargetId = null;
         this.draggedVertexIndex = null;
         this.draggedVertexTarget = null; // { ring: 'outer'|'hole', holeIndex: h, index: i }
+        this.draggedVertexSnapshot = null; // { objId, ring, holeIndex, index, point }
         this.hoveredPolygonId = null;
+        this.hoveredVertexPoint = null; // { objId, x, y } nearest vertex of hovered polygon
+        this.polygonDragObjectId = null;
 
         this.activeTool = 'manual';
         this.brushRadius = 15;
@@ -151,6 +154,143 @@ class SegmentationAnnotator {
         if (typeof window.showToast === 'function') window.showToast(message, ms || 2500);
     }
 
+    // If the sidebar selection moved away from the add-hole target, the
+    // pending hole no longer belongs to the selected polygon: cancel it
+    // instead of silently attaching the hole to the old target.
+    checkHoleTargetSelection(selectedId) {
+        if (this.activeTool === 'add_hole' && this.holeTargetId &&
+            selectedId !== this.holeTargetId) {
+            this.activeTool = 'manual';
+            this.holeTargetId = null;
+            this.currentHolePoints = [];
+            this.updateToolUI();
+            this.toast('Add-hole cancelled: selection changed to another object.', 2500);
+            return false;
+        }
+        return true;
+    }
+
+    cancelCurrent() {
+        // Roll back an in-progress vertex / polygon drag; discard strokes
+        // and in-progress rings. Nothing half-finished is saved.
+        if (this.draggedVertexTarget && this.draggedVertexSnapshot) {
+            const snap = this.draggedVertexSnapshot;
+            const obj = (this.core.annotations.objects || []).find(o => o.id === snap.objId);
+            if (obj) {
+                if (snap.ring === 'hole' && obj.holes && obj.holes[snap.holeIndex]) {
+                    obj.holes[snap.holeIndex][snap.index] = [snap.point[0], snap.point[1]];
+                } else if (snap.ring === 'outer' && obj.polygon) {
+                    obj.polygon[snap.index] = [snap.point[0], snap.point[1]];
+                    if (Array.isArray(obj.points)) obj.points = obj.polygon.map(q => [q[0], q[1]]);
+                }
+            }
+        }
+        if (this.isDraggingPolygon && this.polygonInitialVertices) {
+            const obj = (this.core.annotations.objects || [])
+                .find(o => o.id === (this.polygonDragObjectId || this.core.selectedObjectId));
+            if (obj && obj.polygon) {
+                obj.polygon = this.polygonInitialVertices.map(q => [q[0], q[1]]);
+                if (this.polygonInitialHoles) {
+                    obj.holes = this.polygonInitialHoles.map(h => h.map(q => [q[0], q[1]]));
+                }
+                if (Array.isArray(obj.points)) obj.points = obj.polygon.map(q => [q[0], q[1]]);
+            }
+        }
+        this.holeTargetId = null;
+        this.currentHolePoints = [];
+        this.currentPolygonPoints = [];
+        this.hoveredPolygonId = null;
+        this.hoveredVertexIndex = null;
+        this.hoveredVertexTarget = null;
+        this.hoveredVertexPoint = null;
+        this.draggedVertexIndex = null;
+        this.draggedVertexTarget = null;
+        this.draggedVertexSnapshot = null;
+        this.isDraggingPolygon = false;
+        this.polygonDragStartPoint = null;
+        this.polygonInitialVertices = null;
+        this.polygonInitialHoles = null;
+        this.polygonDragObjectId = null;
+        this.paintTargetId = null;
+        this.isPainting = false;
+        this.brushStrokePoints = [];
+        if (this.activeTool === 'add_hole') this.activeTool = 'manual';
+        this.updateToolUI();
+        if (this.core) this.core.render();
+    }
+
+    // Nearest vertex (outer or hole) of the selected polygon within radius.
+    nearestSelectedVertex(pt) {
+        if (!this.core.selectedObjectId) return null;
+        const obj = (this.core.annotations.objects || []).find(o => o.id === this.core.selectedObjectId);
+        if (!obj || !obj.polygon) return null;
+        const radius = this.px(10);
+        let best = null, bestD2 = radius * radius;
+        const scan = (ring, make) => {
+            for (let i = 0; i < ring.length; i++) {
+                const dx = pt.x - ring[i][0], dy = pt.y - ring[i][1];
+                const d2 = dx * dx + dy * dy;
+                if (d2 <= bestD2) { bestD2 = d2; best = make(i); }
+            }
+        };
+        scan(obj.polygon, i => ({ ring: 'outer', index: i }));
+        (obj.holes || []).forEach((hole, h) => {
+            if (hole && hole.length >= 3) scan(hole, i => ({ ring: 'hole', holeIndex: h, index: i }));
+        });
+        return best;
+    }
+
+    // Idle-hover state from the pointer; returns whether it changed.
+    updateHover(pt) {
+        const prevVertex = this.hoveredVertexTarget;
+        const prevPolygon = this.hoveredPolygonId;
+        const prevPoint = this.hoveredVertexPoint;
+        this.hoveredVertexTarget = this.nearestSelectedVertex(pt);
+        this.hoveredPolygonId = null;
+        const objects = this.core.getSortedObjects().slice().reverse();
+        let hoverObj = null;
+        for (const obj of objects) {
+            if (obj.type === 'polygon' && obj.polygon && obj.polygon.length >= 3 &&
+                this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
+                this.hoveredPolygonId = obj.id;
+                hoverObj = obj;
+                break;
+            }
+        }
+        this.hoveredVertexPoint = null;
+        if (hoverObj && hoverObj.id !== this.core.selectedObjectId) {
+            const radius = this.px(10);
+            let bestD2 = radius * radius;
+            for (let i = 0; i < hoverObj.polygon.length; i++) {
+                const v = hoverObj.polygon[i];
+                const d2 = (pt.x - v[0]) ** 2 + (pt.y - v[1]) ** 2;
+                if (d2 <= bestD2) {
+                    bestD2 = d2;
+                    this.hoveredVertexPoint = { objId: hoverObj.id, x: v[0], y: v[1], index: i };
+                }
+            }
+        }
+        const vertexChanged = JSON.stringify(prevVertex) !== JSON.stringify(this.hoveredVertexTarget);
+        const pointChanged = JSON.stringify(prevPoint) !== JSON.stringify(this.hoveredVertexPoint);
+        return vertexChanged || pointChanged || prevPolygon !== this.hoveredPolygonId;
+    }
+
+    refreshCursor(pt) {
+        if (this.activeTool === 'brush' || this.activeTool === 'eraser') {
+            this.setCursor('none');
+            return;
+        }
+        if (!pt || this.activeTool === 'add_hole' ||
+            this.currentPolygonPoints.length > 0 || this.currentHolePoints.length > 0) {
+            this.setCursor('crosshair');
+            return;
+        }
+        this.updateHover(pt);
+        this.setCursor(this.hoveredVertexTarget || this.hoveredVertexPoint
+            ? 'crosshair'
+            : (this.hoveredPolygonId ? 'move' : 'crosshair'));
+    }
+
     updateToolUI() {
         this.setCursor((this.activeTool === 'brush' || this.activeTool === 'eraser') ? 'none' : 'crosshair');
         $('#btn-brush-tool').toggleClass('active btn-info text-white', this.activeTool === 'brush');
@@ -181,6 +321,10 @@ class SegmentationAnnotator {
         if (e.button === 1 || this.core.isSpacePressed) return;
 
         if (this.activeTool === 'add_hole') {
+            if (!this.checkHoleTargetSelection(this.core.selectedObjectId)) {
+                this.core.render();
+                return;
+            }
             const targetId = this.holeTargetId || this.core.selectedObjectId;
             const selectedObj = this.core.annotations.objects ? this.core.annotations.objects.find(o => o.id === targetId) : null;
             if (!selectedObj || selectedObj.type !== 'polygon') {
@@ -280,30 +424,19 @@ class SegmentationAnnotator {
         }
 
         if (this.core.selectedObjectId) {
-            const selectedObj = this.core.annotations.objects.find(o => o.id === this.core.selectedObjectId);
-            if (selectedObj && selectedObj.polygon) {
-                const hitRadius = this.px(10);
-                for (let i = 0; i < selectedObj.polygon.length; i++) {
-                    const v = selectedObj.polygon[i];
-                    if (Math.hypot(pt.x - v[0], pt.y - v[1]) <= hitRadius) {
-                        this.draggedVertexTarget = { ring: 'outer', index: i };
-                        this.setCursor('grabbing');
-                        return;
-                    }
-                }
-                if (selectedObj.holes && selectedObj.holes.length > 0) {
-                    for (let h = 0; h < selectedObj.holes.length; h++) {
-                        const hole = selectedObj.holes[h];
-                        for (let i = 0; i < hole.length; i++) {
-                            const v = hole[i];
-                            if (Math.hypot(pt.x - v[0], pt.y - v[1]) <= hitRadius) {
-                                this.draggedVertexTarget = { ring: 'hole', holeIndex: h, index: i };
-                                this.setCursor('grabbing');
-                                return;
-                            }
-                        }
-                    }
-                }
+            const target = this.nearestSelectedVertex(pt);
+            if (target) {
+                const selectedObj = this.core.annotations.objects.find(o => o.id === this.core.selectedObjectId);
+                const ring = target.ring === 'hole'
+                    ? selectedObj.holes[target.holeIndex] : selectedObj.polygon;
+                this.draggedVertexTarget = target;
+                this.draggedVertexSnapshot = {
+                    objId: selectedObj.id, ring: target.ring,
+                    holeIndex: target.holeIndex, index: target.index,
+                    point: [ring[target.index][0], ring[target.index][1]]
+                };
+                this.setCursor('grabbing');
+                return;
             }
         }
 
@@ -313,6 +446,7 @@ class SegmentationAnnotator {
                 if (this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
                     this.core.selectedObjectId = obj.id;
                     this.isDraggingPolygon = true;
+                    this.polygonDragObjectId = obj.id;
                     this.polygonDragStartPoint = { x: pt.x, y: pt.y };
                     this.polygonInitialVertices = obj.polygon.map(v => [v[0], v[1]]);
                     this.polygonInitialHoles = (obj.holes || []).map(h => h.map(v => [v[0], v[1]]));
@@ -394,6 +528,9 @@ class SegmentationAnnotator {
                         }
                     }
                 }
+                if (Array.isArray(selectedObj.points)) {
+                    selectedObj.points = selectedObj.polygon.map(q => [q[0], q[1]]);
+                }
                 this.setCursor('grabbing');
                 this.core.render();
                 return;
@@ -416,51 +553,13 @@ class SegmentationAnnotator {
             return;
         }
 
-        // Idle hover: vertex of the selected polygon first, then the topmost
-        // polygon body (reverse z_order). Render only when hover changes.
-        const prevHoverVertex = this.hoveredVertexTarget;
-        const prevHoverPolygon = this.hoveredPolygonId;
-        this.hoveredVertexTarget = null;
-        if (this.core.selectedObjectId) {
-            const selectedObj = this.core.annotations.objects.find(o => o.id === this.core.selectedObjectId);
-            if (selectedObj && selectedObj.polygon) {
-                const hitRadius = this.px(10);
-                for (let i = 0; i < selectedObj.polygon.length; i++) {
-                    const v = selectedObj.polygon[i];
-                    if (Math.hypot(pt.x - v[0], pt.y - v[1]) <= hitRadius) {
-                        this.hoveredVertexTarget = { ring: 'outer', index: i };
-                        break;
-                    }
-                }
-                if (!this.hoveredVertexTarget && selectedObj.holes && selectedObj.holes.length > 0) {
-                    for (let h = 0; h < selectedObj.holes.length; h++) {
-                        const hole = selectedObj.holes[h];
-                        for (let i = 0; i < hole.length; i++) {
-                            const v = hole[i];
-                            if (Math.hypot(pt.x - v[0], pt.y - v[1]) <= hitRadius) {
-                                this.hoveredVertexTarget = { ring: 'hole', holeIndex: h, index: i };
-                                break;
-                            }
-                        }
-                        if (this.hoveredVertexTarget) break;
-                    }
-                }
-            }
-        }
-        this.hoveredPolygonId = null;
-        const objects = this.core.getSortedObjects().slice().reverse();
-        for (let obj of objects) {
-            if (obj.type === 'polygon' && obj.polygon && obj.polygon.length >= 3 &&
-                this.isPointInHollowPolygon([pt.x, pt.y], obj.polygon, obj.holes)) {
-                this.hoveredPolygonId = obj.id;
-                break;
-            }
-        }
-        this.setCursor(this.hoveredVertexTarget ? 'crosshair' : (this.hoveredPolygonId ? 'move' : 'crosshair'));
-        if (JSON.stringify(prevHoverVertex) !== JSON.stringify(this.hoveredVertexTarget) ||
-            prevHoverPolygon !== this.hoveredPolygonId) {
-            this.core.render();
-        }
+        // Idle hover: nearest vertex of the selected polygon, then the
+        // topmost polygon body (reverse z_order). Render only on change.
+        const changed = this.updateHover(pt);
+        this.setCursor(this.hoveredVertexTarget || this.hoveredVertexPoint
+            ? 'crosshair'
+            : (this.hoveredPolygonId ? 'move' : 'crosshair'));
+        if (changed) this.core.render();
     }
 
     onMouseUp(pt, e) {
@@ -469,7 +568,7 @@ class SegmentationAnnotator {
             const changed = this.finishBrushStroke();
             this.brushStrokePoints = [];
             this.paintTargetId = null;
-            this.setCursor('none');
+            this.refreshCursor(pt);
             if (changed) {
                 this.core.saveAnnotations();
                 this.core.updateSidebarList();
@@ -479,9 +578,34 @@ class SegmentationAnnotator {
         }
 
         if (this.draggedVertexTarget !== null) {
+            const target = this.draggedVertexTarget;
+            const snap = this.draggedVertexSnapshot;
             this.draggedVertexTarget = null;
-            this.setCursor('crosshair');
-            this.core.saveAnnotations();
+            this.draggedVertexSnapshot = null;
+            const obj = (this.core.annotations.objects || [])
+                .find(o => o.id === (snap ? snap.objId : this.core.selectedObjectId));
+            let result = { ok: true, reason: '' };
+            if (obj && target.ring === 'hole' && obj.holes && obj.holes[target.holeIndex]) {
+                result = this.validateHole(obj.holes[target.holeIndex], obj, 0, 0, target.holeIndex);
+            } else if (obj && target.ring === 'outer' && (obj.holes || []).length) {
+                // Moving the outer ring must not strand a hole outside it.
+                for (let h = 0; h < obj.holes.length && result.ok; h++) {
+                    if (obj.holes[h] && obj.holes[h].length >= 3) {
+                        result = this.validateHole(obj.holes[h], obj, 0, 0, h);
+                    }
+                }
+            }
+            if (!result.ok && obj && snap) {
+                const ring = snap.ring === 'hole' ? obj.holes[snap.holeIndex] : obj.polygon;
+                if (ring) ring[snap.index] = [snap.point[0], snap.point[1]];
+                this.toast(`Vertex edit rejected: ${result.reason}`, 3000);
+            } else {
+                if (obj && Array.isArray(obj.points) && obj.polygon) {
+                    obj.points = obj.polygon.map(q => [q[0], q[1]]);
+                }
+                this.core.saveAnnotations();
+            }
+            this.refreshCursor(pt);
             this.core.render();
         }
 
@@ -490,7 +614,8 @@ class SegmentationAnnotator {
             this.polygonDragStartPoint = null;
             this.polygonInitialVertices = null;
             this.polygonInitialHoles = null;
-            this.setCursor('move');
+            this.polygonDragObjectId = null;
+            this.refreshCursor(pt);
             this.core.saveAnnotations();
             this.core.render();
         }
@@ -532,19 +657,60 @@ class SegmentationAnnotator {
 
     // Does the brush disc swept along the stroke touch the polygon region?
     strokeIntersectsPolygon(strokePoints, radius, obj) {
-        if (!obj || !obj.polygon || obj.polygon.length < 3) return false;
-        for (let p of strokePoints) {
+        if (!obj || !obj.polygon || obj.polygon.length < 3 || !strokePoints.length) return false;
+        // Coarse bbox reject first.
+        let sMinX = Infinity, sMinY = Infinity, sMaxX = -Infinity, sMaxY = -Infinity;
+        for (const p of strokePoints) {
+            if (p[0] < sMinX) sMinX = p[0];
+            if (p[1] < sMinY) sMinY = p[1];
+            if (p[0] > sMaxX) sMaxX = p[0];
+            if (p[1] > sMaxY) sMaxY = p[1];
+        }
+        let pMinX = Infinity, pMinY = Infinity, pMaxX = -Infinity, pMaxY = -Infinity;
+        for (const p of obj.polygon) {
+            if (p[0] < pMinX) pMinX = p[0];
+            if (p[1] < pMinY) pMinY = p[1];
+            if (p[0] > pMaxX) pMaxX = p[0];
+            if (p[1] > pMaxY) pMaxY = p[1];
+        }
+        if (sMaxX + radius < pMinX || sMinX - radius > pMaxX ||
+            sMaxY + radius < pMinY || sMinY - radius > pMaxY) return false;
+        // Decimate the stroke for the point-in-polygon sweep. The exact
+        // segment/edge distance test below still runs on the original
+        // segments (bbox-filtered), so decimation cannot widen the disc.
+        const step = Math.max(0.5, radius * 0.5);
+        const kept = [strokePoints[0]];
+        for (let i = 1; i < strokePoints.length; i++) {
+            const last = kept[kept.length - 1];
+            if (Math.hypot(strokePoints[i][0] - last[0], strokePoints[i][1] - last[1]) >= step) {
+                kept.push(strokePoints[i]);
+            }
+        }
+        const tail = strokePoints[strokePoints.length - 1];
+        if (kept[kept.length - 1] !== tail) kept.push(tail);
+        for (const p of kept) {
             if (this.isPointInHollowPolygon(p, obj.polygon, obj.holes)) return true;
         }
         const rings = [obj.polygon].concat((obj.holes || []).filter(h => h && h.length >= 3));
         const segments = [];
         if (strokePoints.length === 1) segments.push([strokePoints[0], strokePoints[0]]);
-        for (let i = 1; i < strokePoints.length; i++) segments.push([strokePoints[i - 1], strokePoints[i]]);
-        for (let ring of rings) {
+        for (let i = 1; i < strokePoints.length; i++) {
+            const a = strokePoints[i - 1], b = strokePoints[i];
+            if (Math.max(a[0], b[0]) < pMinX - radius || Math.min(a[0], b[0]) > pMaxX + radius ||
+                Math.max(a[1], b[1]) < pMinY - radius || Math.min(a[1], b[1]) > pMaxY + radius) continue;
+            segments.push([a, b]);
+        }
+        const reach = radius;
+        for (const ring of rings) {
             for (let k = 0; k < ring.length; k++) {
                 const e0 = ring[k], e1 = ring[(k + 1) % ring.length];
-                for (let seg of segments) {
-                    if (this.segmentSegmentDistance(seg[0], seg[1], e0, e1) <= radius) return true;
+                const eMinX = Math.min(e0[0], e1[0]) - reach, eMaxX = Math.max(e0[0], e1[0]) + reach;
+                const eMinY = Math.min(e0[1], e1[1]) - reach, eMaxY = Math.max(e0[1], e1[1]) + reach;
+                if (sMaxX < eMinX || sMinX > eMaxX || sMaxY < eMinY || sMinY > eMaxY) continue;
+                for (const seg of segments) {
+                    if (Math.max(seg[0][0], seg[1][0]) < eMinX || Math.min(seg[0][0], seg[1][0]) > eMaxX ||
+                        Math.max(seg[0][1], seg[1][1]) < eMinY || Math.min(seg[0][1], seg[1][1]) > eMaxY) continue;
+                    if (this.segmentSegmentDistance(seg[0], seg[1], e0, e1) <= reach) return true;
                 }
             }
         }
@@ -552,21 +718,65 @@ class SegmentationAnnotator {
     }
 
     makeComponentObject(component, sourceObj, label, seq) {
-        const obj = {
-            id: 'poly_' + Date.now() + '_' + seq + '_' + Math.random().toString(36).slice(2, 7),
-            type: 'polygon',
-            label: sourceObj ? sourceObj.label : label,
-            polygon: component.boundary,
-            holes: component.holes,
-            attributes: sourceObj && sourceObj.attributes
-                ? JSON.parse(JSON.stringify(sourceObj.attributes)) : {},
-            occluded: sourceObj ? Boolean(sourceObj.occluded) : false,
-            z_order: sourceObj && sourceObj.z_order !== undefined && sourceObj.z_order !== null
-                ? sourceObj.z_order
-                : (typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0)
-        };
+        // A split-off component inherits the source object's metadata
+        // (outside/group/source/score/attributes/occluded/...): deep-clone
+        // the source, then overwrite identity + geometry. Attributes are
+        // therefore duplicated (e.g. ocr_text appears on both pieces) —
+        // that is the split semantics: each piece keeps the source's data
+        // until edited. track_id is cleared so pieces are not one track.
+        const obj = sourceObj ? JSON.parse(JSON.stringify(sourceObj)) : {};
+        obj.id = 'poly_' + Date.now() + '_' + seq + '_' + Math.random().toString(36).slice(2, 7);
+        obj.type = 'polygon';
+        obj.label = sourceObj ? sourceObj.label : label;
+        obj.polygon = component.boundary;
+        obj.points = component.boundary.map(q => [q[0], q[1]]);
+        obj.holes = component.holes;
+        obj.attributes = sourceObj && sourceObj.attributes
+            ? JSON.parse(JSON.stringify(sourceObj.attributes)) : (obj.attributes || {});
+        obj.occluded = sourceObj ? Boolean(sourceObj.occluded) : false;
+        // Effective z: an undefined z_order sorts as 0, so the new piece
+        // stays on the source's layer instead of jumping to the front.
+        obj.z_order = sourceObj
+            ? ((sourceObj.z_order === undefined || sourceObj.z_order === null ||
+                !Number.isFinite(Number(sourceObj.z_order))) ? 0 : Number(sourceObj.z_order))
+            : (typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0);
         if (sourceObj) obj.track_id = null;
+        // Geometry-derived fields must describe this piece, not the source.
+        if (sourceObj && Array.isArray(sourceObj.bbox)) {
+            const bb = this.ringBBox(component.boundary);
+            if (bb) obj.bbox = bb; else delete obj.bbox;
+        } else {
+            delete obj.bbox;
+        }
+        delete obj.area;
         return obj;
+    }
+
+    ringBBox(ring) {
+        if (!ring || !ring.length) return null;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const p of ring) {
+            if (p[0] < minX) minX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] > maxY) maxY = p[1];
+        }
+        return [minX, minY, maxX, maxY];
+    }
+
+    // RDP with a floor: if simplification collapses a thin/small ring to
+    // <3 points, fall back to the raw boundary, then to its bbox polygon,
+    // so the component is never silently dropped.
+    simplifyRingKeep(ring, epsilon) {
+        const simplified = this.simplifyPolygonRDP(ring, epsilon);
+        if (simplified.length >= 3) return simplified;
+        if (ring.length >= 3) return ring.map(q => [q[0], q[1]]);
+        const bb = this.ringBBox(ring);
+        if (!bb) return simplified;
+        const [x1, y1, x2, y2] = bb;
+        // A 1-2px component becomes its pixel-cell rectangle.
+        return [[x1, y1], [Math.max(x2, x1 + 1), y1],
+                [Math.max(x2, x1 + 1), Math.max(y2, y1 + 1)], [x1, Math.max(y2, y1 + 1)]];
     }
 
     finishBrushStroke() {
@@ -615,7 +825,12 @@ class SegmentationAnnotator {
         }
         minX = Math.max(0, minX); minY = Math.max(0, minY);
         maxX = Math.min(imgW - 1, maxX); maxY = Math.min(imgH - 1, maxY);
-        if (maxX < minX || maxY < minY) return false;
+        if (maxX < minX || maxY < minY) {
+            if (!isEraser) this.toast('Brush stroke was outside the image; nothing was created.', 2500);
+            return false;
+        }
+        const regionW = maxX - minX + 1;
+        const regionH = maxY - minY + 1;
 
         const drawPolygonMask = (ctx, obj) => {
             ctx.beginPath();
@@ -632,17 +847,20 @@ class SegmentationAnnotator {
             ctx.fill('evenodd');
         };
 
+        // Rasterize only the affected region, not two full-image canvases.
         const offCanvas = document.createElement('canvas');
-        offCanvas.width = imgW;
-        offCanvas.height = imgH;
+        offCanvas.width = regionW;
+        offCanvas.height = regionH;
         const ctx = offCanvas.getContext('2d');
+        ctx.translate(-minX, -minY);
 
         let overlapCtx = null;
         if (mergeTarget) {
             const overlapCanvas = document.createElement('canvas');
-            overlapCanvas.width = imgW;
-            overlapCanvas.height = imgH;
+            overlapCanvas.width = regionW;
+            overlapCanvas.height = regionH;
             overlapCtx = overlapCanvas.getContext('2d');
+            overlapCtx.translate(-minX, -minY);
             drawPolygonMask(overlapCtx, mergeTarget);
             drawPolygonMask(ctx, mergeTarget);
         }
@@ -683,21 +901,28 @@ class SegmentationAnnotator {
             return false;
         }
 
-        const components = extracted
-            .map(c => ({
-                boundary: this.simplifyPolygonRDP(c.boundary, 1.8),
-                holes: c.holes.map(h => this.simplifyPolygonRDP(h, 1.8)).filter(h => h.length >= 3),
-                area: c.area,
-                overlap: c.overlap
-            }))
-            .filter(c => c.boundary.length >= 3);
+        const components = extracted.map(c => ({
+            boundary: this.simplifyRingKeep(c.boundary, 1.8),
+            holes: c.holes.map(h => this.simplifyRingKeep(h, 1.8)),
+            area: c.area,
+            overlap: c.overlap
+        }));
 
         if (components.length === 0) {
+            if (extracted.solidPixels > 0) {
+                // Raster had pixels but no component survived tracing:
+                // never delete the object or pretend the stroke worked.
+                this.toast('Brush stroke left only untraceable pixels; nothing was changed.', 3000);
+                return false;
+            }
             if (isEraser && mergeTarget) {
                 const idx = this.core.annotations.objects.findIndex(o => o.id === mergeTarget.id);
                 if (idx >= 0) this.core.annotations.objects.splice(idx, 1);
                 this.core.selectedObjectId = null;
                 return true;
+            }
+            if (!isEraser) {
+                this.toast('Brush stroke produced no pixels (too small or outside the image); nothing was created.', 3000);
             }
             return false;
         }
@@ -711,7 +936,10 @@ class SegmentationAnnotator {
                 if (c.overlap > keep.overlap || (c.overlap === keep.overlap && c.area > keep.area)) keep = c;
             }
             mergeTarget.polygon = keep.boundary;
+            mergeTarget.points = keep.boundary.map(q => [q[0], q[1]]);
             mergeTarget.holes = keep.holes;
+            const keepBb = this.ringBBox(keep.boundary);
+            if (keepBb && Array.isArray(mergeTarget.bbox)) mergeTarget.bbox = keepBb;
             let seq = 0;
             for (let c of components) {
                 if (c === keep) continue;
@@ -731,20 +959,29 @@ class SegmentationAnnotator {
     }
 
     // Returns an array of connected components
-    // [{boundary, holes, area, overlap}], or null when a contour cannot be
-    // traced to closure (caller must abandon the write-back).
-    // Components smaller than the minimum hole area (8 px) are noise.
+    // [{boundary, holes, area, overlap}] (with .solidPixels attached), or
+    // null when a contour cannot be traced to closure (caller must abandon
+    // the write-back). Every component and hole is kept, however small —
+    // thin remnants and 1-2px pieces get a bbox-polygon fallback instead
+    // of being silently dropped as "noise". ctx/overlapCtx are canvases
+    // cropped to [minX..maxX]x[minY..maxY] (translated by -minX,-minY).
     extractContoursAndHoles(ctx, minX, minY, maxX, maxY, w, h, overlapCtx) {
-        const MIN_AREA = 8;
-        const data = ctx.getImageData(0, 0, w, h).data;
-        const overlapData = overlapCtx ? overlapCtx.getImageData(0, 0, w, h).data : null;
-        const isSolid = (x, y) => {
-            if (x < 0 || y < 0 || x >= w || y >= h) return false;
-            return data[(y * w + x) * 4 + 3] > 128;
-        };
         const regionW = maxX - minX + 1;
         const regionH = maxY - minY + 1;
-        if (regionW <= 0 || regionH <= 0) return [];
+        if (regionW <= 0 || regionH <= 0) {
+            const empty = [];
+            empty.solidPixels = 0;
+            return empty;
+        }
+        const data = ctx.getImageData(0, 0, regionW, regionH).data;
+        const overlapData = overlapCtx ? overlapCtx.getImageData(0, 0, regionW, regionH).data : null;
+        const isSolid = (x, y) => {
+            if (x < minX || y < minY || x > maxX || y > maxY) return false;
+            return data[((y - minY) * regionW + (x - minX)) * 4 + 3] > 128;
+        };
+        const cellRect = (x1, y1, x2, y2) => [
+            [x1, y1], [x2 + 1, y1], [x2 + 1, y2 + 1], [x1, y2 + 1]
+        ];
         const solidLabel = new Int32Array(regionW * regionH).fill(-1);
         const emptyLabel = new Int32Array(regionW * regionH).fill(-1);
         const idxOf = (x, y) => (y - minY) * regionW + (x - minX);
@@ -756,13 +993,18 @@ class SegmentationAnnotator {
             for (let x = minX; x <= maxX; x++) {
                 if (!isSolid(x, y) || solidLabel[idxOf(x, y)] !== -1) continue;
                 const id = components.length;
-                const comp = { id, area: 0, overlap: 0, startX: x, startY: y, holes: [] };
+                const comp = { id, area: 0, overlap: 0, startX: x, startY: y, holes: [],
+                               minX: x, minY: y, maxX: x, maxY: y };
                 const stack = [[x, y]];
                 solidLabel[idxOf(x, y)] = id;
                 while (stack.length) {
                     const [cx, cy] = stack.pop();
                     comp.area++;
-                    if (overlapData && overlapData[(cy * w + cx) * 4 + 3] > 128) comp.overlap++;
+                    if (cx < comp.minX) comp.minX = cx;
+                    if (cx > comp.maxX) comp.maxX = cx;
+                    if (cy < comp.minY) comp.minY = cy;
+                    if (cy > comp.maxY) comp.maxY = cy;
+                    if (overlapData && overlapData[((cy - minY) * regionW + (cx - minX)) * 4 + 3] > 128) comp.overlap++;
                     if (cy < comp.startY || (cy === comp.startY && cx < comp.startX)) {
                         comp.startX = cx; comp.startY = cy;
                     }
@@ -782,17 +1024,26 @@ class SegmentationAnnotator {
                 components.push(comp);
             }
         }
-        const kept = components.filter(c => c.area >= MIN_AREA);
-        if (kept.length === 0) return [];
+        const kept = components;
+        if (kept.length === 0) {
+            const empty = [];
+            empty.solidPixels = 0;
+            return empty;
+        }
 
         // Exterior empty space floods in from the region border (4-connectivity).
         const floodEmpty = (sx, sy, label) => {
-            const cells = { area: 0, startX: sx, startY: sy, adjacent: new Map() };
+            const cells = { area: 0, startX: sx, startY: sy, adjacent: new Map(),
+                            minX: sx, minY: sy, maxX: sx, maxY: sy };
             const stack = [[sx, sy]];
             emptyLabel[idxOf(sx, sy)] = label;
             while (stack.length) {
                 const [cx, cy] = stack.pop();
                 cells.area++;
+                if (cx < cells.minX) cells.minX = cx;
+                if (cx > cells.maxX) cells.maxX = cx;
+                if (cy < cells.minY) cells.minY = cy;
+                if (cy > cells.maxY) cells.maxY = cy;
                 if (cy < cells.startY || (cy === cells.startY && cx < cells.startX)) {
                     cells.startX = cx; cells.startY = cy;
                 }
@@ -830,30 +1081,38 @@ class SegmentationAnnotator {
                 if (isSolid(x, y) || emptyLabel[idxOf(x, y)] !== -1) continue;
                 const holeId = holeSeq++;
                 const hole = floodEmpty(x, y, holeId);
-                if (hole.area < MIN_AREA || hole.adjacent.size === 0) continue;
+                if (hole.adjacent.size === 0) continue;
                 let ownerId = -1, bestAdjacency = -1;
                 hole.adjacent.forEach((count, sid) => {
                     if (count > bestAdjacency) { bestAdjacency = count; ownerId = sid; }
                 });
                 const owner = components[ownerId];
-                if (!owner || owner.area < MIN_AREA) continue;
-                const holeBoundary = this.traceContour(
+                if (!owner) continue;
+                let holeBoundary = this.traceContour(
                     (px, py) => inRegion(px, py) && emptyLabel[idxOf(px, py)] === holeId,
                     hole.startX, hole.startY, w, h, hole.area);
                 if (holeBoundary === null) return null;
-                if (holeBoundary.length >= 3) owner.holes.push(holeBoundary);
+                if (holeBoundary.length < 3) {
+                    holeBoundary = cellRect(hole.minX, hole.minY, hole.maxX, hole.maxY);
+                }
+                owner.holes.push(holeBoundary);
             }
         }
 
         const result = [];
+        let solidPixels = 0;
         for (let comp of kept) {
-            const boundary = this.traceContour(
+            solidPixels += comp.area;
+            let boundary = this.traceContour(
                 (px, py) => inRegion(px, py) && solidLabel[idxOf(px, py)] === comp.id,
                 comp.startX, comp.startY, w, h, comp.area);
             if (boundary === null) return null;
-            if (boundary.length < 3) continue;
+            if (boundary.length < 3) {
+                boundary = cellRect(comp.minX, comp.minY, comp.maxX, comp.maxY);
+            }
             result.push({ boundary, holes: comp.holes, area: comp.area, overlap: comp.overlap });
         }
+        result.solidPixels = solidPixels;
         return result;
     }
 
@@ -970,7 +1229,12 @@ class SegmentationAnnotator {
             id: 'poly_' + Date.now(),
             type: 'polygon',
             label: currentClass,
-            polygon: [...this.currentPolygonPoints]
+            polygon: this.currentPolygonPoints.map(q => [q[0], q[1]]),
+            points: this.currentPolygonPoints.map(q => [q[0], q[1]]),
+            holes: [],
+            z_order: typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0,
+            attributes: {},
+            occluded: false
         };
 
         this.core.annotations.objects.push(polyObj);
@@ -992,7 +1256,7 @@ class SegmentationAnnotator {
 
     // Pure validation for a candidate hole ring against its target polygon.
     // Returns { ok, reason, points } with consecutive/closing duplicates removed.
-    validateHole(rawPoints, target, imgW, imgH) {
+    validateHole(rawPoints, target, imgW, imgH, excludeHoleIndex) {
         const fail = (reason) => ({ ok: false, reason, points: [] });
         if (!target || !target.polygon || target.polygon.length < 3) {
             return fail('Select a polygon annotation first to add an interior hole.');
@@ -1010,15 +1274,11 @@ class SegmentationAnnotator {
             points.pop();
         }
         if (points.length < 3) return fail('A hole needs at least 3 distinct points.');
-        if (imgW > 0 && imgH > 0) {
-            for (let p of points) {
-                if (p[0] < 0 || p[1] < 0 || p[0] > imgW || p[1] > imgH) {
-                    return fail('Hole points must lie inside the image.');
-                }
-            }
-        }
-        if (Math.abs(this.polygonSignedArea(points)) <= 1.0) {
-            return fail('Hole area is too small.');
+        // No image-bounds requirement: a hole strictly inside an outer
+        // ring that itself extends past the image edge is still valid.
+        // (imgW/imgH kept in the signature for callers.)
+        if (Math.abs(this.polygonSignedArea(points)) <= 0.01) {
+            return fail('Hole area is too small (degenerate outline).');
         }
         const edgesOf = (ring) => ring.map((p, i) => [p, ring[(i + 1) % ring.length]]);
         const holeEdges = edgesOf(points);
@@ -1032,13 +1292,13 @@ class SegmentationAnnotator {
         }
         const outerEdges = edgesOf(target.polygon);
         for (let p of points) {
-            if (!this.isPointInPolygon(p, target.polygon)) {
-                return fail('Every hole point must lie strictly inside the polygon.');
-            }
             for (let e of outerEdges) {
                 if (this.pointSegmentDistance(p, e[0], e[1]) <= 1e-6) {
                     return fail('Hole points must not touch the polygon outline.');
                 }
+            }
+            if (!this.isPointInPolygon(p, target.polygon)) {
+                return fail('Every hole point must lie strictly inside the polygon.');
             }
         }
         for (let he of holeEdges) {
@@ -1048,7 +1308,10 @@ class SegmentationAnnotator {
                 }
             }
         }
-        for (let hole of (target.holes || [])) {
+        const existingHoles = target.holes || [];
+        for (let hi = 0; hi < existingHoles.length; hi++) {
+            if (hi === excludeHoleIndex) continue;
+            const hole = existingHoles[hi];
             if (!hole || hole.length < 3) continue;
             for (let he of holeEdges) {
                 for (let oe of edgesOf(hole)) {
@@ -1066,6 +1329,10 @@ class SegmentationAnnotator {
     }
 
     closeHole() {
+        if (!this.checkHoleTargetSelection(this.core.selectedObjectId)) {
+            this.core.render();
+            return;
+        }
         const targetId = this.holeTargetId || this.core.selectedObjectId;
         const selectedObj = this.core.annotations.objects ? this.core.annotations.objects.find(o => o.id === targetId) : null;
         if (!selectedObj || selectedObj.type !== 'polygon') {
@@ -1123,6 +1390,10 @@ class SegmentationAnnotator {
     }
 
     render(ctx, annotations, selectedId) {
+        // Sidebar re-selection lands here via core.render(): if it moved
+        // away from the add-hole target, cancel the pending hole.
+        this.checkHoleTargetSelection(
+            selectedId !== undefined ? selectedId : this.core.selectedObjectId);
         const objects = (annotations.objects || []).slice()
             .sort((a, b) => ((a.z_order || 0) - (b.z_order || 0)));
         const pr = this.px((this.core && this.core.pointRadius) ? this.core.pointRadius : 4);
@@ -1183,7 +1454,7 @@ class SegmentationAnnotator {
             }
             if (this.core.labelVisible(isHovered, isSelected)) {
                 const labelText = this.core.labelTextFor(obj);
-                const fontSize = Math.max(10, Math.round(this.px(11)));
+                const fontSize = this.px(11);
                 ctx.save();
                 ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
                 const tw = ctx.measureText(labelText).width;
@@ -1201,17 +1472,18 @@ class SegmentationAnnotator {
                 ctx.restore();
             }
 
-            if (isHovered && !isSelected) {
+            if (isHovered && !isSelected && this.hoveredVertexPoint &&
+                this.hoveredVertexPoint.objId === obj.id) {
+                // Only the vertex actually under the pointer, not all of them.
                 ctx.save();
                 ctx.fillStyle = '#38BDF8';
                 ctx.strokeStyle = '#09090B';
                 ctx.lineWidth = this.px(1);
-                for (let pt of obj.polygon) {
-                    ctx.beginPath();
-                    ctx.arc(pt[0], pt[1], pr + this.px(1.5), 0, 2 * Math.PI);
-                    ctx.fill();
-                    ctx.stroke();
-                }
+                ctx.beginPath();
+                ctx.arc(this.hoveredVertexPoint.x, this.hoveredVertexPoint.y,
+                    pr + this.px(1.5), 0, 2 * Math.PI);
+                ctx.fill();
+                ctx.stroke();
                 ctx.restore();
             }
 

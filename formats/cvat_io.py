@@ -26,8 +26,10 @@ from annotation_model import (
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    UniqueNameAllocator,
     copy_image_as,
-    resolve_export_ext,
+    frame_image_name,
+    warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -665,6 +667,7 @@ class CvatXmlExporter(BaseFormatExporter):
                 ET.SubElement(attr_elem, "default_value").text = _safe_attr_value(spec.get("default_value", ""))
                 ET.SubElement(attr_elem, "values").text = ",".join(str(v) for v in spec.get("values", []))
 
+        media_copied = 0
         if video_mode:
             tracks: Dict[str, ET.Element] = {}
             used_track_ids = set()
@@ -708,8 +711,9 @@ class CvatXmlExporter(BaseFormatExporter):
                     else:
                         self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
         else:
-            from .base import is_multi_video, unique_frame_stem
+            from .base import is_multi_video
             multi = is_multi_video(frames_data)
+            allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
                 width = int(frame_info.get("width") or options.get("width") or 0)
@@ -717,21 +721,17 @@ class CvatXmlExporter(BaseFormatExporter):
                 image_path = _frame_path(frame_info)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
-                ext = resolve_export_ext(options)
-                if multi:
-                    name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
-                elif image_path:
-                    name = os.path.splitext(os.path.basename(image_path))[0] + ext
-                else:
-                    name = f"frame_{frame_number:06d}{ext}"
+                _stem, name = frame_image_name(
+                    allocator, frame_info, idx, multi_video=multi,
+                    image_path=image_path, save_media=save_media,
+                    options=options, use_source_stem=True)
                 image_elem = ET.SubElement(root, "image", {
                     "id": str(idx if multi else frame_number), "name": name,
                     "width": str(width or 0), "height": str(height or 0),
                 })
                 if save_media and image_path and os.path.exists(image_path):
-                    dest = os.path.join(images_dir, name)
-                    if not os.path.exists(dest):
-                        copy_image_as(image_path, dest)
+                    copy_image_as(image_path, os.path.join(images_dir, name))
+                    media_copied += 1
                 for obj in _objects(frame_info):
                     elem = _object_to_xml_element(obj)
                     if elem is not None:
@@ -750,6 +750,7 @@ class CvatXmlExporter(BaseFormatExporter):
         except AttributeError:
             pass
         tree.write(os.path.join(export_dir, "annotations.xml"), encoding="utf-8", xml_declaration=True)
+        warn_invalid_image_format(self, options, media_copied)
 
 
 class CvatJsonExporter(BaseFormatExporter):
@@ -783,6 +784,7 @@ class CvatJsonExporter(BaseFormatExporter):
             "tracks": [],
             "images": [],
         }
+        media_copied = 0
         if video_mode:
             tracks: Dict[str, Dict[str, Any]] = {}
             for frame_info in frames_data:
@@ -804,8 +806,9 @@ class CvatJsonExporter(BaseFormatExporter):
                         self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
             payload["tracks"] = list(tracks.values())
         else:
-            from .base import is_multi_video, unique_frame_stem
+            from .base import is_multi_video
             multi = is_multi_video(frames_data)
+            allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
                 out_frame_id = idx if multi else frame_number
@@ -814,17 +817,13 @@ class CvatJsonExporter(BaseFormatExporter):
                 height = int(frame_info.get("height") or 0)
                 if image_path and (not width or not height):
                     width, height = image_size(image_path)
-                ext = resolve_export_ext(options)
-                if multi:
-                    name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
-                elif image_path:
-                    name = os.path.splitext(os.path.basename(image_path))[0] + ext
-                else:
-                    name = f"frame_{frame_number:06d}{ext}"
+                _stem, name = frame_image_name(
+                    allocator, frame_info, idx, multi_video=multi,
+                    image_path=image_path, save_media=save_media,
+                    options=options, use_source_stem=True)
                 if save_media and image_path and os.path.exists(image_path):
-                    dest = os.path.join(images_dir, name)
-                    if not os.path.exists(dest):
-                        copy_image_as(image_path, dest)
+                    copy_image_as(image_path, os.path.join(images_dir, name))
+                    media_copied += 1
                 payload["images"].append({
                     "id": out_frame_id,
                     "name": name,
@@ -848,6 +847,7 @@ class CvatJsonExporter(BaseFormatExporter):
                         payload["tags"].append({"label": cls, "frame": out_frame_id})
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        warn_invalid_image_format(self, options, media_copied)
 
 
 def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:

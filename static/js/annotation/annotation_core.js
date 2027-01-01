@@ -251,8 +251,14 @@ class AnnotationCore {
             }
 
             const pt = this.getCanvasPoint(e);
-            this.currentMousePos = pt;
-            if (this.crosshairEnabled()) {
+            // Crosshair only exists inside the canvas: moving outside clears
+            // it with one render, further outside moves must not full-render
+            // on every mousemove (annotator drag tracking still gets pt).
+            const insideCanvas = pt.x >= 0 && pt.y >= 0
+                && pt.x <= this.canvas.width && pt.y <= this.canvas.height;
+            const hadMousePos = this.currentMousePos !== null;
+            this.currentMousePos = insideCanvas ? pt : null;
+            if (this.crosshairEnabled() && (insideCanvas || hadMousePos)) {
                 this.render();
             }
 
@@ -273,7 +279,14 @@ class AnnotationCore {
             }
 
             if (window.isInteractiveMode || window.isSamModeActive || window.isLamModeActive) return;
-            if (!this.isFrameReady()) return;
+            if (!this.isFrameReady()) {
+                // The frame became unloaded mid-drag (e.g. 409 reload): the
+                // gated mouseup must still end the drag, or it revives as a
+                // button-less drag once the frame loads again. Cancel rather
+                // than onMouseUp so nothing commits against the stale canvas.
+                this._cancelAnnotatorInteraction(false);
+                return;
+            }
 
             if (this.annotator && this.annotator.onMouseUp) {
                 const pt = this.getCanvasPoint(e);
@@ -300,6 +313,21 @@ class AnnotationCore {
         });
     }
 
+
+    // Cancel in-progress annotator state (drag / drawing / hover) so it
+    // cannot land on a reloaded or different frame. Annotators without
+    // cancelCurrent get their known interaction fields cleared directly.
+    _cancelAnnotatorInteraction(clearSelection = true) {
+        if (this.annotator) {
+            const a = this.annotator;
+            try { if (typeof a.cancelCurrent === 'function') a.cancelCurrent(); } catch (_e) {}
+            try { if (typeof a.clearHover === 'function') a.clearHover(); } catch (_e) {}
+            ['currentPolygonPoints','currentHolePoints','polygonPoints','pointsBuffer'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
+            ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
+            ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
+        }
+        if (clearSelection) this.selectedObjectId = null;
+    }
 
     screenToCanvasPx(screenPx) {
         const clientW = (this.image && this.image.clientWidth) ? this.image.clientWidth : ((this.canvas && this.canvas.getBoundingClientRect().width) / (this.zoom || 1)) || 1;
@@ -501,14 +529,7 @@ class AnnotationCore {
         }
         this.currentFrame = frameNumber;
         // Cancel in-progress annotator state so strokes/drags don't land on the new frame.
-        if (this.annotator) {
-            const a = this.annotator;
-            try { if (typeof a.cancelCurrent === 'function') a.cancelCurrent(); } catch (_e) {}
-            try { if (typeof a.clearHover === 'function') a.clearHover(); } catch (_e) {}
-            ['currentPolygonPoints','currentHolePoints','polygonPoints','pointsBuffer'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
-            ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
-            ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
-        }
+        this._cancelAnnotatorInteraction(true);
         this._syncSaveBadge();
         this.selectedObjectId = null;
         this.history = [];
@@ -1138,10 +1159,39 @@ class AnnotationCore {
         return this._savePumpPromise;
     }
 
+    // Canvas reverted to exactly the server content while an older failed /
+    // gate-held snapshot is still stashed: drop the stash so Retry/flush
+    // cannot resurrect the reverted edit. A preserved conflict snapshot is
+    // separate and stays for Restore / Keep Server.
+    _clearRevertedDirtySnapshot(frameNum = this.currentFrame) {
+        if (frameNum !== this.currentFrame || this._canvasFrame !== frameNum) return false;
+        const st = this._getFrameState(frameNum);
+        if (!st.dirtySnapshot || st.status === 'saving') return false;
+        if (st.lastSavedJson === undefined) return false;
+        const contentJson = JSON.stringify(this.annotations);
+        if (contentJson !== st.lastSavedJson) return false;
+        if (st.dirtySnapshot.annotationsJson === contentJson) return false;
+        st.dirtySnapshot = null;
+        if (this._pendingSaves) this._pendingSaves.delete(frameNum);
+        if (this._saveQueue) this._saveQueue.delete(frameNum);
+        if (this._failedSaves) this._failedSaves.delete(frameNum);
+        st.status = st.conflictSnapshot ? 'conflict' : 'clean';
+        st.lastError = null;
+        this._syncSaveBadge();
+        return true;
+    }
+
     _enqueueSaveSnapshot(frameNum, st, snapshot, startPump = true) {
         if (!this._saveQueue) this._saveQueue = new Set();
         if (!this._pendingSaves) this._pendingSaves = new Map();
         if (!this._failedSaves) this._failedSaves = new Map();
+        // Identical content already queued/saving (e.g. two continuations
+        // sharing one conflict-gate promise): enqueueing again would POST
+        // the same content twice and white-bump the version.
+        if ((st.status === 'queued' || st.status === 'saving') && st.dirtySnapshot
+            && st.dirtySnapshot.annotationsJson === snapshot.annotationsJson) {
+            return startPump ? this._startSavePump() : null;
+        }
         st.dirtySnapshot = snapshot;
         st.status = 'queued';
         st.lastError = null;
@@ -1156,6 +1206,21 @@ class AnnotationCore {
     // the current frame's unsaved edits. Conflict-only frames are reported,
     // never pretended saved.
     async retryFailedSaves(opts = {}) {
+        // A save already queued/saving may be older than the canvas (the
+        // user kept editing during it): wait for the pump first, then sync
+        // the diverged canvas below. Reporting success before that would
+        // pretend the newer edit is saved when it was never POSTed.
+        while (this._savePumpPromise) {
+            const pump = this._savePumpPromise;
+            try { await pump; } catch (_e) {}
+            if (this._savePumpPromise === pump) break;
+        }
+        const currentNotReady = !this.isFrameReady();
+        if (currentNotReady) {
+            this._toastThrottled(`frame_not_loaded:${this.currentFrame}`,
+                `⏳ Frame #${this.currentFrame} is still loading; please wait for it to load before saving.`, 3000);
+        }
+        this._clearRevertedDirtySnapshot(this.currentFrame);
         const targets = [];
         const conflictFrames = [];
         // Sync the current frame's latest canvas into its snapshot first.
@@ -1200,6 +1265,9 @@ class AnnotationCore {
                 }
                 return { success: false, conflict: true, conflictFrames, retried: [] };
             }
+            if (currentNotReady) {
+                return { success: false, blocked: true, reason: 'frame_not_loaded', retried: [] };
+            }
             const st = this._getFrameState(this.currentFrame);
             return { success: true, deduped: true, version: st.version, retried: [] };
         }
@@ -1219,6 +1287,32 @@ class AnnotationCore {
             enqueued.push(frameNum);
         }
         if (enqueued.length > 0) await this._startSavePump();
+        // The canvas may have diverged again while the pump ran (edit during
+        // saving): save that diverged content too instead of reporting the
+        // older snapshot's success as if the canvas were saved.
+        this._clearRevertedDirtySnapshot(this.currentFrame);
+        let stillDiverged = false;
+        if (this.isFrameReady()) {
+            const st = this._getFrameState(this.currentFrame);
+            const contentJson = JSON.stringify(this.annotations);
+            const diverged = st.lastSavedJson === undefined || st.lastSavedJson !== contentJson;
+            const alreadyStashed = st.dirtySnapshot
+                && st.dirtySnapshot.annotationsJson === contentJson
+                && (st.status === 'failed' || st.status === 'conflict');
+            if (diverged && !alreadyStashed && st.status !== 'queued' && st.status !== 'saving') {
+                const res = await this.saveAnnotations(false, { explicit: true });
+                if (!enqueued.includes(this.currentFrame)) enqueued.push(this.currentFrame);
+                if (res && res.success === false && !res.conflict) {
+                    // saveAnnotations already toasted; fall through to the
+                    // status checks below for the honest result.
+                }
+            }
+            const after = this._getFrameState(this.currentFrame);
+            stillDiverged = Boolean(this.isFrameReady()
+                && (after.lastSavedJson === undefined
+                    || after.lastSavedJson !== JSON.stringify(this.annotations))
+                && after.status !== 'failed' && after.status !== 'conflict');
+        }
         const failedFrames = enqueued.filter(f => {
             const st = this._getFrameState(f);
             return st.status === 'failed' || st.status === 'conflict';
@@ -1227,7 +1321,11 @@ class AnnotationCore {
             enqueued.filter(f => this._getFrameState(f).conflictSnapshot));
         this._syncSaveBadge();
         return {
-            success: failedFrames.length === 0 && skipped.length === 0 && stillConflict.length === 0,
+            success: !currentNotReady && !stillDiverged
+                && failedFrames.length === 0 && skipped.length === 0 && stillConflict.length === 0,
+            blocked: currentNotReady || undefined,
+            reason: currentNotReady ? 'frame_not_loaded'
+                : (stillDiverged ? 'canvas_diverged' : undefined),
             retried: enqueued,
             skipped,
             failedFrames,
@@ -1241,6 +1339,7 @@ class AnnotationCore {
         if (this._savePumpPromise) {
             try { await this._savePumpPromise; } catch (_e) {}
         }
+        this._clearRevertedDirtySnapshot(this.currentFrame);
         const blockers = () => {
             const failed = [], conflict = [];
             this._frameStates.forEach((st, frameNum) => {
@@ -1253,18 +1352,32 @@ class AnnotationCore {
         if (b.failed.length || b.conflict.length) {
             return { success: false, failedFrames: b.failed, conflictFrames: b.conflict };
         }
-        if (this.isFrameReady()) {
+        // Save canvas content that diverged from the server, including an
+        // edit made while the previous save was in flight; bounded so a
+        // continuously edited canvas reports failure instead of looping.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (!this.isFrameReady()) break;
             const st = this._getFrameState(this.currentFrame);
             const contentJson = JSON.stringify(this.annotations);
-            if (st.status === 'clean' && st.lastSavedJson !== undefined
-                && st.lastSavedJson !== contentJson) {
-                await this.saveAnnotations(false);
+            if (!(st.status === 'clean' && st.lastSavedJson !== undefined
+                && st.lastSavedJson !== contentJson)) break;
+            await this.saveAnnotations(false);
+            if (this._savePumpPromise) {
+                try { await this._savePumpPromise; } catch (_e) {}
             }
-        }
-        if (this._savePumpPromise) {
-            try { await this._savePumpPromise; } catch (_e) {}
+            this._clearRevertedDirtySnapshot(this.currentFrame);
+            b = blockers();
+            if (b.failed.length || b.conflict.length) break;
         }
         b = blockers();
+        if (this.isFrameReady()) {
+            const st = this._getFrameState(this.currentFrame);
+            if (st.status === 'clean' && st.lastSavedJson !== undefined
+                && st.lastSavedJson !== JSON.stringify(this.annotations)
+                && !b.failed.includes(this.currentFrame)) {
+                b.failed.push(this.currentFrame);
+            }
+        }
         return {
             success: b.failed.length === 0 && b.conflict.length === 0,
             failedFrames: b.failed,
@@ -1289,6 +1402,7 @@ class AnnotationCore {
                 `⏳ Frame #${frameNum} is still loading; please wait for it to load before editing or saving.`, 3000);
             return { success: false, blocked: true, reason: 'frame_not_loaded' };
         }
+        this._clearRevertedDirtySnapshot(frameNum);
         // Dedup: identical content already queued/saving, or already saved and
         // unchanged since, must not POST again and white-bump the version.
         if (st.dirtySnapshot && (st.status === 'queued' || st.status === 'saving') &&
@@ -1315,9 +1429,21 @@ class AnnotationCore {
         this.updateSidebarList();
         const gate = this._conflictGate(frameNum, st, contentJson, opts);
         const gateWasAsync = Boolean(gate && typeof gate.then === 'function');
+        const heldAtGate = st.dirtySnapshot;
         const allowed = gateWasAsync ? await gate : gate;
         if (!allowed) {
             return { success: false, blocked: true, conflict: true, reason: 'conflict_gate' };
+        }
+        if (gateWasAsync && (st.status === 'queued' || st.status === 'saving')
+            && st.dirtySnapshot
+            && (st.dirtySnapshot === heldAtGate
+                || st.dirtySnapshot.annotationsJson === contentJson
+                || (heldAtGate && st.dirtySnapshot.editGen > heldAtGate.editGen))) {
+            // Another continuation of the shared gate promise already
+            // enqueued this (or a newer) snapshot: do not POST it twice.
+            return (this._isSaving && this._savePumpPromise)
+                ? this._savePumpPromise
+                : Promise.resolve({ success: true, deduped: true, version: st.version });
         }
         // A newer edit may have replaced the held snapshot while confirming;
         // only then is the held snapshot newer than this call's content.
@@ -1428,6 +1554,13 @@ class AnnotationCore {
                         st.status = 'conflict';
                         this._syncSaveBadge();
                         st.loaded = false;
+                        if (saveFrame === this.currentFrame) {
+                            // Reloading the server version under a live drag:
+                            // cancel it (and the selection it points at) so
+                            // the gated mouseup cannot leave a button-less
+                            // drag to revive on the reloaded canvas.
+                            this._cancelAnnotatorInteraction(true);
+                        }
                         // Canvas still shows the conflicted mine during reload;
                         // only edits diverging from it count as blocked edits.
                         st._notLoadedBaselineJson = snapshot.annotationsJson;

@@ -47,12 +47,38 @@ class DetectionAnnotator {
         if (!obj) return null;
         const handles = this.getObjectHandles(obj);
         const radius = this.px(10.0);
+        let best = null, bestD2 = radius * radius;
         for (const h of handles) {
-            if (Math.hypot(pt.x - h.x, pt.y - h.y) <= radius) {
-                return h;
+            const d2 = (pt.x - h.x) ** 2 + (pt.y - h.y) ** 2;
+            if (d2 <= bestD2) { bestD2 = d2; best = h; }
+        }
+        return best;
+    }
+
+    toast(message, ms) {
+        if (typeof window.showToast === 'function') window.showToast(message, ms || 2500);
+    }
+
+    // Cancel semantics: roll a drag back to its snapshot (frame switch).
+    cancelCurrent() {
+        if (this.drag && this.drag.snapshot) {
+            const obj = (this.core.annotations.objects || []).find(o => o.id === this.drag.id);
+            if (obj) {
+                const snap = JSON.parse(JSON.stringify(this.drag.snapshot));
+                Object.keys(obj).forEach(k => { if (!(k in snap)) delete obj[k]; });
+                Object.assign(obj, snap);
             }
         }
-        return null;
+        this.drag = null;
+        this.isDrawing = false;
+        this.currentBox = null;
+        if (this.core) this.core.render();
+    }
+
+    sortedDesc() {
+        const objects = this.core.getSortedObjects
+            ? this.core.getSortedObjects() : (this.core.annotations.objects || []);
+        return objects.slice().reverse();
     }
 
     drawHandles(ctx, handles) {
@@ -92,32 +118,34 @@ class DetectionAnnotator {
             }
         }
 
-        // 2. Check handles of any object
-        const objects = this.core.annotations.objects || [];
-        for (let i = objects.length - 1; i >= 0; i--) {
-            const o = objects[i];
-            if (o.type === 'bbox') {
-                const h = this.getHandleAt(pt, o);
-                if (h) {
-                    this.core.selectedObjectId = o.id;
-                    this.drag = {
-                        mode: 'resize',
-                        id: o.id,
-                        handle: h,
-                        snapshot: JSON.parse(JSON.stringify(o)),
-                        startPt: { x: pt.x, y: pt.y },
-                        moved: false
-                    };
-                    if (this.core.updateSidebarList) this.core.updateSidebarList();
-                    this.core.render();
-                    return;
-                }
-            }
+        // 2. Handles of any object: nearest wins (topmost-first scan).
+        const objects = this.sortedDesc();
+        let bestHandle = null, bestHandleObj = null, bestHandleD2 = Infinity;
+        for (const o of objects) {
+            if (o.type !== 'bbox') continue;
+            if (selObj && o.id === selObj.id) continue;
+            const h = this.getHandleAt(pt, o);
+            if (!h) continue;
+            const d2 = (pt.x - h.x) ** 2 + (pt.y - h.y) ** 2;
+            if (d2 < bestHandleD2) { bestHandleD2 = d2; bestHandle = h; bestHandleObj = o; }
+        }
+        if (bestHandleObj) {
+            this.core.selectedObjectId = bestHandleObj.id;
+            this.drag = {
+                mode: 'resize',
+                id: bestHandleObj.id,
+                handle: bestHandle,
+                snapshot: JSON.parse(JSON.stringify(bestHandleObj)),
+                startPt: { x: pt.x, y: pt.y },
+                moved: false
+            };
+            if (this.core.updateSidebarList) this.core.updateSidebarList();
+            this.core.render();
+            return;
         }
 
-        // 3. Check inside any object to select and drag-move
-        for (let i = objects.length - 1; i >= 0; i--) {
-            const o = objects[i];
+        // 3. Check inside any object to select and drag-move (topmost first)
+        for (const o of objects) {
             if (o.type === 'bbox' && o.bbox) {
                 const minX = Math.min(o.bbox[0], o.bbox[2]);
                 const maxX = Math.max(o.bbox[0], o.bbox[2]);
@@ -156,7 +184,10 @@ class DetectionAnnotator {
             id: 'bbox_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
             type: 'bbox',
             label: currentClass,
-            bbox: [pt.x, pt.y, pt.x, pt.y]
+            bbox: [pt.x, pt.y, pt.x, pt.y],
+            z_order: this.core.nextZOrder ? this.core.nextZOrder() : 0,
+            attributes: {},
+            occluded: false
         };
         this.core.render();
     }
@@ -184,6 +215,13 @@ class DetectionAnnotator {
                     else if (key === 'lm') { x1 = pt.x; }
                     else if (key === 'rm') { x2 = pt.x; }
 
+                    // Floor min(4, original): no degenerate/inflated resize.
+                    const minW = Math.min(4, maxX - minX);
+                    const minH = Math.min(4, maxY - minY);
+                    if (key === 'tl' || key === 'bl' || key === 'lm') x1 = Math.min(x1, x2 - minW);
+                    if (key === 'tr' || key === 'br' || key === 'rm') x2 = Math.max(x2, x1 + minW);
+                    if (key === 'tl' || key === 'tr' || key === 'tm') y1 = Math.min(y1, y2 - minH);
+                    if (key === 'bl' || key === 'br' || key === 'bm') y2 = Math.max(y2, y1 + minH);
                     obj.bbox = [
                         Math.round(Math.min(x1, x2)),
                         Math.round(Math.min(y1, y2)),
@@ -220,10 +258,12 @@ class DetectionAnnotator {
             const selObj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
             let hoverHandle = selObj ? this.getHandleAt(pt, selObj) : null;
             if (!hoverHandle) {
-                const objects = this.core.annotations.objects || [];
-                for (let i = objects.length - 1; i >= 0; i--) {
-                    hoverHandle = this.getHandleAt(pt, objects[i]);
-                    if (hoverHandle) break;
+                let bestD2 = Infinity;
+                for (const o of this.sortedDesc()) {
+                    const h = this.getHandleAt(pt, o);
+                    if (!h) continue;
+                    const d2 = (pt.x - h.x) ** 2 + (pt.y - h.y) ** 2;
+                    if (d2 < bestD2) { bestD2 = d2; hoverHandle = h; }
                 }
             }
             if (hoverHandle && hoverHandle.cursor) {
@@ -257,7 +297,12 @@ class DetectionAnnotator {
         if (this.isDrawing && this.currentBox) {
             this.isDrawing = false;
             const [x1, y1, x2, y2] = this.currentBox.bbox;
-            if (Math.abs(x2 - x1) > 5 && Math.abs(y2 - y1) > 5) {
+            const bw = Math.abs(x2 - x1), bh = Math.abs(y2 - y1);
+            if (bw < 6 && bh < 6) {
+                this.toast('Bounding box too small to create (drag a larger area).', 2200);
+            } else if (bw * bh <= 4) {
+                this.toast(`Bounding box rejected: near-zero area (${Math.round(bw)}x${Math.round(bh)}).`, 2200);
+            } else {
                 this.core.annotations.objects.push(this.currentBox);
                 this.core.selectedObjectId = this.currentBox.id;
                 this.core.saveAnnotations();
@@ -285,7 +330,7 @@ class DetectionAnnotator {
             ctx.fillStyle = isSelected ? 'rgba(255, 255, 255, 0.15)' : 'rgba(255, 255, 255, 0.05)';
             ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
 
-            const fontSize = Math.max(10, Math.round(this.px(12)));
+            const fontSize = this.px(12);
             const tagH = Math.round(fontSize * 1.5);
             const padX = Math.round(this.px(5));
             ctx.font = `bold ${fontSize}px "JetBrains Mono", monospace`;

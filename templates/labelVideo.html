@@ -1785,6 +1785,9 @@
         let pendingApplyClassName = null;
         let hoveredPreviewIndex = -1;
         window.hoveredPreviewIndex = -1;
+        // Frame the current interactive previews belong to; accepting them
+        // on any other frame would write stale geometry there.
+        let interactivePreviewFrame = -1;
         let hoveredBoxIndex = -1;
         let hoveredHandle = null;
         let hoveredSuggestionIndex = -1;
@@ -1958,6 +1961,22 @@
         const detectionSaveChains = {};
         const latestDetectionPayload = {};
 
+        // Provably clean = canvas equals the cached server text for the
+        // current frame, nothing failed/queued for it with other content.
+        // Unknown (no cache entry) is NOT clean: another frame's successful
+        // save must not clear the current frame's dirty flag.
+        function detectionCurrentFrameClean() {
+            const curFrame = parseInt(frameSlider.val());
+            if (failedSaves[curFrame]) return false;
+            const payload = formatBboxesToString();
+            const latest = latestDetectionPayload[curFrame];
+            if (latest !== undefined && latest !== payload) return false;
+            const cached = window.cachedFrames
+                ? window.cachedFrames.find(f => f.frame_number == curFrame) : null;
+            if (!cached) return false;
+            return (cached.bboxes_text || '') === payload;
+        }
+
         function performSave(frameNum, bboxesString, isSilent = false, opts = {}) {
             frameNum = parseInt(frameNum);
             if (isReviewMode) {
@@ -1967,28 +1986,52 @@
             }
             latestDetectionPayload[frameNum] = bboxesString;
             const run = () => new Promise(resolve => {
+                let outcome = { success: false, error: 'save_did_not_complete' };
+                let settled = false;
+                const finish = () => {
+                    if (settled) return;
+                    settled = true;
+                    try { $('#save-bboxes').prop('disabled', false); } catch (_e) {}
+                    resolve(outcome);
+                };
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
-                const expVer = (opts.expectedVersion != null)
-                    ? opts.expectedVersion
-                    : ((curFrameObj && curFrameObj.version) ? curFrameObj.version : 1);
-                setSaveBadge('badge-info', 'Saving...');
-                $('#save-bboxes').prop('disabled', true);
-                $.ajax({
+                const cachedVer = (curFrameObj && curFrameObj.version) ? curFrameObj.version : null;
+                // Never send a stale expected_version: a retry captured
+                // before a newer save advanced the cached version would
+                // 409 forever. The latest known version wins.
+                const expVer = Math.max(
+                    opts.expectedVersion != null ? opts.expectedVersion : 0,
+                    cachedVer != null ? cachedVer : 0) || 1;
+                try {
+                    setSaveBadge('badge-info', 'Saving...');
+                    $('#save-bboxes').prop('disabled', true);
+                    $.ajax({
                     url: "/storeVideoFrameBboxesText",
                     type: "POST",
                     contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNum, bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
-                        $('#save-bboxes').prop('disabled', false);
+                      try {
                         if (!response.success) {
                             failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                            outcome = { success: false, conflict: Boolean(response.conflict), version: response.current_version };
                             setSaveBadge('badge-danger', response.conflict ? 'Conflict v' + (response.current_version || expVer) : 'Save Failed');
                             window.__z2yDirty = true;
                             window.sysAlert('Save failed: ' + (response.message || 'Rejected by server'), 'error');
-                            resolve({ success: false, conflict: Boolean(response.conflict), version: response.current_version });
                             return;
                         }
-                        if (failedSaves[frameNum] && failedSaves[frameNum].bboxesString === bboxesString) {
+                        outcome = { success: true, version: response.version };
+                        // This payload supersedes any older failed record for
+                        // the frame (saves are serialized per frame, so a
+                        // failed record present now predates this save; the
+                        // version having advanced past its base proves it).
+                        // Keeping it wedged Retry/flush on stale content.
+                        const priorFailed = failedSaves[frameNum];
+                        if (priorFailed && (priorFailed.bboxesString === bboxesString
+                            || priorFailed.expectedVersion == null
+                            || expVer >= priorFailed.expectedVersion
+                            || (response.version != null
+                                && response.version > priorFailed.expectedVersion))) {
                             delete failedSaves[frameNum];
                         }
                         const isLatest = latestDetectionPayload[frameNum] === bboxesString;
@@ -2011,25 +2054,46 @@
                             window.__z2yDirty = true;
                             setSaveBadge('badge-danger', 'Save Failed');
                         } else if (_sameFrame) {
-                            window.__z2yDirty = formatBboxesToString() !== bboxesString;
+                            window.__z2yDirty = formatBboxesToString() !== bboxesString
+                                || latestDetectionPayload[frameNum] !== bboxesString;
                             setSaveBadge(window.__z2yDirty ? 'badge-warning' : 'badge-success',
                                 window.__z2yDirty ? 'Unsaved' : 'Saved v' + (response.version || ''));
-                        } else {
+                        } else if (detectionCurrentFrameClean()) {
+                            // Only clear dirty when the current frame is
+                            // provably clean; a different frame's save must
+                            // not hide the current frame's unsaved edits.
                             window.__z2yDirty = false;
+                            setSaveBadge('badge-success', 'Saved');
+                        } else {
+                            window.__z2yDirty = true;
+                            setSaveBadge('badge-warning', 'Unsaved');
                         }
                         if (!isSilent) showToast(`FRAME ${frameNum} SAVED.`);
                         if (_sameFrame && !isSilent) redrawStaticCanvas();
-                        resolve({ success: true, version: response.version });
+                      } finally {
+                        finish();
+                      }
                     },
                     error: function(xhr) {
-                        $('#save-bboxes').prop('disabled', false);
+                      try {
                         failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                        outcome = { success: false, conflict: xhr.status === 409, status: xhr.status };
                         window.__z2yDirty = true;
                         setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + expVer : 'Save Failed');
                         window.sysAlert('Save failed (HTTP ' + xhr.status + '). Edits not saved; please retry.', 'error');
-                        resolve({ success: false, conflict: xhr.status === 409, status: xhr.status });
+                      } finally {
+                        finish();
+                      }
                     }
-                });
+                    });
+                } catch (_e) {
+                    // Synchronous ajax/setup failure must still settle the
+                    // chain, or every later save/flush hangs forever.
+                    failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                    outcome = { success: false, error: String(_e) };
+                    window.__z2yDirty = true;
+                    finish();
+                }
             });
             const chained = (detectionSaveChains[frameNum] || Promise.resolve()).then(run, run);
             detectionSaveChains[frameNum] = chained;
@@ -2040,26 +2104,51 @@
         // failures this is the plain current-frame save.
         async function retryFailedDetectionSaves() {
             const frames = Object.keys(failedSaves).map(Number);
+            const currentFrameNum = parseInt(frameSlider.val());
+            const currentPayload = formatBboxesToString();
+            // Sync the current frame's unsaved edits too, even when the
+            // failures are all on other frames: Retry must not report
+            // success while the visible frame was never saved.
+            const cachedCurrent = window.cachedFrames
+                ? window.cachedFrames.find(f => f.frame_number == currentFrameNum) : null;
+            if (!frames.includes(currentFrameNum)
+                && latestDetectionPayload[currentFrameNum] !== currentPayload
+                && !detectionCurrentFrameClean()
+                && (cachedCurrent || window.__z2yDirty || currentPayload !== '')) {
+                frames.push(currentFrameNum);
+            }
             if (frames.length === 0) {
-                return performSave(parseInt(frameSlider.val()), formatBboxesToString(), false);
+                return performSave(currentFrameNum, currentPayload, false);
             }
             let allOk = true;
             for (const frameNum of frames) {
                 const failed = failedSaves[frameNum];
-                if (!failed) continue;
                 const isCurrent = parseInt(frameSlider.val()) === frameNum;
+                if (!failed && !isCurrent) continue;
+                // Current frame: latest canvas wins over the failed payload.
+                // No expectedVersion passed: performSave reads the latest
+                // known cached version at run time, not the stale failed one.
                 const payload = isCurrent ? formatBboxesToString() : failed.bboxesString;
-                const res = await performSave(frameNum, payload, false,
-                    { expectedVersion: failed.expectedVersion });
+                const res = await performSave(frameNum, payload, false);
                 if (!res.success) allOk = false;
             }
-            return { success: allOk, failedFrames: Object.keys(failedSaves).map(Number) };
+            const failedFrames = Object.keys(failedSaves).map(Number);
+            return { success: allOk && failedFrames.length === 0, failedFrames: failedFrames };
         }
 
         window.flushDetectionSaves = flushDetectionSaves;
         async function flushDetectionSaves() {
-            const chains = Object.values(detectionSaveChains);
-            if (chains.length) await Promise.allSettled(chains);
+            // Await until the chain set stops changing: a save enqueued
+            // while flushing replaces its frame's chain promise and must
+            // be awaited too, not reported failed/stale.
+            for (;;) {
+                const chains = Object.values(detectionSaveChains);
+                if (!chains.length) break;
+                await Promise.allSettled(chains);
+                const now = Object.values(detectionSaveChains);
+                if (now.length === chains.length
+                    && now.every((p, i) => p === chains[i])) break;
+            }
             const failedFrames = Object.keys(failedSaves).map(Number);
             return { success: failedFrames.length === 0, failedFrames: failedFrames };
         }
@@ -2851,6 +2940,7 @@
         function clearInteractiveSession(shouldRedraw = true) {
             positiveExampleBboxes = [];
             interactivePreviewBboxes = [];
+            interactivePreviewFrame = -1;
             lastDatasetClassName = null;
             hoveredPreviewIndex = -1;
             window.hoveredPreviewIndex = -1;
@@ -2868,11 +2958,15 @@
             const frameNumber = parseInt(frameSlider.val());
             const $button = $('#find-similar-btn');
             const useColor = $('#smart-select-use-color').is(':checked');
+            // Capture the prompts now: the global may be replaced/cleared
+            // while preprocessing runs, and must not be paired with the
+            // captured frame number afterwards.
+            const promptBoxes = JSON.parse(JSON.stringify(positiveExampleBboxes));
 
             $button.prop('disabled', true);
             const runPrediction = () => {
                 showToast(useColor ? 'Scanning (Color + Shape)...' : 'Scanning...', 4000);
-                const payload = { video_uuid: videoUuid, frame_number: frameNumber, prompt_boxes: positiveExampleBboxes, use_color: useColor };
+                const payload = { video_uuid: videoUuid, frame_number: frameNumber, prompt_boxes: promptBoxes, use_color: useColor };
                 $.ajax({
                     url: '/interactive_segment/predict', type: 'POST', contentType: 'application/json', data: JSON.stringify(payload),
                     success: res => {
@@ -2882,6 +2976,7 @@
                         }
                         if (res.success) {
                             interactivePreviewBboxes = res.results;
+                            interactivePreviewFrame = frameNumber;
                             $('#interactive-results-controls').show();
                             $('#result-threshold').trigger('input');
                             redrawStaticCanvas();
@@ -2901,6 +2996,11 @@
                         if (res.success) {
                             currentCacheKey = res.cache_key;
                             lastProcessedFrame = frameNumber;
+                            if (parseInt(frameSlider.val()) !== frameNumber) {
+                                showToast(`Smart Select for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
+                                $button.prop('disabled', false);
+                                return;
+                            }
                             runPrediction();
                         } else { window.sysAlert('Preprocessing failed: ' + res.message, 'error'); $button.prop('disabled', false); }
                     },
@@ -3029,6 +3129,9 @@
         }
 
         function showLamSuggestions(bbox, suggestions, clickX, clickY) {
+            // The popup can outlive a frame switch; its geometry belongs to
+            // the frame it was predicted on.
+            const lamPopupFrame = parseInt(frameSlider.val());
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 window.tempLamPolygon = bbox.polygon;
                 window.tempLamHoles = bbox.holes || [];
@@ -3065,6 +3168,13 @@
 
             popup.on('click', 'button', function() {
                 const selectedLabel = $(this).data('label');
+                if (parseInt(frameSlider.val()) !== lamPopupFrame) {
+                    showToast(`LAM result for frame #${lamPopupFrame} discarded: you moved to another frame.`, 3500);
+                    window.tempLamPolygon = null;
+                    window.tempLamHoles = null;
+                    $(document).off('mousedown.lamPopup keydown.lamPopup'); popup.remove(); redrawStaticCanvas();
+                    return;
+                }
                 if (selectedLabel && "{{ video_entity.annotation_type }}" !== "detection"
                     && !coreReadyOrToast('apply the LAM result')) {
                     return;
@@ -3300,6 +3410,17 @@
                             if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
                             return;
                         }
+                        if (targetObj && !(window.annotationCore
+                            && window.annotationCore.annotations
+                            && Array.isArray(window.annotationCore.annotations.objects)
+                            && window.annotationCore.annotations.objects.includes(targetObj))) {
+                            // Deleted / undone / reloaded while SAM ran: the
+                            // captured object is detached, mutating it would
+                            // fake a mask update that never reaches the canvas.
+                            if (Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                            showToast('SAM result discarded: the target object is no longer on this frame.', 3500);
+                            return;
+                        }
 
                         const currentClass = (targetObj && targetObj.label) || activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
                         if (!currentClass) { window.sysAlert('Select class first.', 'error'); return; }
@@ -3397,19 +3518,10 @@
             const pos = getMousePos(dynamicCanvas, e);
 
             if (suggestionBboxes.length > 0) {
-                const threshold = parseFloat($('#suggestion-threshold').val());
                 const scaleX = frameImage.clientWidth / frameImage.naturalWidth, scaleY = frameImage.clientHeight / frameImage.naturalHeight;
-                let clickedSugIndex = -1;
-
-                for (let i = suggestionBboxes.length - 1; i >= 0; i--) {
-                    const sug = suggestionBboxes[i];
-                    if (sug.score >= threshold) {
-                        const b = sug.box;
-                        if (pos.x > b[0] * scaleX && pos.x < b[2] * scaleX && pos.y > b[1] * scaleY && pos.y < b[3] * scaleY) {
-                            clickedSugIndex = i; break;
-                        }
-                    }
-                }
+                // Same hit test as hover (polygon + holes), not box-only:
+                // clicking a hole or outside the polygon must not accept.
+                const clickedSugIndex = suggestionHitIndex(pos.x / scaleX, pos.y / scaleY);
 
                 if (clickedSugIndex !== -1) {
                     e.preventDefault();
@@ -3433,6 +3545,11 @@
             }
 
             if ((isInteractiveMode || interactivePreviewBboxes.length > 0) && interactivePreviewBboxes.length > 0) {
+                if (interactivePreviewFrame !== parseInt(frameSlider.val())) {
+                    showToast(`Smart Select results for frame #${interactivePreviewFrame} discarded: you moved to another frame.`, 3500);
+                    clearInteractiveSession();
+                    return;
+                }
                 if (!activeClass) { window.sysAlert("Select a class to assign.", 'error'); return; }
                 const threshold = parseFloat($('#result-threshold').val());
                 const scaleX = frameImage.clientWidth / frameImage.naturalWidth, scaleY = frameImage.clientHeight / frameImage.naturalHeight;
@@ -3527,17 +3644,23 @@
             requestAnimationFrame(() => {
                 isRequestingAnimationFrame = false;
                 if (!$(e.target).closest('#canvas-container').length) {
+                    // Outside the canvas: clear hover once, then stay idle.
+                    // With suggestions present this handler runs for every
+                    // document mousemove; redrawing dynamic (a full core
+                    // render in non-detection modes) each frame is waste.
                     const hadHover = hoveredPreviewIndex !== -1 || hoveredBoxIndex !== -1
-                        || hoveredSuggestionIndex !== -1 || hoveredHandle !== null;
+                        || hoveredSuggestionIndex !== -1 || hoveredHandle !== null
+                        || lastMousePos !== null;
+                    if (!hadHover) return;
                     hoveredPreviewIndex = -1;
                     window.hoveredPreviewIndex = -1;
                     hoveredBoxIndex = -1;
                     hoveredSuggestionIndex = -1;
                     window.hoveredSuggestionIndex = -1;
                     hoveredHandle = null;
-                    if (hadHover) redrawStaticCanvas();
+                    lastMousePos = null;
+                    redrawStaticCanvas();
                     setCanvasCursorClass(null);
-                    lastMousePos = null; redrawDynamicCanvas(null);
                     return;
                 }
 
@@ -3855,6 +3978,14 @@
                         const detectedCount = res.results.length;
                         if (detectedCount > 0) {
                             if (!(await window.z2yConfirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?'))) return;
+                            // Confirming took time: re-check the frame (and
+                            // load state) before writing captured geometry.
+                            if (parseInt(frameSlider.val()) !== frameNumber) {
+                                showToast(`True LAM result for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
+                                return;
+                            }
+                            if ("{{ video_entity.annotation_type }}" !== "detection"
+                                && !coreReadyOrToast('apply the True LAM result')) return;
                             showToast(`Found ${detectedCount} instances of "${promptText}".`, 3000);
                             let safeClassName = promptText;
                             if (!availableClasses.includes(safeClassName)) {
@@ -4144,8 +4275,8 @@
                 // a failed/conflicted save aborts interpolation.
                 const startFrameNum = interpolationState.startFrameData.frame_number;
                 if (failedSaves[startFrameNum]) {
-                    const r = await performSave(startFrameNum, failedSaves[startFrameNum].bboxesString, true,
-                        { expectedVersion: failedSaves[startFrameNum].expectedVersion });
+                    // No stale expectedVersion: latest cached version wins.
+                    const r = await performSave(startFrameNum, failedSaves[startFrameNum].bboxesString, true);
                     if (!r.success) {
                         window.sysAlert('Interpolation aborted: the start frame #' + startFrameNum + ' could not be saved (failed/conflict). Resolve it first; interpolation state kept.', 'error');
                         $btn.prop('disabled', false).html('<i class="bi bi-bezier2"></i>');
@@ -4222,14 +4353,17 @@
         $('#find-from-dataset-btn').on('click', function() {
             if (!activeClass) { window.sysAlert('Select class first!', 'error'); return; }
             const frameNumber = parseInt(frameSlider.val()), $button = $(this), useColor = $('#dataset-find-use-color').is(':checked');
+            // Capture the class: switching class while querying must not
+            // retarget the result / apply-scope prompt to the new class.
+            const datasetClassName = activeClass;
 
             $button.prop('disabled', true);
-            showToast(useColor ? `Querying '${activeClass}' (Color+Shape)...` : `Querying '${activeClass}'...`, 10000);
-            lastDatasetClassName = activeClass;
+            showToast(useColor ? `Querying '${datasetClassName}' (Color+Shape)...` : `Querying '${datasetClassName}'...`, 10000);
+            lastDatasetClassName = datasetClassName;
 
             $.ajax({
                 url: '/interactive_segment/predict_from_dataset', type: 'POST', contentType: 'application/json',
-                data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNumber, class_name: activeClass, use_color: useColor }),
+                data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNumber, class_name: datasetClassName, use_color: useColor }),
                 success: function(res) {
                     if (parseInt(frameSlider.val()) !== frameNumber) {
                         showToast(`Dataset search result for frame #${frameNumber} discarded: you moved to another frame.`, 3500);
@@ -4237,12 +4371,13 @@
                     }
                     if (res.success) {
                         interactivePreviewBboxes = res.results;
+                        interactivePreviewFrame = frameNumber;
                         $('#interactive-results-controls').show(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
                         showToast(`Found ${res.results.length} entities.`, 4000);
                         if (res.warning) { showToast(res.warning, 6000); }
                         setTimeout(() => {
-                            window.sysConfirm(`Entities detected. Apply '${activeClass}' SAM3 model to unlabeled frames?`, function() {
-                                openApplyScopeModal(activeClass);
+                            window.sysConfirm(`Entities detected. Apply '${datasetClassName}' SAM3 model to unlabeled frames?`, function() {
+                                openApplyScopeModal(datasetClassName);
                             });
                         }, 500);
                     } else { window.sysAlert('Prediction failed: ' + res.message, 'error'); }
@@ -4335,6 +4470,12 @@
         $('#apply-confidence-threshold').on('input', function() { $('#apply-confidence-value').text(parseFloat($(this).val()).toFixed(2)); });
 
         $('#accept-visible-btn').on('click', function() {
+            if (interactivePreviewBboxes.length > 0
+                && interactivePreviewFrame !== parseInt(frameSlider.val())) {
+                showToast(`Smart Select results for frame #${interactivePreviewFrame} discarded: you moved to another frame.`, 3500);
+                clearInteractiveSession();
+                return;
+            }
             if ("{{ video_entity.annotation_type }}" !== "detection"
                 && !coreReadyOrToast('accept Smart Select results')) return;
             const currentClass = activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
@@ -4704,22 +4845,42 @@
         });
 
         let poseInterpolateBypass = false;
+        let poseInterpolateFlushing = false;
         document.addEventListener('click', async function(e) {
             const btn = e.target.closest('#btn-exec-pose-interpolate');
             if (!btn || poseInterpolateBypass) return;
             if (!window.annotationCore || typeof window.annotationCore.flushSaves !== 'function') return;
             e.preventDefault();
             e.stopPropagation();
-            const flushed = await window.annotationCore.flushSaves();
-            if (!flushed.success) {
-                window.sysAlert('Pose interpolation aborted: pending saves failed or conflicted on frame(s) '
-                    + flushed.failedFrames.concat(flushed.conflictFrames).map(f => '#' + f).join(', ')
-                    + '. Resolve them first.', 'error');
-                return;
+            if (poseInterpolateFlushing) return;
+            poseInterpolateFlushing = true;
+            btn.disabled = true;
+            let clicked = false;
+            try {
+                const flushed = await window.annotationCore.flushSaves();
+                if (!flushed.success) {
+                    window.sysAlert('Pose interpolation aborted: pending saves failed or conflicted on frame(s) '
+                        + flushed.failedFrames.concat(flushed.conflictFrames).map(f => '#' + f).join(', ')
+                        + '. Resolve them first.', 'error');
+                    return;
+                }
+                poseInterpolateBypass = true;
+                btn.disabled = false;
+                clicked = true;
+                btn.click();
+            } catch (err) {
+                const msg = 'Pose interpolation aborted: flushing pending saves failed'
+                    + (err && err.message ? ' (' + err.message + ')' : '') + '.';
+                if (typeof window.showToast === 'function') window.showToast(msg, 4500);
+                else window.sysAlert(msg, 'error');
+            } finally {
+                poseInterpolateBypass = false;
+                poseInterpolateFlushing = false;
+                // If the real handler ran it owns the disabled state (it
+                // disables during its ajax); only restore after a flush
+                // that never reached it.
+                if (!clicked) btn.disabled = false;
             }
-            poseInterpolateBypass = true;
-            btn.click();
-            poseInterpolateBypass = false;
         }, true);
 
         $('#btn-simplify-selected-polygon').on('click', simplifySelectedPolygon);
@@ -4828,10 +4989,18 @@
 
     async function flushSavesOrAbort(actionLabel) {
         let flushed = null;
-        if (window.annotationCore && typeof window.annotationCore.flushSaves === 'function') {
-            flushed = await window.annotationCore.flushSaves();
-        } else if (typeof window.flushDetectionSaves === 'function') {
-            flushed = await window.flushDetectionSaves();
+        try {
+            if (window.annotationCore && typeof window.annotationCore.flushSaves === 'function') {
+                flushed = await window.annotationCore.flushSaves();
+            } else if (typeof window.flushDetectionSaves === 'function') {
+                flushed = await window.flushDetectionSaves();
+            }
+        } catch (err) {
+            const msg = actionLabel + ' aborted: flushing pending saves failed'
+                + (err && err.message ? ' (' + err.message + ')' : '') + '.';
+            if (typeof window.showToast === 'function') window.showToast(msg, 4500);
+            else window.sysAlert(msg, 'error');
+            return false;
         }
         if (flushed && !flushed.success) {
             const frames = (flushed.failedFrames || []).concat(flushed.conflictFrames || []);

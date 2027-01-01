@@ -11,7 +11,9 @@ from annotation_model import cuboid3d_corners
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    UniqueNameAllocator,
     copy_image_as,
+    frame_image_name,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -320,10 +322,11 @@ class KittiExporter(BaseFormatExporter):
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
-        warn_locked_image_format(self, options, ".png", "KITTI")
         from annotation_model import AnnotationData
-        from .base import is_multi_video, unique_frame_stem
+        from .base import is_multi_video
         multi = is_multi_video(frames_data)
+        allocator = UniqueNameAllocator()
+        media_copied = 0
         label_dir = os.path.join(export_dir, "label_2")
         image_dir = os.path.join(export_dir, "image_2")
         os.makedirs(label_dir, exist_ok=True)
@@ -334,7 +337,10 @@ class KittiExporter(BaseFormatExporter):
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             max_frame = max(max_frame, idx if multi else frame_number)
-            stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
+            stem, _filename = frame_image_name(
+                allocator, frame_info, idx, multi_video=multi,
+                save_media=save_media, options=options,
+                locked_ext=".png", prefix="")
             lines = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -357,11 +363,12 @@ class KittiExporter(BaseFormatExporter):
                 if image_path and os.path.exists(image_path):
                     # KITTI image_2 is PNG by specification: transcode for
                     # real instead of dropping JPEG bytes into image_2.
-                    dest = os.path.join(image_dir, f"{stem}.png")
-                    if not os.path.exists(dest):
-                        copy_image_as(image_path, dest)
+                    copy_image_as(image_path,
+                                  os.path.join(image_dir, f"{stem}.png"))
+                    media_copied += 1
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(class_list))
+        warn_locked_image_format(self, options, ".png", "KITTI", media_copied)
 
 
 class Kitti3DExporter(KittiExporter):

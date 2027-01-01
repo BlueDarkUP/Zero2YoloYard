@@ -8,6 +8,15 @@
 
     function getCore() { return window.annotationCore || null; }
 
+    // The panel acts on the object it was rendered for, resolved by id in
+    // the current frame — never on whatever happens to be selected now.
+    function resolvePanelObject(panelObj) {
+        const core = getCore();
+        if (!core || !panelObj) return null;
+        const objects = (core.annotations && core.annotations.objects) || [];
+        return objects.find(o => o.id === panelObj.id) || null;
+    }
+
     function getSchema(label) {
         const schema = window.attributeSchemas[label];
         const base = Array.isArray(schema) ? schema.slice() : window.defaultAttributeSchema.slice();
@@ -46,7 +55,7 @@
         }).fail(function () { if (window.sysAlert) sysAlert('Failed to load attribute schema.', 'warning'); });
     };
 
-    function addFieldRow(container, label, name, type, value, options, onRemove) {
+    function addFieldRow(container, panelObj, label, name, type, value, options, onRemove) {
         const group = $('<div class="form-group mb-2"></div>');
         const header = $('<div class="d-flex justify-content-between align-items-center mb-1"></div>');
         const lab = $('<label class="small font-weight-bold text-muted font-monospace mb-0"></label>')
@@ -81,7 +90,7 @@
         }
         input.on('change', function () {
             const core = getCore();
-            const obj = core && core.getSelectedObject ? core.getSelectedObject() : null;
+            const obj = resolvePanelObject(panelObj);
             if (!obj) return;
             const parsed = coerce(type, type === 'checkbox' ? this.checked : input.val());
             obj.attributes = obj.attributes || {};
@@ -111,26 +120,33 @@
         occluded.off('change').prop('checked', !!obj.occluded);
         occluded.on('change', function () {
             const core = getCore(); if (!core) return;
-            const target = core.getSelectedObject ? core.getSelectedObject() : obj;
+            const target = resolvePanelObject(obj);
             if (!target) return;
             target.occluded = this.checked;
-            core.saveAnnotations(); core.updateSidebarList(); core.render();
+            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
         });
 
         const zInput = $('#attribute-zorder');
         zInput.off('change').val(obj.z_order === undefined || obj.z_order === null ? 0 : obj.z_order);
         zInput.on('change', function () {
             const core = getCore(); if (!core) return;
-            const target = core.getSelectedObject ? core.getSelectedObject() : obj;
+            const target = resolvePanelObject(obj);
             if (!target) return;
             const value = parseInt(this.value);
             target.z_order = Number.isFinite(value) ? value : 0;
-            core.saveAnnotations(); core.updateSidebarList(); core.render();
+            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
         });
 
-        $('#attribute-z-back').off('click').on('click', function () { const core = getCore(); if (core) core.reorderSelected('back'); });
-        $('#attribute-z-forward').off('click').on('click', function () { const core = getCore(); if (core) core.reorderSelected('forward'); });
-        $('#attribute-z-front').off('click').on('click', function () { const core = getCore(); if (core) core.reorderSelected('front'); });
+        const reorderPanelObject = (action) => {
+            const core = getCore(); if (!core) return;
+            const target = resolvePanelObject(obj);
+            if (!target) return;
+            core.selectedObjectId = target.id;
+            core.reorderSelected(action);
+        };
+        $('#attribute-z-back').off('click').on('click', function () { reorderPanelObject('back'); });
+        $('#attribute-z-forward').off('click').on('click', function () { reorderPanelObject('forward'); });
+        $('#attribute-z-front').off('click').on('click', function () { reorderPanelObject('front'); });
 
         const fields = $('#attribute-fields').empty();
         const schema = getSchema(obj.label);
@@ -141,26 +157,26 @@
             if (!name) return;
             const value = Object.prototype.hasOwnProperty.call(current, name)
                 ? current[name] : spec.default_value;
-            addFieldRow(fields, spec.label || name, name, spec.input_type || 'text', value,
+            addFieldRow(fields, obj, spec.label || name, name, spec.input_type || 'text', value,
                 spec.values || [], function () {
-                    const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
+                    const core = getCore(); const target = resolvePanelObject(obj);
                     if (!target) return;
                     target.attributes = target.attributes || {};
                     delete target.attributes[name];
                     const list = window._pendingSchemaFields[target.label] || [];
                     window._pendingSchemaFields[target.label] = list.filter(p => p.name !== name);
-                    core.saveAnnotations(); core.updateSidebarList(); core.render();
+                    core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
                 });
         });
         // Preserve attributes that came from importers but are not in the schema yet.
         Object.keys(current).forEach(name => {
             if (schemaNames.has(name)) return;
-            addFieldRow(fields, name, name, inferType(current[name]), current[name], [], function () {
-                const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
+            addFieldRow(fields, obj, name, name, inferType(current[name]), current[name], [], function () {
+                const core = getCore(); const target = resolvePanelObject(obj);
                 if (!target) return;
                 target.attributes = target.attributes || {};
                 delete target.attributes[name];
-                core.saveAnnotations(); core.updateSidebarList(); core.render();
+                core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
             });
         });
         if (!fields.children().length) {
@@ -169,7 +185,7 @@
         }
 
         $('#attribute-add-field').off('click').on('click', function () {
-            const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
+            const core = getCore(); const target = resolvePanelObject(obj);
             if (!target) return;
             const name = ($('#attribute-new-name').val() || '').trim();
             const type = $('#attribute-new-type').val() || 'text';
@@ -184,11 +200,11 @@
                 pending.push({ name: name, label: name, input_type: type, default_value: defaultValue, values: values, mutable: true });
             }
             $('#attribute-new-name').val(''); $('#attribute-new-value').val('');
-            core.saveAnnotations(); core.updateSidebarList(); core.render();
+            core.saveAnnotations(); core.updateSidebarList(); window.renderAttributePanel(target); core.render();
         });
 
         $('#attribute-save-schema').off('click').on('click', function () {
-            const core = getCore(); const target = core && core.getSelectedObject ? core.getSelectedObject() : obj;
+            const core = getCore(); const target = resolvePanelObject(obj);
             if (!target) return;
             const label = target.label;
             const schemaToSave = getSchema(label).slice();
@@ -220,11 +236,13 @@
         });
 
         delBtn.off('click').on('click', async function () {
-            if (!(await window.z2yConfirm('Delete selected object? (Ctrl+Z to undo)'))) return;
+            if (!(await window.z2yConfirm('Delete this object? (Ctrl+Z to undo)'))) return;
             const core = getCore(); if (!core) return;
-            const idx = core.annotations.objects.findIndex(o => o.id === core.selectedObjectId);
+            const target = resolvePanelObject(obj);
+            if (!target) return;
+            const idx = core.annotations.objects.findIndex(o => o.id === target.id);
             if (idx >= 0) core.annotations.objects.splice(idx, 1);
-            core.selectedObjectId = null;
+            if (core.selectedObjectId === target.id) core.selectedObjectId = null;
             core.saveAnnotations(); core.updateSidebarList(); core.render();
             if (window.showToast) showToast('Object deleted (Ctrl+Z to undo)', 2500);
         });

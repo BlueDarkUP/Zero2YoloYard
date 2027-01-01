@@ -18,8 +18,10 @@ from annotation_model import (
 from .base import (
     BaseFormatExporter,
     BaseImporter,
+    UniqueNameAllocator,
     copy_image_as,
-    resolve_export_ext,
+    frame_image_name,
+    warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
@@ -141,9 +143,11 @@ class ViaExporter(BaseFormatExporter):
         save_media = bool(options.get("save_media", True))
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
-        from .base import is_multi_video, unique_frame_stem
+        from .base import is_multi_video
         multi = is_multi_video(frames_data)
         metadata = {}
+        allocator = UniqueNameAllocator()
+        media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             image_path = frame_info.get("image_path")
@@ -153,17 +157,14 @@ class ViaExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = resolve_export_ext(options)
-            if multi:
-                filename = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
-            elif image_path:
-                filename = os.path.splitext(os.path.basename(image_path))[0] + ext
-            else:
-                filename = f"frame_{frame_number:06d}{ext}"
+            _stem, filename = frame_image_name(
+                allocator, frame_info, idx, multi_video=multi,
+                image_path=image_path, save_media=save_media,
+                options=options, use_source_stem=True)
             dest = os.path.join(export_dir, "images", filename)
             if save_media and image_path and os.path.exists(image_path):
-                if not os.path.exists(dest):
-                    copy_image_as(image_path, dest)
+                copy_image_as(image_path, dest)
+                media_copied += 1
             regions = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -205,6 +206,7 @@ class ViaExporter(BaseFormatExporter):
         }
         with open(os.path.join(export_dir, "via_annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        warn_invalid_image_format(self, options, media_copied)
 
 
 def _object_to_via_shape(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
@@ -348,12 +350,13 @@ class SuperviselyExporter(BaseFormatExporter):
         with open(os.path.join(export_dir, "meta.json"), "w", encoding="utf-8") as fh:
             json.dump({"classes": [{"title": name, "shape": "any"} for name in class_list]},
                       fh, indent=2)
-        from .base import is_multi_video, unique_frame_stem
+        from .base import is_multi_video
         multi = is_multi_video(frames_data)
         schema = options.get("attribute_schemas") or {}
+        allocator = UniqueNameAllocator()
+        media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
             image_path = frame_info.get("image_path")
             if not image_path:
                 try:
@@ -361,11 +364,15 @@ class SuperviselyExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = resolve_export_ext(options)
+            stem, filename = frame_image_name(
+                allocator, frame_info, idx, multi_video=multi,
+                image_path=image_path, save_media=save_media,
+                options=options, prefix="")
             if save_media and image_path and os.path.exists(image_path):
-                dest = os.path.join(img_dir, stem + ext)
-                if not os.path.exists(dest):
-                    copy_image_as(image_path, dest)
+                # Always overwrite: an exists-guard would silently keep a
+                # stale image from a previous export into the same dir.
+                copy_image_as(image_path, os.path.join(img_dir, filename))
+                media_copied += 1
             width = int(frame_info.get("width") or 0)
             height = int(frame_info.get("height") or 0)
             if image_path and (not width or not height):
@@ -386,6 +393,7 @@ class SuperviselyExporter(BaseFormatExporter):
             }
             with open(os.path.join(ann_dir, stem + ".json"), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2)
+        warn_invalid_image_format(self, options, media_copied)
 
 
 def _object_to_supervisely(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
@@ -484,9 +492,11 @@ class CsvExporter(BaseFormatExporter):
         save_media = bool(options.get("save_media", True))
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
-        from .base import is_multi_video, unique_frame_stem
+        from .base import is_multi_video
         multi = is_multi_video(frames_data)
         rows = []
+        allocator = UniqueNameAllocator()
+        media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             image_path = frame_info.get("image_path")
@@ -496,17 +506,14 @@ class CsvExporter(BaseFormatExporter):
                     image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
-            ext = resolve_export_ext(options)
-            if multi:
-                name = f"{unique_frame_stem(frame_info, idx, multi_video=True)}{ext}"
-            elif image_path:
-                name = os.path.splitext(os.path.basename(image_path))[0] + ext
-            else:
-                name = f"frame_{frame_number:06d}{ext}"
+            _stem, name = frame_image_name(
+                allocator, frame_info, idx, multi_video=multi,
+                image_path=image_path, save_media=save_media,
+                options=options, use_source_stem=True)
             if save_media and image_path and os.path.exists(image_path):
-                dest = os.path.join(export_dir, "images", name)
-                if not os.path.exists(dest):
-                    copy_image_as(image_path, dest)
+                copy_image_as(image_path,
+                              os.path.join(export_dir, "images", name))
+                media_copied += 1
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
@@ -524,6 +531,7 @@ class CsvExporter(BaseFormatExporter):
             writer = csv.writer(fh)
             writer.writerow(["image", "label", "x1", "y1", "x2", "y2", "z_order", "occluded", "points"])
             writer.writerows(rows)
+        warn_invalid_image_format(self, options, media_copied)
 
 
 class Z2YYJsonImporter(BaseImporter):
@@ -605,8 +613,10 @@ class Z2YYJsonExporter(BaseFormatExporter):
             "attribute_schemas": options.get("attribute_schemas") or {},
             "frames": [],
         }
-        from .base import is_multi_video, unique_frame_stem
+        from .base import is_multi_video
         multi = is_multi_video(frames_data)
+        allocator = UniqueNameAllocator()
+        media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             ann = frame_info.get("annotations")
@@ -623,14 +633,18 @@ class Z2YYJsonExporter(BaseFormatExporter):
                 except Exception:
                     image_path = None
             if image_path and os.path.exists(image_path):
-                stem = unique_frame_stem(frame_info, idx, multi_video=multi, prefix="")
-                # Reference name uses the export extension even when media
-                # is not copied, so it matches a later media export.
-                image_name = f"images/{stem}{resolve_export_ext(options)}"
+                # save_media=False keeps the source filename/extension:
+                # nothing was transcoded, so the reference must name the
+                # original file the user still has.
+                _stem, filename = frame_image_name(
+                    allocator, frame_info, idx, multi_video=multi,
+                    image_path=image_path, save_media=save_media,
+                    options=options, prefix="")
+                image_name = f"images/{filename}"
                 if save_media:
-                    dest = os.path.join(export_dir, image_name)
-                    if not os.path.exists(dest):
-                        copy_image_as(image_path, dest)
+                    copy_image_as(image_path,
+                                  os.path.join(export_dir, image_name))
+                    media_copied += 1
             payload["frames"].append({
                 "frame_number": idx if multi else frame_number,
                 "source_frame_number": frame_number,
@@ -642,3 +656,4 @@ class Z2YYJsonExporter(BaseFormatExporter):
             })
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        warn_invalid_image_format(self, options, media_copied)

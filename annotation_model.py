@@ -354,6 +354,39 @@ def polyline_length(points: Sequence[Sequence[float]], closed: bool = False) -> 
     return round(total, 2)
 
 
+def _normalize_cuboid_dims(dims: Any) -> Optional[List[float]]:
+    """Normalize cuboid dimensions to [l, w, h] floats, or None if malformed.
+
+    Accepts a 3-sequence, a 2-sequence ([l, h] image-space style, depth
+    defaults to h), a 1-sequence (cube), or a dict with l/w/h (or
+    length/width/height, or x/y/z) keys.  Booleans and non-numeric
+    values are malformed; sign/finiteness are judged by the caller
+    (all-non-positive is the KITTI "unknown size" convention).
+    """
+    if isinstance(dims, dict):
+        values = []
+        for keys in (("l", "length", "x"), ("w", "width", "y"),
+                     ("h", "height", "z")):
+            value = next((dims[k] for k in keys if k in dims), None)
+            if value is None:
+                return None
+            values.append(value)
+        dims = values
+    if not isinstance(dims, (list, tuple)) or not dims:
+        return None
+    if any(isinstance(v, bool) for v in dims[:3]):
+        return None
+    try:
+        values = [float(v) for v in dims[:3]]
+    except (TypeError, ValueError):
+        return None
+    if len(values) == 1:
+        values = values * 3
+    elif len(values) == 2:
+        values = [values[0], values[1], values[1]]
+    return values
+
+
 def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     """Return the 8 projected 2D corners of a cuboid.
 
@@ -384,8 +417,18 @@ def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
 
     # Try KITTI-style 3D -> 2D projection.
     center = cuboid.get("center") or cuboid.get("location")
-    dims = cuboid.get("dimensions") or cuboid.get("scale") or cuboid.get("size")
-    if center and dims and len(center) >= 3 and len(dims) >= 3:
+    if isinstance(center, dict):
+        center = [center.get("x"), center.get("y"), center.get("z")]
+        if any(v is None or isinstance(v, bool) for v in center):
+            center = None
+    dims = _normalize_cuboid_dims(
+        cuboid.get("dimensions") or cuboid.get("scale") or cuboid.get("size"))
+    # Unknown (all-non-positive, KITTI convention) or mixed-sign dims have
+    # no meaningful projection; returning degenerate corners would make
+    # validation reject an otherwise legitimate unknown-size cuboid.
+    if dims is not None and not all(math.isfinite(v) and v > 0 for v in dims):
+        dims = None
+    if center and dims and len(center) >= 3:
         x, y, z = (float(center[0]), float(center[1]), float(center[2]))
         l, w, h = (float(dims[0]), float(dims[1]), float(dims[2]))
         ry = float(cuboid.get("rotation_y", cuboid.get("rotation", 0.0)) or 0.0)
@@ -542,22 +585,218 @@ def _segments_intersect(p1, p2, p3, p4) -> bool:
             (abs(d4) <= eps and _on_segment(p1, p4, p2)))
 
 
+def _segments_cross(p1, p2, p3, p4) -> bool:
+    """True when segments intersect beyond a shared endpoint vertex.
+
+    A pinch ring (two lobes touching at one repeated vertex) has
+    non-adjacent segments sharing that vertex; that is a legitimate
+    weakly-simple ring, not a self-intersection.  Proper crossings,
+    T-touches and collinear overlaps still count.
+    """
+    shared = {p1, p2} & {p3, p4}
+    if not shared:
+        return _segments_intersect(p1, p2, p3, p4)
+    # Collinear overlap past the shared vertex is still degenerate.
+    if abs(_orientation(p1, p2, p3)) <= 1e-9 and \
+            abs(_orientation(p1, p2, p4)) <= 1e-9:
+        axis = 0 if abs(p2[0] - p1[0]) >= abs(p2[1] - p1[1]) else 1
+        lo = max(min(p1[axis], p2[axis]), min(p3[axis], p4[axis]))
+        hi = min(max(p1[axis], p2[axis]), max(p3[axis], p4[axis]))
+        return hi - lo > 1e-9
+    return False
+
+
 def _ring_self_intersects(ring: List[Tuple[float, float]]) -> bool:
     n = len(ring)
     segments = [(ring[i], ring[(i + 1) % n]) for i in range(n)]
     boxes = [(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
              for a, b in segments]
-    for i in range(n):
-        for j in range(i + 1, n):
-            if j == i + 1 or (i == 0 and j == n - 1):
-                continue  # adjacent segments legitimately share a vertex
-            bi, bj = boxes[i], boxes[j]
-            if bi[2] < bj[0] or bj[2] < bi[0] or bi[3] < bj[1] or bj[3] < bi[1]:
+
+    def _pair_crosses(i: int, j: int) -> bool:
+        if j == i + 1 or (i == 0 and j == n - 1):
+            return False  # adjacent segments legitimately share a vertex
+        bi, bj = boxes[i], boxes[j]
+        if bi[2] < bj[0] or bj[2] < bi[0] or bi[3] < bj[1] or bj[3] < bi[1]:
+            return False
+        return _segments_cross(segments[i][0], segments[i][1],
+                               segments[j][0], segments[j][1])
+
+    if n <= 500:
+        return any(_pair_crosses(i, j)
+                   for i in range(n) for j in range(i + 1, n))
+    # Large ring: uniform-grid coarse screen instead of O(n^2) pairs.
+    # Segments are bucketed into every grid cell their bbox covers;
+    # only pairs sharing a cell get the exact test.  Segments spanning
+    # too many cells go to a short "big" list tested against all others
+    # (bbox reject keeps that cheap).  Exactness is preserved: crossing
+    # segments' bboxes overlap, hence share a cell (or one is "big").
+    min_x = min(b[0] for b in boxes)
+    min_y = min(b[1] for b in boxes)
+    span = max(max(b[2] for b in boxes) - min_x,
+               max(b[3] for b in boxes) - min_y, 1e-12)
+    cell = span / max(1, int(math.sqrt(n)))
+    grid: Dict[Tuple[int, int], List[int]] = {}
+    big: List[int] = []
+    for i, (x1, y1, x2, y2) in enumerate(boxes):
+        cx1, cx2 = int((x1 - min_x) / cell), int((x2 - min_x) / cell)
+        cy1, cy2 = int((y1 - min_y) / cell), int((y2 - min_y) / cell)
+        if (cx2 - cx1 + 1) * (cy2 - cy1 + 1) > 16:
+            big.append(i)
+            continue
+        for cx in range(cx1, cx2 + 1):
+            for cy in range(cy1, cy2 + 1):
+                grid.setdefault((cx, cy), []).append(i)
+    # Long thin segments (zigzag/scribble rings) defeat the grid: most
+    # segments land in "big" or cells hold hundreds of members.  Estimate
+    # candidate pairs and fall back to a sweep line on the axis where
+    # segments are thinnest, which expires them fastest.  Both screens
+    # are exact (crossing bboxes overlap on both axes).
+    estimate = sum(len(m) * (len(m) - 1) // 2 for m in grid.values()) \
+        + len(big) * n
+    if estimate > 40 * n:
+        axis = 0 if sum(b[2] - b[0] for b in boxes) \
+            <= sum(b[3] - b[1] for b in boxes) else 1
+        active: List[int] = []
+        for i in sorted(range(n), key=lambda k: boxes[k][axis]):
+            lo = boxes[i][axis]
+            active = [j for j in active if boxes[j][axis + 2] >= lo]
+            for j in active:
+                if _pair_crosses(min(i, j), max(i, j)):
+                    return True
+            active.append(i)
+        return False
+    seen = set()
+    for members in grid.values():
+        for a in range(len(members)):
+            for b in range(a + 1, len(members)):
+                i, j = members[a], members[b]
+                if i > j:
+                    i, j = j, i
+                if (i, j) in seen:
+                    continue
+                seen.add((i, j))
+                if _pair_crosses(i, j):
+                    return True
+    big_set = set(big)
+    for i in big:
+        for j in range(n):
+            if j == i or (j in big_set and j < i):
                 continue
-            if _segments_intersect(segments[i][0], segments[i][1],
-                                   segments[j][0], segments[j][1]):
+            if _pair_crosses(min(i, j), max(i, j)):
                 return True
     return False
+
+
+def _ring_effective_area2(ring: List[Tuple[float, float]]) -> float:
+    """Twice the enclosed area, summing pinch lobes by absolute value.
+
+    A pinch ring's lobes may wind in opposite directions, cancelling in
+    a plain shoelace sum; splitting at repeated vertices and summing
+    |area| per lobe judges the shape the user actually drew.
+    """
+    first_seen: Dict[Tuple[float, float], int] = {}
+    for index, point in enumerate(ring):
+        if point in first_seen:
+            start = first_seen[point]
+            lobe = ring[start:index]
+            rest = ring[index:] + ring[:start]
+            return (_ring_effective_area2(lobe)
+                    + _ring_effective_area2(rest))
+        first_seen[point] = index
+    area2 = 0.0
+    for i in range(len(ring)):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % len(ring)]
+        area2 += x1 * y2 - x2 * y1
+    return abs(area2)
+
+
+def _is_number_like(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, str):
+        try:
+            float(value)
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def _is_point_like(value: Any) -> bool:
+    if isinstance(value, dict):
+        return "x" in value and "y" in value
+    # An all-numeric sequence longer than 2 is a flat ring, not a point.
+    return (isinstance(value, (list, tuple)) and len(value) >= 2
+            and _is_number_like(value[0]) and _is_number_like(value[1])
+            and not (len(value) > 2
+                     and all(_is_number_like(v) for v in value)))
+
+
+def _canonical_point(point: Any) -> Any:
+    if isinstance(point, dict) and "x" in point and "y" in point:
+        raw = (point["x"], point["y"])
+    elif isinstance(point, (list, tuple)) and len(point) >= 2:
+        raw = (point[0], point[1])
+    else:
+        return point
+    if any(isinstance(v, bool) for v in raw):
+        return [raw[0], raw[1]]  # keep for validation to reject
+    try:
+        return [float(raw[0]), float(raw[1])]
+    except (TypeError, ValueError):
+        return [raw[0], raw[1]]
+
+
+def _canonical_ring(ring: Any) -> Any:
+    """Canonicalize one ring (flat / point list / dict form) if possible."""
+    if isinstance(ring, dict):
+        for key in ("points", "ring", "polygon", "exterior"):
+            if key in ring:
+                return _canonical_ring(ring[key])
+        return ring
+    if isinstance(ring, (list, tuple)):
+        if ring and all(_is_number_like(v) for v in ring):
+            if len(ring) % 2:
+                return list(ring)  # malformed: validation reports it
+            return [_canonical_point([ring[i], ring[i + 1]])
+                    for i in range(0, len(ring), 2)]
+        return [_canonical_point(p) if _is_point_like(p) else p
+                for p in ring]
+    return ring
+
+
+def normalize_holes(holes: Any) -> Any:
+    """Normalize holes to a list of point rings, accepting common shapes.
+
+    Canonical form is [[[x, y], ...], ...].  Also accepted: a single
+    un-nested ring ([[x, y], ...] or flat [x, y, x, y, ...] or a list
+    of {x, y} points), a dict wrapping rings ({"interior": [...]},
+    {"holes": [...]}) or one ring ({"points": [...]}), and per-ring
+    dicts/flat rings inside the list.  Anything unrecognizable is
+    returned unchanged so validation can report it instead of the
+    shape being silently dropped.
+    """
+    if holes is None:
+        return []
+    if isinstance(holes, dict):
+        for key in ("interior", "holes", "rings"):
+            if key in holes:
+                return normalize_holes(holes[key])
+        if any(k in holes for k in ("points", "ring", "polygon", "exterior")):
+            return [_canonical_ring(holes)]
+        return holes
+    if isinstance(holes, (list, tuple)):
+        if not holes:
+            return []
+        if all(_is_number_like(v) for v in holes):
+            return [_canonical_ring(list(holes))]
+        if all(_is_point_like(v) for v in holes):
+            return [_canonical_ring(list(holes))]
+        return [_canonical_ring(ring) for ring in holes]
+    return holes
 
 
 def _validate_holes(holes: Any) -> List[str]:
@@ -571,6 +810,7 @@ def _validate_holes(holes: Any) -> List[str]:
     unsavable instead of letting the user repair the shape.
     """
     errors = []
+    holes = normalize_holes(holes)
     if not isinstance(holes, (list, tuple)):
         return ["holes must be a list of point rings"]
     for index, hole in enumerate(holes):
@@ -583,7 +823,10 @@ def _validate_holes(holes: Any) -> List[str]:
             errors.append(f"hole {index} requires at least 3 points")
         elif _ring_self_intersects(ring):
             errors.append(f"hole {index} must not self-intersect")
-        elif _ring_is_degenerate(ring):
+        elif _ring_effective_area2(ring) <= 1e-9 * max(
+                1.0,
+                (max(p[0] for p in ring) - min(p[0] for p in ring)) ** 2
+                + (max(p[1] for p in ring) - min(p[1] for p in ring)) ** 2):
             errors.append(f"hole {index} must have positive area")
     return errors
 
@@ -621,7 +864,7 @@ class AnnotationObject:
         if self.points is not None:
             self.points = _normalize_points(self.points)
         self.keypoints = keypoints
-        self.holes = holes if holes is not None else []
+        self.holes = normalize_holes(holes) if holes is not None else []
         self.obb = obb or {}
         self.attributes = normalize_attributes(attributes)
         self.z_order = _to_int_or_none(z_order)
@@ -669,6 +912,19 @@ class AnnotationObject:
             cuboid = {"points": cuboid}
         self.cuboid = dict(cuboid) if isinstance(cuboid, dict) else None
         if self.cuboid is not None:
+            # Accept dict-form center/dimensions and 2-element dims,
+            # canonicalizing to lists; malformed values stay as-is so
+            # validate() can report them.
+            for _k in ("center", "location"):
+                if isinstance(self.cuboid.get(_k), dict):
+                    _c = self.cuboid[_k]
+                    if all(k in _c for k in ("x", "y", "z")):
+                        self.cuboid[_k] = [_c["x"], _c["y"], _c["z"]]
+            for _k in ("dimensions", "scale", "size"):
+                if _k in self.cuboid and self.cuboid[_k] is not None:
+                    _dims = _normalize_cuboid_dims(self.cuboid[_k])
+                    if _dims is not None:
+                        self.cuboid[_k] = _dims
             for _k in ("center", "location", "dimensions", "scale", "size", "rotation"):
                 if isinstance(self.cuboid.get(_k), (list, tuple)):
                     _coerced = []
@@ -736,10 +992,17 @@ class AnnotationObject:
                     return [min(xs), min(ys), max(xs), max(ys)]
             if self.cuboid and self.cuboid.get("location"):
                 loc = self.cuboid["location"]
-                if len(loc) >= 2:
-                    dims = self.cuboid.get("dimensions") or [1, 1, 1]
-                    return [float(loc[0]) - float(dims[0]) / 2, float(loc[1]) - float(dims[2] if len(dims) > 2 else 1) / 2,
-                            float(loc[0]) + float(dims[0]) / 2, float(loc[1]) + float(dims[2] if len(dims) > 2 else 1) / 2]
+                if isinstance(loc, dict):
+                    loc = [loc.get("x"), loc.get("y"), loc.get("z")]
+                dims = _normalize_cuboid_dims(
+                    self.cuboid.get("dimensions") or self.cuboid.get("scale")
+                    or self.cuboid.get("size"))
+                if len(loc) >= 2 and loc[0] is not None and loc[1] is not None \
+                        and dims and all(v > 0 for v in dims):
+                    return [float(loc[0]) - dims[0] / 2,
+                            float(loc[1]) - dims[2] / 2,
+                            float(loc[0]) + dims[0] / 2,
+                            float(loc[1]) + dims[2] / 2]
         if self.points:
             xs = [pt[0] for pt in self.points]
             ys = [pt[1] for pt in self.points]
@@ -808,23 +1071,29 @@ class AnnotationObject:
                 ring = _parse_ring(self.points[:8])
                 if ring is None:
                     errors.append("cuboid points must be finite numeric coordinates")
-                elif len(set(ring[:4])) < 4 or _hull_area_is_degenerate(ring[:4]):
-                    errors.append("cuboid front face must have positive area")
+                elif len(set(ring)) < 3 or _hull_area_is_degenerate(ring):
+                    # Judge all 8 corners, not just the front face: an
+                    # edge-on front face (degenerate first 4) is fine
+                    # when the cuboid as a whole encloses area.
+                    errors.append("cuboid must have positive area")
             dims = None
             if isinstance(self.cuboid, dict):
                 dims = (self.cuboid.get("dimensions") or self.cuboid.get("scale")
                         or self.cuboid.get("size"))
             if dims:
-                valid_dims = False
-                if isinstance(dims, (list, tuple)) and len(dims) >= 3 and \
-                        not any(isinstance(v, bool) for v in dims[:3]):
-                    try:
-                        valid_dims = all(math.isfinite(float(v)) and float(v) > 0
-                                         for v in dims[:3])
-                    except (TypeError, ValueError):
-                        valid_dims = False
-                if not valid_dims:
-                    errors.append("cuboid dimensions must be three positive numbers")
+                normalized = _normalize_cuboid_dims(dims)
+                if normalized is None or not all(
+                        math.isfinite(v) for v in normalized):
+                    errors.append(
+                        "cuboid dimensions must be three finite numbers")
+                elif any(v > 0 for v in normalized) and \
+                        any(v <= 0 for v in normalized):
+                    # Mixed positive/non-positive is corrupt.  All
+                    # non-positive (0 or -1) is the KITTI unknown-size
+                    # convention and is accepted as unknown.
+                    errors.append(
+                        "cuboid dimensions must be all positive, or all "
+                        "zero/negative for unknown size")
         elif t == "obb":
             if not self.points or len(self.points) < 4:
                 errors.append("obb requires 4 corners")

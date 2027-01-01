@@ -1267,15 +1267,33 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         for vu in video_uuids:
             attribute_schemas.update(database.get_all_class_attribute_schemas(video_uuid=vu))
 
-        export_image_format = (export_options.get('export_image_format')
-                               if export_options.get('export_image_format') in ('jpg', 'png', 'webp')
-                               else settings_manager.load_settings().get('export_image_format', 'jpg'))
+        # Pass only an explicitly requested image format (None = not
+        # explicit).  Exporters resolve the saved setting themselves;
+        # pre-resolving it here made every export look explicit, so
+        # locked/Datumaro formats warned about a "setting" the user
+        # never chose for this export.
+        _explicit_image_format = export_options.get('export_image_format')
+        if isinstance(_explicit_image_format, str):
+            _normalized = _explicit_image_format.strip().lower().lstrip('.')
+            if _normalized == 'jpeg':
+                _normalized = 'jpg'
+            # Canonicalize valid values; keep unsupported ones raw so
+            # formats can warn about exactly what was requested.
+            _explicit_image_format = (_normalized
+                                      if _normalized in ('jpg', 'png', 'webp')
+                                      else _explicit_image_format or None)
         try:
             exporter = ExporterRegistry.get(export_format)
         except ValueError:
             exporter = None
 
         if exporter is not None:
+            # Native exporters resolve None -> saved setting; an
+            # unsupported explicit value must fall back the same way
+            # instead of being read from the nested export_options.
+            _native_options = dict(export_options)
+            if _explicit_image_format not in ('jpg', 'png', 'webp'):
+                _native_options.pop('export_image_format', None)
             try:
                 exporter.export(
                     export_dir=dataset_dir,
@@ -1285,9 +1303,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                     eval_percent=eval_percent,
                     test_percent=test_percent,
                     augmentation_options=augmentation_options,
-                    export_options=export_options,
+                    export_options=_native_options,
                     multilabel_strategy=export_options.get('multilabel_strategy', 'first'),
-                    export_image_format=export_image_format
+                    export_image_format=(_explicit_image_format
+                                         if _explicit_image_format in ('jpg', 'png', 'webp')
+                                         else None)
                 )
             finally:
                 export_warnings.extend(getattr(exporter, 'last_warnings', []) or [])
@@ -1306,7 +1326,9 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                     test_percent=test_percent,
                     augmentation_options=augmentation_options,
                     export_options=export_options,
-                    export_image_format=export_image_format,
+                    # Raw explicit value (may be unsupported): formats
+                    # resolve the setting fallback and warn accurately.
+                    export_image_format=_explicit_image_format,
                     attribute_schemas=attribute_schemas,
                     annotation_type=(database.get_video_entity(video_uuids[0]) or {}).get('annotation_type', 'detection') if video_uuids else 'detection',
                 )
