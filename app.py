@@ -1978,7 +1978,7 @@ def interpolate_bboxes():
             updates.append((video_uuid, current_frame_num, exp_ver, _mut))
 
         is_admin = bool(user and user.get('role') == 'admin')
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
             code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
@@ -2125,7 +2125,7 @@ def interpolate_pose_keypoints():
             updates.append((video_uuid, curr_frame_num, exp_ver, _mut_pose))
 
         is_admin = bool(user and user.get('role') == 'admin')
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
             code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
@@ -2295,7 +2295,7 @@ def interpolate_track_gaps():
         user = get_current_user()
         is_admin = bool(user and user.get('role') == 'admin')
         username = user.get('username') if user else 'anonymous'
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
             code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code

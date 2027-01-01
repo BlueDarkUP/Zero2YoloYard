@@ -1374,6 +1374,21 @@ console.log(JSON.stringify({ histLen: hist.length, restoredIds: core.annotations
 """)
         self.assertEqual(out_pm['histLen'], 1, out_pm)
         self.assertEqual(out_pm['restoredIds'], ['mine1'], out_pm)
+
+        # 2d. interpolation laundering blocked: annotator plants unregistered track on endpoints, admin interpolates across -> NOT auto-registered
+        vu_il = self._mk_video(frames=3, annotation_type='detection')
+        self.assertEqual(self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_il, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {'objects': [{'id': 'tr1', 'type': 'bbox', 'label': 'unreg_track', 'bbox': [0, 0, 20, 20]}], 'classifications': []},
+        }, role='annotator').status_code, 200)
+        self.assertEqual(self._post('/saveFrameAnnotations', {
+            'video_uuid': vu_il, 'frame_number': 2, 'expected_version': 1,
+            'annotations_json': {'objects': [{'id': 'tr1', 'type': 'bbox', 'label': 'unreg_track', 'bbox': [20, 20, 40, 40]}], 'classifications': []},
+        }, role='annotator').status_code, 200)
+        self.assertEqual(self._post('/api/interpolateTrackGaps', {
+            'video_uuid': vu_il, 'object_id': 'tr1', 'expected_version': 1,
+        }, role='admin').status_code, 200)
+        self.assertNotIn('unreg_track', database.get_all_class_labels(video_uuid=vu_il))
         self.assertEqual(self._post('/api/interpolateBboxes', {
             'video_uuid': vu, 'object_id': 'o1',
             'start_frame': {'frame_number': 0, 'bbox': {'x1': 'x', 'y1': 0, 'x2': 10, 'y2': 10, 'label': 'car'}},

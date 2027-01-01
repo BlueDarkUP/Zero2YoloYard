@@ -2172,7 +2172,7 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
 
     is_admin = bool(user and user.get("role") == "admin")
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Interpolation failed.")
         interpolated = batch_res.get("updated_count", 0)
@@ -2243,7 +2243,7 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
 
     is_admin = bool(user and user.get("role") == "admin")
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Pose interpolation failed.")
 
@@ -2371,7 +2371,7 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
 
     is_admin = bool(user and user.get("role") == "admin")
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
+        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Track gap interpolation failed.")
         total_interpolated = batch_res.get("updated_count", 0)

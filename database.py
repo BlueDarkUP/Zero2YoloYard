@@ -1072,7 +1072,7 @@ class _AtomicBatchAbort(Exception):
 
 
 @db_retry()
-def apply_atomic_frame_updates(updates, user='system', auto_register_classes=False):
+def apply_atomic_frame_updates(updates, user='system', auto_register_classes=False, skip_existing_unregistered_in_video=False):
     """
     Atomically read-modify-write multiple frames in a single DB transaction with
     optimistic concurrency control (expected_version).
@@ -1253,6 +1253,31 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                     reg_set = {r[0] for r in reg_rows}
                     if auto_register_classes:
                         newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
+                        if skip_existing_unregistered_in_video and newly_introduced:
+                            other_rows = conn.execute(
+                                text(
+                                    "SELECT annotations_json, bboxes_text, tags FROM video_frames "
+                                    "WHERE video_uuid = :vu AND frame_id != :fid"
+                                ),
+                                {"vu": vu, "fid": fid}
+                            ).fetchall()
+                            other_labels = set()
+                            for o_aj, o_bt, o_tg in other_rows:
+                                if o_aj and str(o_aj).strip():
+                                    try:
+                                        other_labels.update(AnnotationData.from_json(str(o_aj)).get_unique_labels())
+                                    except Exception:
+                                        pass
+                                if o_bt and str(o_bt).strip():
+                                    other_labels.update(extract_labels(str(o_bt)))
+                                if o_tg and str(o_tg).strip() and str(o_tg).strip() != '[]':
+                                    try:
+                                        tl = _json.loads(str(o_tg))
+                                        if isinstance(tl, list):
+                                            other_labels.update(str(x) for x in tl if isinstance(x, str) and x.strip())
+                                    except Exception:
+                                        pass
+                            newly_introduced = [lbl for lbl in newly_introduced if lbl in reg_set or lbl not in other_labels]
                         for label in newly_introduced:
                             conn.execute(
                                 text(
