@@ -372,6 +372,7 @@
                     <i class="bi bi-clipboard-check mr-2"></i> QA &amp; Reviews
                 </a>
             </li>
+            {% if current_user and current_user.role == 'admin' %}
             <li class="nav-item" data-index="4">
                 <a class="nav-link d-flex align-items-center" id="team-tab" href="#team" role="tab" aria-selected="false">
                     <i class="bi bi-people mr-2"></i> Team
@@ -382,6 +383,7 @@
                     <i class="bi bi-sliders mr-2"></i> Config
                 </a>
             </li>
+            {% endif %}
         </ul>
     </div>
 
@@ -390,12 +392,14 @@
 
             <div class="tab-pane active" id="videos" role="tabpanel">
             <div class="d-flex justify-content-end mb-3" style="gap: 8px;">
+                {% if current_user and current_user.role == 'admin' %}
                 <button class="btn btn-outline-info" data-toggle="modal" data-target="#importAnnotationsModal">
                     <i class="bi bi-box-arrow-in-down mr-2"></i>IMPORT_ANNOTATIONS
                 </button>
-                <button class="btn btn-outline-warning" data-toggle="modal" data-target="#backupRestoreModal">
-                    <i class="bi bi-archive mr-2"></i>BACKUP_&_RESTORE
+                <button class="btn btn-outline-secondary" data-toggle="modal" data-target="#backupRestoreModal">
+                    <i class="bi bi-archive mr-2"></i>BACKUP_&_RESTORE 备份恢复
                 </button>
+                {% endif %}
                 <button class="btn btn-primary" data-toggle="modal" data-target="#uploadVideoModal">
                     <i class="bi bi-plus-lg mr-2"></i>INIT_NEW_STREAM
                 </button>
@@ -594,7 +598,7 @@
                             <span class="text-muted small font-monospace" style="font-size: 0.7rem;">QA YIELD RATE</span>
                             <i class="bi bi-graph-up-arrow text-primary" style="font-size: 1rem;"></i>
                         </div>
-                        <h3 class="font-weight-bold mb-0 text-primary" id="qa-stat-yield">100%</h3>
+                        <h3 class="font-weight-bold mb-0 text-primary" id="qa-stat-yield">—</h3>
                         <small class="text-muted font-monospace" style="font-size: 0.65rem;">First-pass ratio</small>
                     </div>
                 </div>
@@ -1965,7 +1969,7 @@
                     </div>
                     <div class="form-group mb-3">
                         <label class="small font-weight-bold text-secondary">INITIAL PASSWORD</label>
-                        <input type="password" class="form-control" id="new-user-password" required minlength="4" placeholder="Minimum 4 characters">
+                        <input type="password" class="form-control" id="new-user-password" required minlength="6" placeholder="至少 6 位 Minimum 6 characters" autocomplete="new-password">
                     </div>
                     <div class="form-group mb-0">
                         <label class="small font-weight-bold text-secondary">EMAIL (OPTIONAL)</label>
@@ -2091,6 +2095,8 @@
     $(document).ready(function() {
         $('.modal').appendTo("body");
         let currentSettings = {};
+        const CURRENT_USERNAME = {{ (current_user.username if current_user else '')|tojson }};
+        const CURRENT_ROLE = {{ (current_user.role if current_user else '')|tojson }};
         let settingsLoaded = false;
         let classColorsLoaded = false;
         let settingsDirty = false;
@@ -2249,7 +2255,8 @@
 
             $panes.each(function(idx) {
                 const isActive = idx === index;
-                $(this).toggleClass('active', isActive);
+                $(this).toggleClass('active', isActive).attr('aria-hidden', isActive ? 'false' : 'true');
+                if ('inert' in this) this.inert = !isActive;
             });
 
             const currentPane = $panes.eq(index);
@@ -2325,7 +2332,7 @@
             $tab.addClass('active').attr('aria-selected', 'true');
 
             if (targetHref && targetHref.startsWith('#')) {
-                history.replaceState(null, '', targetHref);
+                history.pushState(null, '', targetHref);
             }
 
             updateTabIndicator($tab, true);
@@ -2336,7 +2343,9 @@
         let allQaTasks = [];
         let currentQaFilter = 'ALL';
 
+        let qaLoadSeq = 0;
         window.loadQaDashboardData = async function(isManualRefresh = false) {
+            const seq = ++qaLoadSeq;
             if (isManualRefresh) {
                 $('#qa-refresh-icon').addClass('spin-animation');
             }
@@ -2351,7 +2360,7 @@
                     $('#qa-stat-pending').text(s.submitted_count || 0);
                     $('#qa-stat-approved').text(s.approved_count || 0);
                     $('#qa-stat-rejected').text(s.rejected_count || 0);
-                    $('#qa-stat-yield').text((s.pass_rate || 100) + '%');
+                    $('#qa-stat-yield').text((s.pass_rate === undefined || s.pass_rate === null) ? '—' : s.pass_rate + '%');
 
                     renderAnnotatorLeaderboard(s.annotator_stats || []);
                 }
@@ -2365,7 +2374,10 @@
                     renderQaTasksTable();
                 }
             } catch (err) {
-                console.error("Error loading QA dashboard:", err);
+                if (seq !== qaLoadSeq) return;
+                $('#qa-stat-yield').text('—');
+                $('#qa-tasks-table-body').html('<tr><td colspan="9" class="text-center py-4 text-danger">QA 数据加载失败 <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="loadQaDashboardData(true)">重试 Retry</button></td></tr>');
+                window.sysAlert('QA 数据加载失败，请重试。', 'error');
             } finally {
                 if (isManualRefresh) {
                     setTimeout(() => $('#qa-refresh-icon').removeClass('spin-animation'), 400);
@@ -2381,7 +2393,7 @@
             }
             let html = '';
             stats.forEach(st => {
-                const passRate = st.pass_rate || 100;
+                const passRate = (st.pass_rate === undefined || st.pass_rate === null) ? 0 : st.pass_rate;
                 let rateBadge = 'badge-success';
                 if (passRate < 75) rateBadge = 'badge-danger';
                 else if (passRate < 90) rateBadge = 'badge-warning';
@@ -2412,8 +2424,9 @@
 
         window.filterQaTasks = function(filterStage, btnElement) {
             currentQaFilter = filterStage;
-            $(btnElement).parent().find('button').removeClass('active');
-            $(btnElement).addClass('active');
+            $(btnElement).parent().find('button').removeClass('active').attr('aria-pressed', 'false');
+            $(btnElement).addClass('active').attr('aria-pressed', 'true');
+            try { history.replaceState(null, '', '#qa-review/' + filterStage); } catch (e) {}
             renderQaTasksTable();
         };
 
@@ -2430,8 +2443,9 @@
                 filtered = allQaTasks.filter(t => t.review_status === 'REJECTED');
             }
 
+            $('#qa-task-count-badge').text(filtered.length + ' / ' + allQaTasks.length);
             if (!filtered.length) {
-                $tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted font-monospace"><i class="bi bi-inbox mr-2"></i>No tasks match the active QA filter.</td></tr>');
+                $tbody.html('<tr><td colspan="9" class="text-center py-4 text-muted font-monospace"><i class="bi bi-inbox mr-2"></i>No tasks match the active QA filter. <button type=\"button\" class=\"btn btn-sm btn-outline-primary ml-2\" data-toggle=\"modal\" data-target=\"#createQaTaskModal\">新建 QA 任务</button></td></tr>');
                 return;
             }
 
@@ -2488,9 +2502,9 @@
                                 <a href="/labelVideo?task_uuid=${t.task_uuid}" class="btn btn-xs btn-outline-primary" title="Launch Labeling Studio">
                                     <i class="bi bi-box-arrow-up-right"></i> Open
                                 </a>
-                                <button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision">
-                                    <i class="bi bi-check2-circle"></i> Review
-                                </button>
+                                ${(t.review_status === 'PENDING_REVIEW' || t.status === 'SUBMITTED')
+                                  ? `<button type="button" class="btn btn-xs btn-outline-info" onclick="openReviewDecisionModal('${t.task_uuid}', '${escapeHtml(t.video_description || '')}', '${t.start_frame}-${t.end_frame}', '${escapeHtml(t.assigned_to)}')" title="Audit & Decision"><i class="bi bi-check2-circle"></i> Review</button>`
+                                  : `<button type="button" class="btn btn-xs btn-outline-secondary" disabled title="仅待审核任务可裁决"><i class="bi bi-check2-circle"></i> Review</button>`}
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openTaskHistoryModal('${t.task_uuid}')" title="Audit Logs Timeline">
                                     <i class="bi bi-clock-history"></i>
                                 </button>
@@ -2518,6 +2532,7 @@
         window.appendReviewTag = function(tagText) {
             const input = document.getElementById('review-notes-input');
             const current = input.value.trim();
+            if (current.split('|').map(x => x.trim()).includes(tagText)) return;
             if (current) {
                 input.value = current + ' | ' + tagText;
             } else {
@@ -2529,6 +2544,11 @@
             const taskUuid = $('#review-task-uuid').val();
             const notes = $('#review-notes-input').val().trim();
             if (!taskUuid) return;
+            if (decision === 'REJECTED' && !notes) { window.sysAlert('驳回必须填写反馈，标注员需要知道改什么。', 'warning'); $('#review-notes-input').focus(); return; }
+            if (decision === 'APPROVED' && /Missing boxes|Needs rework|Wrong class/i.test(notes)) {
+                if (!window.confirm('备注含负面标签却要批准，确定？')) return;
+            }
+            const $btns = $('#reviewDecisionModal button'); $btns.prop('disabled', true);
 
             try {
                 const resp = await fetch(`/api/tasks/${taskUuid}/review`, {
@@ -2542,11 +2562,11 @@
                     loadQaDashboardData();
                     if (window.showToast) window.showToast(`Task successfully ${decision.toLowerCase()}!`, 'success');
                 } else {
-                    alert(data.message || 'Review action failed.');
+                    window.sysAlert(data.message || 'Review action failed.', 'error');
                 }
             } catch (err) {
-                alert('Network error when submitting review decision.');
-            }
+                window.sysAlert('Network error when submitting review decision.', 'error');
+            } finally { $btns.prop('disabled', false); }
         };
 
         window.openTaskHistoryModal = async function(taskUuid) {
@@ -2588,8 +2608,8 @@
             }
         };
 
-        window.deleteQaTask = async function(taskUuid) {
-            if (!confirm(`Delete task ${taskUuid.substring(0, 8)}? This cannot be undone.`)) return;
+        window.deleteQaTask = function(taskUuid) {
+            window.sysConfirm(`删除任务 ${taskUuid.substring(0, 8)}？不可撤销。Delete task? This cannot be undone.`, async function() {
             try {
                 const resp = await fetch('/deleteTask', {
                     method: 'POST',
@@ -2600,11 +2620,12 @@
                 if (data.success) {
                     loadQaDashboardData();
                 } else {
-                    alert(data.message || 'Failed to delete task.');
+                    window.sysAlert(data.message || 'Failed to delete task.', 'error');
                 }
             } catch (e) {
-                alert('Network error.');
+                window.sysAlert('Network error.', 'error');
             }
+            }, {confirmText: '删除任务'});
         };
 
         // Populate dropdowns for new QA task modal
@@ -2627,6 +2648,8 @@
                         vHtml += `<option value="${v.video_uuid}" data-frames="${v.frame_count || 1}">${escapeHtml(v.description)} (${v.frame_count || 0} frames)</option>`;
                     });
                     $vidSelect.html(vHtml);
+                } else {
+                    $vidSelect.html('<option value="" disabled>暂无视频，请先上传视频</option>');
                 }
 
                 // Fetch users
@@ -2635,17 +2658,20 @@
                 if (uData.success && uData.users) {
                     let aHtml = '';
                     let rHtml = '';
-                    uData.users.forEach(u => {
-                        aHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${u.username}) [${u.role.toUpperCase()}]</option>`;
+                    uData.users.filter(u => u.is_active).forEach(u => {
+                        aHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${escapeHtml(u.username)}) [${escapeHtml(String(u.role).toUpperCase())}]</option>`;
                         if (u.role === 'reviewer' || u.role === 'admin') {
-                            rHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${u.username})</option>`;
+                            rHtml += `<option value="${escapeHtml(u.username)}">${escapeHtml(u.display_name || u.username)} (@${escapeHtml(u.username)})</option>`;
                         }
                     });
-                    $annotatorSelect.html(aHtml || '<option value="annotator">annotator</option>');
-                    $reviewerSelect.html(rHtml || '<option value="reviewer">reviewer</option>');
+                    $annotatorSelect.html(aHtml || '<option value="" disabled>暂无可用标注员</option>');
+                    $reviewerSelect.html(rHtml || '<option value="" disabled>暂无 reviewer/admin</option>');
                 }
             } catch (e) {
-                console.error("Error populating QA task modal:", e);
+                $vidSelect.html('<option value="" disabled>加载失败，请关闭重试</option>');
+                $annotatorSelect.html('<option value="" disabled>加载失败</option>');
+                $reviewerSelect.html('<option value="" disabled>加载失败</option>');
+                window.sysAlert('建任务选项加载失败。', 'error');
             }
         });
 
@@ -2658,6 +2684,14 @@
 
         $('#create-qa-task-form').on('submit', async function(e) {
             e.preventDefault();
+            const _sf = parseInt($('#qa-new-start-frame').val(), 10), _ef = parseInt($('#qa-new-end-frame').val(), 10);
+            if (!$('#qa-new-video-select').val() || !$('#qa-new-annotator-select').val() || !$('#qa-new-reviewer-select').val()) {
+                window.sysAlert('视频/标注员/审核员不能为空（无可用用户时请先在 Team 建用户）。', 'warning'); return;
+            }
+            if (isNaN(_sf) || isNaN(_ef) || _sf < 0 || _ef < _sf) { window.sysAlert('帧范围非法：end 必须 ≥ start ≥ 0。', 'warning'); return; }
+            if ($('#qa-new-annotator-select').val() === $('#qa-new-reviewer-select').val()
+                && !window.confirm('标注员与审核员是同一人（自己审自己），确定？')) return;
+            const $submitBtn = $(this).find('[type=submit]'); $submitBtn.prop('disabled', true);
             const payload = {
                 video_uuid: $('#qa-new-video-select').val(),
                 assigned_to: $('#qa-new-annotator-select').val(),
@@ -2680,11 +2714,11 @@
                     loadQaDashboardData();
                     if (window.showToast) window.showToast('QA task successfully assigned!', 'success');
                 } else {
-                    alert(data.message || 'Failed to create task.');
+                    window.sysAlert(data.message || 'Failed to create task.', 'error');
                 }
             } catch (err) {
-                alert('Network error submitting QA task.');
-            }
+                window.sysAlert('Network error submitting QA task.', 'error');
+            } finally { $submitBtn.prop('disabled', false); }
         });
 
 
@@ -2707,7 +2741,7 @@
                     $('#team-users-table-body').html(`<tr><td colspan="6" class="text-center py-4 text-danger"><i class="bi bi-exclamation-triangle mr-2"></i>${escapeHtml(data.message || 'Failed to load team roster.')}</td></tr>`);
                 }
             } catch (err) {
-                console.error("Error loading team members:", err);
+                $('#team-users-table-body').html('<tr><td colspan="6" class="text-center py-4 text-danger">团队列表加载失败 <button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="loadTeamUsersData(true)">重试</button></td></tr>');
             }
         };
 
@@ -2720,7 +2754,7 @@
 
             let html = '';
             allTeamUsers.forEach(u => {
-                let roleBadge = '<span class="badge badge-secondary font-monospace">ANNOTATOR</span>';
+                let roleBadge = `<span class="badge badge-secondary font-monospace">${escapeHtml(String(u.role || 'unknown').toUpperCase())}</span>`;
                 if (u.role === 'admin') roleBadge = '<span class="badge badge-primary font-monospace" style="box-shadow: 0 0 8px var(--color-primary-glow);">ADMIN</span>';
                 else if (u.role === 'reviewer') roleBadge = '<span class="badge badge-info font-monospace">QA REVIEWER</span>';
 
@@ -2748,16 +2782,16 @@
                         <td class="font-monospace text-muted" style="font-size: 0.78rem;">${dateStr}</td>
                         <td class="text-right">
                             <div class="btn-group btn-group-sm">
-                                <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openEditRoleModal(${u.user_id})" title="Change Role">
+                                <button type="button" class="btn btn-xs btn-outline-secondary" ${u.username === CURRENT_USERNAME ? 'disabled title="不能改自己的角色"' : `onclick="openEditRoleModal(${u.user_id})" title="Change Role"`}>
                                     <i class="bi bi-person-gear"></i> Role
                                 </button>
                                 <button type="button" class="btn btn-xs btn-outline-secondary" onclick="openResetPasswordModal(${u.user_id})" title="Reset Password">
                                     <i class="bi bi-key"></i> Key
                                 </button>
-                                <button type="button" class="btn btn-xs ${u.is_active ? 'btn-outline-warning' : 'btn-outline-success'}" onclick="toggleUserActiveStatus(${u.user_id})" title="${u.is_active ? 'Deactivate User' : 'Activate User'}">
+                                <button type="button" class="btn btn-xs ${u.is_active ? 'btn-outline-warning' : 'btn-outline-success'}" ${u.username === CURRENT_USERNAME ? 'disabled title="不能停用自己"' : `onclick="toggleUserActiveStatus(${u.user_id})" title="${u.is_active ? 'Deactivate User' : 'Activate User'}"`}>
                                     <i class="bi ${u.is_active ? 'bi-pause-circle' : 'bi-play-circle'}"></i>
                                 </button>
-                                <button type="button" class="btn btn-xs btn-outline-danger" onclick="deleteUserAccount(${u.user_id})" title="Remove User">
+                                <button type="button" class="btn btn-xs btn-outline-danger" ${u.username === CURRENT_USERNAME ? 'disabled title="不能删除自己"' : `onclick="deleteUserAccount(${u.user_id})" title="Remove User"`}>
                                     <i class="bi bi-trash"></i>
                                 </button>
                             </div>
@@ -2770,6 +2804,9 @@
 
         $('#create-user-form').on('submit', async function(e) {
             e.preventDefault();
+            if ($('#new-user-role').val() === 'admin' && !window.confirm('将创建 Administrator（全部权限），确定？')) return;
+            const $b = $(this).find('[type=submit]'); $b.prop('disabled', true);
+            setTimeout(() => $b.prop('disabled', false), 3000);
             const payload = {
                 username: $('#new-user-username').val().trim(),
                 password: $('#new-user-password').val(),
@@ -2791,10 +2828,10 @@
                     loadTeamUsersData();
                     if (window.showToast) window.showToast(`User ${payload.username} registered!`, 'success');
                 } else {
-                    alert(data.message || 'Failed to create user.');
+                    window.sysAlert(data.message || 'Failed to create user.', 'error');
                 }
             } catch (err) {
-                alert('Network error when creating user.');
+                window.sysAlert('Network error when creating user.', 'error');
             }
         });
 
@@ -2811,6 +2848,10 @@
             e.preventDefault();
             const userId = $('#edit-role-user-id').val();
             const role = $('#edit-role-select').val();
+            const _u = allTeamUsers.find(x => String(x.user_id) === String(userId));
+            if (_u && _u.role === role) { window.sysAlert('角色未变化。', 'info'); return; }
+            const activeAdmins = allTeamUsers.filter(x => x.role === 'admin' && x.is_active);
+            if (_u && _u.role === 'admin' && role !== 'admin' && activeAdmins.length <= 1) { window.sysAlert('不能降级最后一个管理员。', 'error'); return; }
 
             try {
                 const resp = await fetch(`/api/users/${userId}`, {
@@ -2824,10 +2865,10 @@
                     loadTeamUsersData();
                     if (window.showToast) window.showToast('Role updated successfully.', 'success');
                 } else {
-                    alert(data.message || 'Failed to update role.');
+                    window.sysAlert(data.message || 'Failed to update role.', 'error');
                 }
             } catch (e) {
-                alert('Network error.');
+                window.sysAlert('Network error.', 'error');
             }
         });
 
@@ -2895,7 +2936,7 @@
             if (!user) return;
             const nextStatus = !user.is_active;
             const actionName = nextStatus ? 'activate' : 'deactivate';
-            if (!confirm(`Are you sure you want to ${actionName} @${user.username}?`)) return;
+            if (!confirm(`${actionName === 'deactivate' ? '停用后该用户立即无法登录，其任务保留。' : '重新启用该用户。'} 确定 ${actionName} @${user.username}?`)) return;
             try {
                 const resp = await fetch(`/api/users/${userId}`, {
                     method: 'PUT',
@@ -2907,17 +2948,17 @@
                     loadTeamUsersData();
                     if (window.showToast) window.showToast(`User @${user.username} ${nextStatus ? 'activated' : 'deactivated'}.`, 'success');
                 } else {
-                    alert(data.message || `Failed to ${actionName} user.`);
+                    window.sysAlert(data.message || `Failed to ${actionName} user.`, 'error');
                 }
             } catch (e) {
-                alert('Network error.');
+                window.sysAlert('Network error.', 'error');
             }
         };
 
         window.deleteUserAccount = async function(userId) {
             const user = allTeamUsers.find(u => u.user_id === userId);
             if (!user) return;
-            if (!confirm(`Are you sure you want to delete user @${user.username}?`)) return;
+            if (!confirm(`删除用户 @${user.username}？不可撤销，其标注署名可能保留、任务需重新指派。`)) return;
             try {
                 const resp = await fetch(`/api/users/${userId}`, {
                     method: 'DELETE'
@@ -2927,10 +2968,10 @@
                     loadTeamUsersData();
                     if (window.showToast) window.showToast(`User @${user.username} removed.`, 'info');
                 } else {
-                    alert(data.message || 'Failed to delete user.');
+                    window.sysAlert(data.message || 'Failed to delete user.', 'error');
                 }
             } catch (e) {
-                alert('Network error.');
+                window.sysAlert('Network error.', 'error');
             }
         };
 
@@ -2957,7 +2998,7 @@
 
         $('.custom-file-input').on('change', function() {
             let fileName = $(this).val().split('\\').pop();
-            $(this).next('.custom-file-label').addClass("selected").html(fileName);
+            $(this).next('.custom-file-label').addClass("selected").text(fileName).attr('title', fileName);
         });
 
         function getStatusBadge(status, message) {
@@ -2978,11 +3019,11 @@
                 icon = '<i class="bi bi-exclamation-triangle-fill mr-1"></i>';
             }
 
-            return `<span class="badge badge-${badgeClass} font-monospace d-inline-flex align-items-center">${icon} ${status}</span>`;
+            return `<span class="badge badge-${badgeClass} font-monospace d-inline-flex align-items-center" ${message ? `title="${escapeHtml(message)}"` : ''}>${icon} ${escapeHtml(status)}</span>`;
         }
 
         function showSuccess(message) { window.sysAlert(message, 'success'); }
-        function showError(message) { window.sysAlert('SYSTEM ERROR: ' + message, 'error'); }
+        function showError(message) { window.sysAlert('出错了：' + (message || '未知错误，请重试或看服务日志'), 'error'); }
 
         function refreshVideos(forceRedraw = false) {
             $.get('/listVideos', function(data) {
@@ -3005,22 +3046,26 @@
                         const isReady = video.status === 'READY';
                         let actions = '';
                         if (isReady) {
-                            actions += `<button class="btn btn-sm btn-outline-info btn-import-frames mr-1" data-uuid="${video.video_uuid}" title="IMPORT FRAMES"><i class="bi bi-images"></i></button>`;
-                            actions += `<button class="btn btn-sm btn-outline-warning btn-pre-annotate mr-1" data-uuid="${video.video_uuid}" data-frame-count="${video.frame_count}" data-labeled-count="${video.labeled_frame_count}" title="AUTO-LABEL"><i class="bi bi-robot"></i></button>`;
-                            actions += `<button class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${video.description}" data-framecount="${video.frame_count}" title="TASKS"><i class="bi bi-list-check"></i></button>`;
+                            actions += `<a class="btn btn-sm btn-primary btn-annotate-video mr-1" href="/labelVideo?video_uuid=${video.video_uuid}" title="打开标注 Annotate"><i class="bi bi-pencil-square"></i> 标注</a>`;
+                            actions += `<button class="btn btn-sm btn-outline-info btn-import-frames mr-1" data-uuid="${video.video_uuid}" title="IMPORT FRAMES 导入帧" aria-label="导入帧"><i class="bi bi-images"></i></button>`;
+                            actions += `<button class="btn btn-sm btn-outline-warning btn-pre-annotate mr-1" data-uuid="${video.video_uuid}" data-frame-count="${video.frame_count}" data-labeled-count="${video.labeled_frame_count}" title="AUTO-LABEL 自动标注" aria-label="自动标注"><i class="bi bi-robot"></i></button>`;
+                            actions += `<button class="btn btn-sm btn-outline-success btn-manage-tasks mr-1" data-uuid="${video.video_uuid}" data-description="${escapeHtml(video.description)}" data-framecount="${video.frame_count}" title="TASKS 任务" aria-label="任务"><i class="bi bi-list-check"></i></button>`;
                         } else {
-                            actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled><i class="bi bi-images"></i></button>`;
+                            actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="视频未就绪（${escapeHtml(video.status)}），就绪后可标注"><i class="bi bi-pencil-square"></i> 标注</button>`;
+                            actions += `<button class="btn btn-sm btn-outline-secondary mr-1" disabled title="视频未就绪"><i class="bi bi-images"></i></button>`;
                         }
-
-                        if (['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS'].includes(video.status)) {
-                            actions += `<button class="btn btn-sm btn-danger btn-cancel-task mr-1" data-uuid="${video.video_uuid}" title="ABORT"><i class="bi bi-stop-circle"></i></button>`;
+                        if (video.status === 'FAILED') {
+                            actions += `<span class="small text-danger mr-1" title="${escapeHtml(video.status_message || '')}">失败原因见状态列</span>`;
                         }
+                        if (['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS', 'EXTRACTING', 'PROCESSING', 'PENDING'].includes(video.status)) {
+                            actions += `<button class="btn btn-sm btn-danger btn-cancel-task mr-1" data-uuid="${video.video_uuid}" title="ABORT 取消任务"><i class="bi bi-stop-circle"></i></button>`;
+                        }
+                        const busy = !['READY', 'FAILED'].includes(video.status);
+                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" data-name="${escapeHtml(video.description)}" ${busy ? 'disabled title="处理中不能删除，先取消任务"' : 'title="PURGE 删除"'} aria-label="删除视频"><i class="bi bi-trash"></i></button>`;
 
-                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" title="PURGE"><i class="bi bi-trash"></i></button>`;
-
-                        const progress = video.extracted_frame_count ? `${video.extracted_frame_count} / ${video.frame_count || '?'}` : '-';
+                        const progress = `${video.extracted_frame_count || 0} / ${video.frame_count || '?'}`;
                         const statusHtml = getStatusBadge(video.status, video.status_message);
-                        const statusMsg = video.status_message ? `<div class="small text-muted mt-1 font-monospace">> ${video.status_message}</div>` : '';
+                        const statusMsg = video.status_message ? `<div class="small text-muted mt-1 font-monospace">> ${escapeHtml(video.status_message)}</div>` : '';
 
                         const typeMap = {
                             obb: ['warning', 'OBB'], segmentation: ['info', 'SEG'], pose: ['success', 'POSE'],
@@ -3036,24 +3081,24 @@
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${video.description}${typeBadge}${storageBadge}</td>
-                                <td class="align-middle text-muted small font-monospace">${video.video_filename || ''}</td>
+                                <td class="align-middle font-weight-bold text-main">${escapeHtml(video.description)}${typeBadge}${storageBadge}</td>
+                                <td class="align-middle text-muted small font-monospace">${escapeHtml(video.video_filename || '')}</td>
                                 <td class="align-middle">${statusHtml}${statusMsg}</td>
                                 <td class="align-middle font-weight-bold text-primary font-monospace small">${progress}</td>
-                                <td class="align-middle"><span class="badge badge-secondary font-monospace">${video.labeled_frame_count}</span></td>
+                                <td class="align-middle"><span class="badge badge-secondary font-monospace" title="已标注帧 / 总帧">${video.labeled_frame_count} / ${video.frame_count || '?'}</span></td>
                                 <td class="align-middle text-right">${actions}</td>
                             </tr>`;
                     });
 
                     data.ready_videos_for_dataset.forEach(video => {
                         const typeStr = video.annotation_type ? `[${video.annotation_type.toUpperCase()}] ` : '';
-                        selectHtml += `<option value="${video.video_uuid}">${video.description} ${typeStr}[FRAMES: ${video.labeled_frame_count}]</option>`;
+                        selectHtml += `<option value="${video.video_uuid}">${escapeHtml(video.description)} ${typeStr}[FRAMES: ${video.labeled_frame_count}]</option>`;
                     });
 
                     $('#video-list').html(newHtml);
-                    if (forceRedraw || $('#dataset-videos').is(':hidden')) {
-                        $('#dataset-videos').html(selectHtml);
-                    }
+                    const prevSelected = $('#dataset-videos').val() || [];
+                    $('#dataset-videos').html(selectHtml || '<option value="" disabled>暂无就绪视频</option>');
+                    $('#dataset-videos').val(prevSelected.filter(v => selectHtml.includes('value="' + v + '"')));
                 }
             }).fail(() => triggerTelemetryPulse(true));
         }
@@ -3075,22 +3120,23 @@
                     data.datasets.forEach(dataset => {
                         let actions = '';
                         if (dataset.status === 'READY') {
-                            actions += `<button onclick="downloadDatasetFile('/downloadDataset/${dataset.dataset_uuid}', '${(dataset.description || 'dataset').replace(/'/g, "\\'")}' + '.zip')" class="btn btn-sm btn-outline-success mr-1" title="DOWNLOAD"><i class="bi bi-download"></i></button>`;
-                            actions += `<a href="/datasetAnalysis/${dataset.dataset_uuid}" class="btn btn-sm btn-outline-info mr-1" title="ANALYZE"><i class="bi bi-bar-chart-line"></i></a>`;
+                            actions += `<button onclick="downloadDatasetFile('/downloadDataset/${dataset.dataset_uuid}', '${(dataset.description || 'dataset').replace(/'/g, "\\'")}' + '.zip')" class="btn btn-sm btn-outline-success mr-1" title="DOWNLOAD 下载" aria-label="下载数据集"><i class="bi bi-download"></i></button>`;
+                            actions += `<a href="/datasetAnalysis/${dataset.dataset_uuid}" class="btn btn-sm btn-outline-info mr-1" title="ANALYZE 分析" aria-label="分析数据集"><i class="bi bi-bar-chart-line"></i></a>`;
                             actions += `<button class="btn btn-sm btn-outline-secondary btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RECOMPILE"><i class="bi bi-arrow-repeat"></i></button>`;
                         } else if (dataset.status === 'FAILED') {
                             actions += `<button class="btn btn-sm btn-outline-warning btn-regenerate-dataset mr-1" data-uuid="${dataset.dataset_uuid}" title="RETRY"><i class="bi bi-arrow-repeat"></i></button>`;
                         }
-                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" title="DELETE"><i class="bi bi-trash"></i></button>`;
+                        actions += `<button class="btn btn-sm btn-outline-danger btn-delete-dataset" data-uuid="${dataset.dataset_uuid}" data-name="${escapeHtml(dataset.description)}" title="DELETE 删除" aria-label="删除数据集"><i class="bi bi-trash"></i></button>`;
 
-                        const videosCount = JSON.parse(dataset.video_uuids || '[]').length;
-                        const classes = JSON.parse(dataset.sorted_label_list || '[]')
-                            .map(c => `<span class="badge badge-secondary mr-1 mb-1 font-monospace">${c}</span>`).join('');
+                        let videosCount = 0, classes = '';
+                        try { videosCount = JSON.parse(dataset.video_uuids || '[]').length; } catch (e) {}
+                        try { classes = JSON.parse(dataset.sorted_label_list || '[]')
+                            .map(c => `<span class="badge badge-secondary mr-1 mb-1 font-monospace">${escapeHtml(c)}</span>`).join(''); } catch (e) { classes = '<span class="text-danger small">类表解析失败</span>'; }
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${dataset.description}</td>
-                                <td class="align-middle">${getStatusBadge(dataset.status, dataset.status_message)}</td>
+                                <td class="align-middle font-weight-bold text-main">${escapeHtml(dataset.description)}</td>
+                                <td class="align-middle">${getStatusBadge(dataset.status, dataset.status_message)}${dataset.status_message ? `<div class="small text-muted mt-1">${escapeHtml(dataset.status_message)}</div>` : ''}</td>
                                 <td class="align-middle font-monospace">${videosCount} SOURCES</td>
                                 <td class="align-middle" style="line-height: 1.8;">${classes || '<span class="text-muted small">NO_LABELS</span>'}</td>
                                 <td class="align-middle text-right">${actions}</td>
@@ -3098,6 +3144,9 @@
                     });
                     $('#dataset-list').html(newHtml);
                 }
+            }).fail(function() {
+                $('#dataset-list').html('<tr><td colspan="5" class="text-center text-danger py-3">数据集列表加载失败（不是没有数据）<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshDatasets(true)">重试</button></td></tr>');
+                triggerTelemetryPulse(true);
             });
         }
 
@@ -3117,25 +3166,26 @@
                     let newHtml = '';
                     data.models.forEach(model => {
                         const createdDate = new Date(model.create_time_ms).toLocaleDateString();
-                        const typeBadge = model.model_type === 'uint8'
-                            ? `<span class="badge badge-info font-monospace">INT8_TPU</span>`
-                            : `<span class="badge badge-primary font-monospace">FP32_STD</span>`;
+                        const typeBadge = `<span class="badge badge-info font-monospace">${escapeHtml(String(model.model_type || 'unknown').toUpperCase())}</span>`;
 
                         newHtml += `
                             <tr>
-                                <td class="align-middle font-weight-bold text-main">${model.description}</td>
+                                <td class="align-middle font-weight-bold text-main">${escapeHtml(model.description)}</td>
                                 <td class="align-middle">${typeBadge}</td>
-                                <td class="align-middle text-muted small font-monospace">${model.label_filename || 'N/A'}</td>
+                                <td class="align-middle text-muted small font-monospace">${escapeHtml(model.label_filename || 'N/A')}</td>
                                 <td class="align-middle text-muted small font-monospace">${createdDate}</td>
                                 <td class="align-middle text-right">
-                                    <button class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}"><i class="bi bi-trash"></i></button>
+                                    <button class="btn btn-sm btn-outline-danger btn-delete-model" data-uuid="${model.model_uuid}" data-name="${escapeHtml(model.description)}" title="删除模型" aria-label="删除模型"><i class="bi bi-trash"></i></button>
                                 </td>
                             </tr>`;
                     });
                     $('#model-list').html(newHtml);
                 }
+            }).fail(function() {
+                $('#model-list').html('<tr><td colspan="5" class="text-center text-danger py-3">模型列表加载失败<button type="button" class="btn btn-sm btn-outline-danger ml-2" onclick="refreshModels(true)">重试</button></td></tr>');
             });
         }
+        window.refreshVideos = refreshVideos; window.refreshDatasets = refreshDatasets; window.refreshModels = refreshModels;
 
         function loadSettings() {
             $('#btn-save-settings').prop('disabled', true).attr('title', '设置加载中…');
@@ -4434,10 +4484,11 @@
         runAllRefreshes();
 
         setInterval(() => {
-            if (document.hasFocus()) {
-                runAllRefreshes();
-            }
+            if (!document.hidden) runAllRefreshes();
         }, 5000);
+        document.addEventListener('visibilitychange', function() {
+            if (!document.hidden) runAllRefreshes();
+        });
     });
 </script>
 {% endblock %}
