@@ -1237,10 +1237,12 @@ def save_frame_annotations():
         except (TypeError, ValueError) as exc:
             return jsonify({'success': False, 'message': f'Invalid annotations_json: {exc}'}), 400
 
+    is_admin = bool(user and user.get('role') == 'admin')
     res = database.save_frame_annotations(
         video_uuid, frame_number, annotations_json,
         expected_version=expected_version,
-        user=username
+        user=username,
+        auto_register_classes=is_admin,
     )
 
     if isinstance(res, dict) and not res.get('success', False):
@@ -1653,8 +1655,10 @@ def set_class_sam3_prompt_route():
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     class_name = data.get('class_name')
     video_uuid = data.get('video_uuid')
-    if not class_name:
+    if not isinstance(class_name, str) or not class_name.strip():
         return jsonify({'success': False, 'message': 'class_name is required.'}), 400
+    if video_uuid and not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     if 'sam3_prompt' in data:
         database.set_class_sam3_prompt(class_name, data.get('sam3_prompt'), video_uuid=video_uuid)
@@ -1683,8 +1687,10 @@ def save_class_keypoint_schema_route():
     label = data.get('label')
     schema = data.get('schema')
     video_uuid = data.get('video_uuid')
-    if not label or schema is None:
+    if not isinstance(label, str) or not label.strip() or schema is None:
         return jsonify({'success': False, 'message': 'label and schema are required.'}), 400
+    if video_uuid and not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     database.set_class_keypoint_schema(label, schema, video_uuid=video_uuid)
     return jsonify({'success': True})
@@ -1724,8 +1730,10 @@ def api_set_class_attributes():
     label = data.get('label_name') or data.get('label')
     schema = data.get('schema', data.get('attributes'))
     video_uuid = data.get('video_uuid')
-    if not label or schema is None:
+    if not isinstance(label, str) or not label.strip() or schema is None:
         return jsonify({'success': False, 'message': 'label_name and schema are required.'}), 400
+    if video_uuid and not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
     normalized = database.set_class_attribute_schema(label, schema, video_uuid=video_uuid)
     return jsonify({'success': True, 'label_name': label, 'schema': normalized})
 
@@ -2391,8 +2399,6 @@ def api_convert_annotation_shape():
         if not target_obj:
             if str(object_id).isdigit() and int(object_id) < len(ann_data.objects):
                 target_obj = ann_data.objects[int(object_id)]
-            elif len(ann_data.objects) == 1:
-                target_obj = ann_data.objects[0]
 
         if not target_obj:
             return jsonify({'success': False, 'message': f'Object {object_id} not found in frame.'}), 404
@@ -2961,6 +2967,9 @@ def apply_class_to_videos_route():
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
+    if class_name not in database.get_all_class_labels():
+        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
+            return jsonify({'success': False, 'message': f"Class '{class_name}' not found."}), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -2999,6 +3008,9 @@ def apply_pose_class_to_videos_route():
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             return jsonify({'success': False, 'message': f"Video '{vu}' not found."}), 404
+    if class_name not in database.get_all_class_labels():
+        if not any(class_name in database.get_all_class_labels(video_uuid=vu) for vu in video_uuids):
+            return jsonify({'success': False, 'message': f"Class '{class_name}' not found."}), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -3458,6 +3470,7 @@ def batch_tag_cluster_images_route():
         return jsonify({'success': False, 'message': 'tag_name is required.'}), 400
 
     user = get_current_user()
+    is_admin = bool(user and user.get('role') == 'admin')
     username = user.get('username') if user else 'anonymous'
     updates = []
     for item in target_images:
@@ -3481,7 +3494,7 @@ def batch_tag_cluster_images_route():
 
         updates.append((vu, fn_int, exp_ver, _mut_tag))
 
-    batch_res = database.apply_atomic_frame_updates(updates, user=username)
+    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
     if not batch_res.get('success'):
         code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
         return jsonify(batch_res), code
@@ -4320,6 +4333,8 @@ def delete_dataset():
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     dataset_uuid = data.get('dataset_uuid')
+    if not dataset_uuid or not database.get_dataset_entity(dataset_uuid):
+        return jsonify({'success': False, 'message': 'Dataset not found.'}), 404
     database.delete_dataset(dataset_uuid)
     file_storage.delete_dataset_files(dataset_uuid)
     return jsonify({'success': True})

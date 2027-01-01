@@ -1065,6 +1065,7 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
 
         frames_to_include = []
         all_labels = set()
+        export_warnings = []
 
         # Resolve exporter BEFORE gathering frames so classification formats from both
         # ExporterRegistry and formats registry are detected accurately.
@@ -1116,7 +1117,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                 if frame.get('annotations_json') and frame['annotations_json'].strip():
                     try:
                         parsed = AnnotationData.from_json(frame['annotations_json'])
-                        parsed.sanitize_non_finite()
+                        dropped_nf = parsed.sanitize_non_finite()
+                        if dropped_nf:
+                            export_warnings.append(
+                                f"Dropped {dropped_nf} non-finite object(s) in {video_uuid[:8]} frame {frame.get('frame_number')}."
+                            )
                         if parsed.objects or parsed.classifications:
                             ann_data = parsed
                     except Exception as e:
@@ -1217,7 +1222,6 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
         except ValueError:
             exporter = None
 
-        export_warnings = []
         if exporter is not None:
             exporter.export(
                 export_dir=dataset_dir,

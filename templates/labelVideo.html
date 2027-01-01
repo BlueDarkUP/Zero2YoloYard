@@ -1458,6 +1458,10 @@
                                 window.showToast(`❌ ${msg}`, 4000);
                             }
                         });
+                    },
+                    error: function(xhr) {
+                        const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Failed to fetch frame versions (HTTP ${xhr.status})`;
+                        window.showToast(`❌ ${msg}`, 4000);
                     }
                 });
             });

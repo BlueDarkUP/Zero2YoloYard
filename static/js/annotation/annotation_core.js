@@ -388,6 +388,20 @@ class AnnotationCore {
         if (!st.conflictSnapshot && !hadInFlightRestore && st.status === 'clean') {
             return;
         }
+        const hasUnsavedInMemoryEdit = Boolean(
+            !hadInFlightRestore && !st.dirtySnapshot &&
+            frameNum === this.currentFrame && st.loaded && this._loadedAnnotationsJson &&
+            JSON.stringify(this.annotations) !== this._loadedAnnotationsJson
+        );
+        if (hasUnsavedInMemoryEdit) {
+            st.conflictSnapshot = null;
+            if (this._conflictSaves) this._conflictSaves.delete(frameNum);
+            this._updateConflictUI();
+            if (typeof window.showToast === 'function') {
+                window.showToast(`⚠️ Cleared conflict banner while preserving unsaved local edits on Frame #${frameNum}.`, 3500);
+            }
+            return;
+        }
         if (this._saveAbortControllers && this._saveAbortControllers.has(frameNum)) {
             try {
                 this._saveAbortControllers.get(frameNum).abort();
@@ -574,6 +588,7 @@ class AnnotationCore {
                     }
                 }
                 // Reset history stack for this frame
+                this._loadedAnnotationsJson = JSON.stringify(this.annotations);
                 this.history = [JSON.parse(JSON.stringify(this.annotations))];
                 this.historyIndex = 0;
 

@@ -693,6 +693,7 @@ const newerEditPreservedOnDismiss = Boolean(core._getFrameState(0).dirtySnapshot
 core._getFrameState(0).dirtySnapshot = null;
 core._getFrameState(0).status = 'conflict';
 core._getFrameState(0).conflictSnapshot = { frameNumber: 0, annotationsJson: '{}', editGen: 1, serverVersion: 2 };
+core.annotations = JSON.parse(core._loadedAnnotationsJson);
 
 mode = 'slow_dismiss_get';
 core.dismissConflict(0);
@@ -961,3 +962,51 @@ await core.fetchAnnotations();
 console.log(JSON.stringify({ loaded: core._getFrameState(0).loaded }));
 """)
         self.assertFalse(out['loaded'])
+
+    def test_64f139b_feedback_convert_no_fallback_class_rbac_status_msg_1e999(self):
+        vu = self._mk_video(frames=1, annotation_type='detection')
+        database.save_frame_annotations(vu, 0, json.dumps({
+            'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50]}],
+            'classifications': []
+        }), expected_version=1, user='admin')
+
+        # 1. convertAnnotationShape with nonexistent object_id must NOT fall back to objects[0]
+        r_conv = self._post('/api/convertAnnotationShape', {
+            'video_uuid': vu, 'frame_number': 0, 'object_id': 'nope_id',
+            'target_shape': 'polygon', 'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(r_conv.status_code, 404)
+        self.assertEqual(database.get_frame_annotations(vu, 0)['objects'][0]['type'], 'bbox')
+
+        # 2. annotator saving an unregistered class must NOT auto-register it into class_labels
+        self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 2,
+            'annotations_json': {'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'sneaky_cls', 'bbox': [10, 10, 50, 50]}], 'classifications': []},
+        }, role='annotator')
+        self.assertNotIn('sneaky_cls', database.get_all_class_labels(video_uuid=vu))
+
+        # 3. attributes "1e999" -> 400
+        r_1e = self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 3,
+            'annotations_json': {'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50], 'attributes': {'ocr': '1e999'}}]},
+        }, role='admin')
+        self.assertEqual(r_1e.status_code, 400)
+
+        # 4. deleteDataset bogus -> 404, setClassSam3Prompt bogus video -> 404
+        self.assertEqual(self._post('/deleteDataset', {'dataset_uuid': 'no_such_ds'}, role='admin').status_code, 404)
+        self.assertEqual(self._post('/api/setClassSam3Prompt', {'class_name': 'car', 'sam3_prompt': 'a car', 'video_uuid': 'no_such_vid'}, role='admin').status_code, 404)
+
+        # 5. status_message records dropped non-finite objects on dataset export
+        with database.engine.begin() as conn:
+            conn.execute(database.text(
+                "UPDATE video_frames SET annotations_json = :aj WHERE video_uuid = :vu AND frame_number = 0"
+            ), {
+                'vu': vu,
+                'aj': '{"objects":[{"id":"bad","type":"bbox","label":"car","bbox":[NaN,0,10,10]},{"id":"ok","type":"bbox","label":"car","bbox":[1,1,20,20]}],"classifications":[]}'
+            })
+        ds_uuid = database.create_dataset_entry(unique_desc('warn_ds'), [vu], 0, export_format='yolo_v8_detect')
+        self.created_datasets.append(ds_uuid)
+        background_tasks.create_dataset_task(ds_uuid, [vu], 0.0, 0.0, export_format='yolo_v8_detect')
+        ds = database.get_dataset_entity(ds_uuid)
+        self.assertEqual(ds['status'], 'READY')
+        self.assertIn('warning', (ds.get('status_message') or '').lower())

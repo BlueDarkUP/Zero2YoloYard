@@ -889,7 +889,7 @@ def _format_bbox_line(obj):
 
 
 @db_retry()
-def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None):
+def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expected_version=None, user=None, auto_register_classes=True):
     # Validate JSON shape strictly before touching the database
     import json as _json
     from annotation_model import AnnotationData, assert_finite_numbers, assert_no_bool_numbers, strict_json_loads
@@ -1027,12 +1027,13 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
             labels_to_insert = [{"fid": frame_id, "ln": label} for label in unique_labels]
             conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
 
-            for label in unique_labels:
-                conn.execute(
-                    text(
-                        'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'),
-                    {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
-                )
+            if auto_register_classes:
+                for label in unique_labels:
+                    conn.execute(
+                        text(
+                            'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'),
+                        {"vu": video_uuid, "ln": label, "c": int(time.time() * 1000)}
+                    )
 
         new_labeled_count = _recompute_labeled_count(conn, video_uuid)
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
@@ -1051,7 +1052,7 @@ class _AtomicBatchAbort(Exception):
 
 
 @db_retry()
-def apply_atomic_frame_updates(updates, user='system'):
+def apply_atomic_frame_updates(updates, user='system', auto_register_classes=True):
     """
     Atomically read-modify-write multiple frames in a single DB transaction with
     optimistic concurrency control (expected_version).
@@ -1228,14 +1229,15 @@ def apply_atomic_frame_updates(updates, user='system'):
                         text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'),
                         [{"fid": fid, "ln": label} for label in unique_labels]
                     )
-                    for label in unique_labels:
-                        conn.execute(
-                            text(
-                                'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) '
-                                'VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'
-                            ),
-                            {"vu": vu, "ln": label, "c": now_ms}
-                        )
+                    if auto_register_classes:
+                        for label in unique_labels:
+                            conn.execute(
+                                text(
+                                    'INSERT INTO class_labels (video_uuid, label_name, create_time_ms) '
+                                    'VALUES (:vu, :ln, :c) ON CONFLICT(video_uuid, label_name) DO NOTHING'
+                                ),
+                                {"vu": vu, "ln": label, "c": now_ms}
+                            )
 
                 versions[(vu, int(fn))] = new_ver
                 updated_count += 1

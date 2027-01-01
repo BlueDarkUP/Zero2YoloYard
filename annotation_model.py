@@ -82,6 +82,13 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
             low = val.strip().lower()
             if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
                 raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+            try:
+                fval = float(low)
+                if not math.isfinite(fval):
+                    raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
+            except ValueError as ve:
+                if "Non-finite" in str(ve):
+                    raise
         elif isinstance(val, dict):
             for k, v in val.items():
                 _check_attr_strings(v, f"{p}.{k}")

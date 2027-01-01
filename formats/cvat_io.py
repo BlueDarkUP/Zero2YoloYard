@@ -818,7 +818,10 @@ class CvatJsonExporter(BaseFormatExporter):
                         shape["frame"] = out_frame_id
                         payload["shapes"].append(shape)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
+                        if obj.type == "keypoint":
+                            self.last_warnings.append(f"Dropped invalid keypoint object (id={obj.id}, frame={out_frame_id})")
+                        else:
+                            self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)

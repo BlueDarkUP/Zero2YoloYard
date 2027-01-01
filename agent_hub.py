@@ -1496,7 +1496,11 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                 updated_count += 1
     if not old_in_registry and updated_count == 0:
         raise ValueError(f"Class '{old_name}' not found.")
-    return {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": updated_count}
+    res_dict = {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": updated_count}
+    if new_name in existing_classes:
+        res_dict["merged"] = True
+        res_dict["warning"] = f"Target class '{new_name}' already existed; merged '{old_name}' into '{new_name}'."
+    return res_dict
 
 
 @register_tool(
@@ -2028,13 +2032,14 @@ def _resolve_agent_expected_version(args: Dict[str, Any], video_uuid: str, frame
     return parse_strict_expected_version(args.get("expected_version"), required=True)
 
 
-def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent"):
+def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent", auto_register_classes=True):
     """Save frame annotations with strict optimistic locking and raise on missing version/failure/not-found/conflict."""
     exp_ver = parse_strict_expected_version(expected_version, required=True)
     res = database.save_frame_annotations(
         v_uuid, f_num, ann_json,
         expected_version=exp_ver,
         user=user,
+        auto_register_classes=auto_register_classes,
     )
     if not isinstance(res, dict) or not res.get("success", False):
         msg = (res or {}).get("message") if isinstance(res, dict) else "Failed to save frame annotations."
@@ -2566,7 +2571,10 @@ def handle_add_annotation_object(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         objs.append(new_obj)
 
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
+    user = resolve_agent_user(args)
+    is_admin = bool(user and user.get("role") == "admin")
+    username = user["username"] if user else "agent"
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
     return {"success": True, "object_id": obj_id, "video_uuid": v_uuid, "frame_number": f_num}
 
 
@@ -2780,6 +2788,7 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("frame_numbers must be a non-empty list.")
 
     user = resolve_agent_user(args)
+    is_admin = bool(user and user.get("role") == "admin")
     username = user["username"] if user else "agent"
     updates = []
     for fn in frames:
@@ -2793,7 +2802,7 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
 
         updates.append((v_uuid, fn_int, exp_ver, _mut_bt))
 
-    batch_res = database.apply_atomic_frame_updates(updates, user=username)
+    batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin)
     if not batch_res.get("success"):
         raise ValueError(batch_res.get("message") or "Batch tag failed.")
     return {"success": True, "tagged_count": batch_res.get("updated_count", 0), "class_name": cls}
@@ -2819,9 +2828,12 @@ def handle_set_frame_classifications(args: Dict[str, Any]) -> Dict[str, Any]:
     f_num = int(args.get("frame_number"))
     classes = args.get("classifications", [])
 
+    user = resolve_agent_user(args)
+    is_admin = bool(user and user.get("role") == "admin")
+    username = user["username"] if user else "agent"
     ann_dict = database.get_frame_annotations(v_uuid, f_num) or {"version": 1, "objects": [], "classifications": [], "is_ambiguous": False}
     ann_dict["classifications"] = list(dict.fromkeys(classes))
-    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"))
+    _save_frame_checked(v_uuid, f_num, json.dumps(ann_dict), expected_version=args.get("expected_version"), user=username, auto_register_classes=is_admin)
     return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "classifications": ann_dict["classifications"]}
 
 
