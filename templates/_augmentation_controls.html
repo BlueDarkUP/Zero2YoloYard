@@ -1,9 +1,10 @@
 <style>
     .aug-card {
-        background: transparent;
+        background: var(--bg-surface);
         border: 1px solid var(--border-color);
-        margin-bottom: -1px; 
-        border-radius: 0;
+        margin-bottom: 8px;
+        border-radius: var(--radius-base);
+        overflow: hidden;
     }
 
     .aug-card-header {
@@ -15,10 +16,11 @@
         width: 100%;
         text-align: left;
         color: var(--text-main);
-        font-family: 'Inter', sans-serif;
+        font-family: var(--font-sans);
         font-weight: 600;
-        font-size: 0.8rem;
-        padding: 0.85rem 1rem;
+        font-size: 12px;
+        height: 34px;
+        padding: 0 12px;
         text-transform: uppercase;
         letter-spacing: 0.03em;
         border: none;
@@ -28,15 +30,16 @@
     }
 
     .aug-btn-link:hover {
-        background: var(--bg-hover);
+        background: var(--bg-surface-hover);
         color: var(--text-main);
         text-decoration: none;
     }
 
     .aug-btn-link i {
         color: var(--text-secondary);
-        margin-right: 10px;
-        transition: color 0.2s;
+        margin-right: 8px;
+        font-size: 12px;
+        transition: transform 160ms var(--ease-std);
     }
 
     .aug-btn-link:hover i {
@@ -45,26 +48,32 @@
 
     .aug-card-body {
         background: var(--bg-surface);
-        padding: 1rem;
+        padding: 12px;
         border-top: 1px solid var(--border-color);
     }
 
     .aug-label {
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 0.75rem;
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
         color: var(--text-secondary);
         text-transform: uppercase;
     }
 
     .aug-val-display {
-        color: var(--color-primary-accent);
-        font-family: 'JetBrains Mono';
-        font-weight: bold;
+        color: var(--color-primary);
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
     }
+    .aug-option { margin-bottom: 10px; }
+    .aug-option [id$="-controls"] { padding-left: 20px; margin-top: 6px; }
+    .aug-btn-link[aria-expanded="true"] .bi-chevron-down { transform: rotate(180deg); }
 </style>
 
-<div class="small text-muted mb-2"><span class="aug-enabled-summary">Loading enabled augmentation count...</span>
-<button type="button" class="btn btn-xs btn-outline-secondary ml-2 aug-reset-defaults">Reset defaults (hflip/rotate/HSV/BC on)</button></div>
+<div class="d-flex justify-content-between align-items-center" style="min-height: 28px; margin-bottom: 8px; gap: 8px;"><span class="aug-enabled-summary" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);">Loading enabled augmentation count...</span>
+<button type="button" class="btn btn-xs btn-outline-secondary aug-reset-defaults">Reset defaults (hflip/rotate/HSV/BC on)</button></div>
 <div class="accordion" id="aug-accordion">
 
     <!-- 1. Geometric Transforms -->
@@ -78,7 +87,7 @@
             <div class="card-body aug-card-body">
                 <div class="row">
                     <!-- HorizontalFlip -->
-                    <div class="col-md-6 mb-4 aug-option" data-controls="hflip-controls">
+                    <div class="col-md-6 aug-option" data-controls="hflip-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-hflip-enabled" checked>
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-hflip-enabled">Horizontal Flip</label>
@@ -93,7 +102,7 @@
                     </div>
 
                     <!-- VerticalFlip -->
-                    <div class="col-md-6 mb-4 aug-option" data-controls="vflip-controls">
+                    <div class="col-md-6 aug-option" data-controls="vflip-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-vflip-enabled">
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-vflip-enabled">Vertical Flip</label>
@@ -108,7 +117,7 @@
                     </div>
 
                     <!-- Rotate90 -->
-                    <div class="col-md-6 mb-4 aug-option" data-controls="rotate90-controls">
+                    <div class="col-md-6 aug-option" data-controls="rotate90-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-rotate90-enabled">
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-rotate90-enabled">Random Rotate 90°</label>
@@ -123,7 +132,7 @@
                     </div>
 
                     <!-- Rotate -->
-                    <div class="col-md-6 mb-4 aug-option" data-controls="rotate-controls">
+                    <div class="col-md-6 aug-option" data-controls="rotate-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-rotate-enabled" checked>
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-rotate-enabled">Fine Rotation</label>
@@ -143,7 +152,7 @@
                     </div>
 
                     <!-- ShiftScaleRotate -->
-                    <div class="col-12 mb-4 aug-option" data-controls="ssr-controls">
+                    <div class="col-12 aug-option" data-controls="ssr-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-ssr-enabled">
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-ssr-enabled">Shift / Scale / Rotate (SSR)</label>
@@ -234,7 +243,7 @@
             <div class="card-body aug-card-body">
                 <div class="row">
                     <!-- Grayscale -->
-                    <div class="col-md-6 mb-4 aug-option" data-controls="grayscale-controls">
+                    <div class="col-md-6 aug-option" data-controls="grayscale-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-grayscale-enabled">
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-grayscale-enabled">To Gray</label>
@@ -249,7 +258,7 @@
                     </div>
 
                     <!-- HSV -->
-                    <div class="col-12 mb-4 aug-option" data-controls="hsv-controls">
+                    <div class="col-12 aug-option" data-controls="hsv-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-hsv-enabled" checked>
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-hsv-enabled">Hue Saturation Value</label>
@@ -315,7 +324,7 @@
             <div class="card-body aug-card-body">
                 <div class="row">
                     <!-- Blur -->
-                    <div class="col-12 mb-4 aug-option" data-controls="blur-controls">
+                    <div class="col-12 aug-option" data-controls="blur-controls">
                         <div class="custom-control custom-switch">
                             <input type="checkbox" class="custom-control-input" id="aug-blur-enabled">
                             <label class="custom-control-label aug-label font-weight-bold" for="aug-blur-enabled">Gaussian Blur</label>
