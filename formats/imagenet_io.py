@@ -226,11 +226,16 @@ class ImageNetExporter(BaseFormatExporter):
         media_copied = 0
         multilabel_truncated = 0
         multilabel_skipped = 0
+        skipped_unlabeled = 0
         for idx, frame_info in enumerate(frames_data):
             cls, truncated, skipped = _frame_class(frame_info)
             multilabel_truncated += truncated
             multilabel_skipped += skipped
             if not cls:
+                # skipped=True is the multi-label case counted above;
+                # anything else with no class is simply unlabeled.
+                if not skipped:
+                    skipped_unlabeled += 1
                 continue
             safe_cls = _safe_path_segment(cls)
             label_pairs.append((cls, safe_cls))
@@ -264,6 +269,10 @@ class ImageNetExporter(BaseFormatExporter):
                                           f"{safe_cls}/")
         _warn_multilabel(self, multilabel_truncated,
                          multilabel_skipped, "ImageNet")
+        if skipped_unlabeled > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_unlabeled} unlabeled frame(s) during "
+                f"ImageNet export (no classification label).")
         warn_label_rename_collisions(self, label_pairs, "ImageNet")
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
@@ -293,11 +302,16 @@ class ImageNetTxtExporter(BaseFormatExporter):
         label_pairs = []
         multilabel_truncated = 0
         multilabel_skipped = 0
+        skipped_unlabeled = 0
         for idx, frame_info in enumerate(frames_data):
             cls, truncated, skipped = _frame_class(frame_info)
             multilabel_truncated += truncated
             multilabel_skipped += skipped
             if not cls:
+                # skipped=True is the multi-label case counted above;
+                # anything else with no class is simply unlabeled.
+                if not skipped:
+                    skipped_unlabeled += 1
                 continue
             # labels.txt is "path class" split on whitespace by the
             # importer (rsplit), so a spaced class name would be
@@ -333,6 +347,10 @@ class ImageNetTxtExporter(BaseFormatExporter):
             lines.append(f"{rel} {cls}")
         _warn_multilabel(self, multilabel_truncated,
                          multilabel_skipped, "ImageNet TXT")
+        if skipped_unlabeled > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_unlabeled} unlabeled frame(s) during "
+                f"ImageNet TXT export (no classification label).")
         warn_label_rename_collisions(self, label_pairs, "ImageNet TXT")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))

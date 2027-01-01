@@ -1113,6 +1113,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
             if 'include_background' in export_options
             else bool((is_detect_export or is_obb_export) and settings_manager.load_settings().get('export_include_background', True))
         )
+        # Annotated frames with no classification label at all are
+        # unusable for a classification export; count them for one
+        # summary warning instead of dropping them silently (frames
+        # whose labels are merely unregistered already warn per frame).
+        cls_skipped_no_classification = 0
         logging.info(f"Gathering frames from {len(video_uuids)} selected video(s)...")
         for video_uuid in video_uuids:
             video = database.get_video_entity(video_uuid)
@@ -1190,6 +1195,8 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                                 f"Dropped {dropped_cls} unregistered classification label(s) in {video_uuid[:8]} frame {frame.get('frame_number')}."
                             )
                         if not kept_cls:
+                            if not any(c for c in (ann_data.classifications or [])):
+                                cls_skipped_no_classification += 1
                             continue
                         ann_data = AnnotationData(
                             version=ann_data.version,
@@ -1238,6 +1245,12 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                         "video_uuid": video_uuid, "frame_number": frame['frame_number'],
                         "annotations": AnnotationData.empty(), "width": video['width'], "height": video['height']
                     })
+
+        if cls_skipped_no_classification > 0:
+            export_warnings.append(
+                f"Skipped {cls_skipped_no_classification} annotated frame(s) with no classification label "
+                f"during {export_format} export."
+            )
 
         if not frames_to_include:
             raise ValueError("No labeled frames were found in the selected videos.")
