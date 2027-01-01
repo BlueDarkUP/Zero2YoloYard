@@ -169,8 +169,7 @@ class AnnotationCore {
                 if (typeof activeClass !== 'undefined' && activeClass) {
                     self.selectedClass = activeClass;
                 } else {
-                    const li = $(this).closest('li');
-                    self.selectedClass = li.data('class-name') || null;
+                    self.selectedClass = null;
                 }
             }, 50);
         });
@@ -180,8 +179,9 @@ class AnnotationCore {
         const container = this.canvas.parentElement;
 
         window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea')) return;
+            if ($(e.target).is('input, textarea, select')) return;
             if (e.code === 'Space' && !this.isSpacePressed) {
+                e.preventDefault();
                 this.isSpacePressed = true;
                 this.canvas.style.cursor = 'grab';
             }
@@ -198,8 +198,10 @@ class AnnotationCore {
             e.preventDefault();
             const canvasContainer = document.getElementById('canvas-container');
             
+            if (!e.deltaY) return;
             const step = this.zoomStep || 1.15;
-            const zoomFactor = e.deltaY < 0 ? step : 1 / step;
+            const mag = Math.min(3, Math.abs(e.deltaY) / 100) || 1;
+            const zoomFactor = e.deltaY < 0 ? Math.pow(step, mag) : Math.pow(1 / step, mag);
             const newZoom = Math.max(0.1, Math.min(15.0, this.zoom * zoomFactor));
 
             const rect = canvasContainer.getBoundingClientRect();
@@ -321,6 +323,16 @@ class AnnotationCore {
             }
         }
         this.currentFrame = frameNumber;
+        // Cancel in-progress annotator state so strokes/drags don't land on the new frame.
+        if (this.annotator) {
+            const a = this.annotator;
+            try { if (typeof a.cancelCurrent === 'function') a.cancelCurrent(); } catch (_e) {}
+            ['currentPolygonPoints','currentHolePoints','polygonPoints','pointsBuffer'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
+            ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
+            ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
+        }
+        const badge = document.getElementById('save-state-badge');
+        if (badge) { badge.textContent = '加载中…'; badge.className = 'badge badge-secondary ml-2'; }
         this.selectedObjectId = null;
         this.history = [];
         this.historyIndex = -1;
@@ -1145,6 +1157,10 @@ class AnnotationCore {
     }
 
     updateSidebarList() {
+        if (this.annotator && typeof this.annotator.updateSidebarList === 'function'
+            && !document.getElementById('segmentation-object-list')) {
+            this.annotator.updateSidebarList();
+        }
         const countSpan = document.getElementById('segmentation-count');
         const listDiv = document.getElementById('segmentation-object-list');
         if (!listDiv) {

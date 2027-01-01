@@ -36,14 +36,14 @@
     window.loadAttributeSchemas = function (videoUuid) {
         if (!videoUuid) return;
         $.get('/api/classes/attributes', { video_uuid: videoUuid }, function (res) {
-            if (!res || !res.success) return;
+            if (!res || !res.success) { if (window.sysAlert) sysAlert('属性 schema 加载失败。', 'warning'); return; }
             window.attributeSchemas = res.schemas || {};
             window.defaultAttributeSchema = res.default_schema || window.defaultAttributeSchema;
             const core = getCore();
             if (core && typeof window.renderAttributePanel === 'function') {
                 window.renderAttributePanel(core.getSelectedObject ? core.getSelectedObject() : null);
             }
-        });
+        }).fail(function () { if (window.sysAlert) sysAlert('属性 schema 加载失败。', 'warning'); });
     };
 
     function addFieldRow(container, label, name, type, value, options, onRemove) {
@@ -204,6 +204,7 @@
                 url: '/api/classes/attributes', type: 'POST', contentType: 'application/json',
                 data: JSON.stringify({ label_name: label, schema: schemaToSave, video_uuid: videoUuid }),
                 success: function (res) {
+                    if (!res || !res.success) { if (window.sysAlert) sysAlert('属性 schema 保存失败：' + ((res && res.message) || ''), 'error'); return; }
                     if (res && res.success) {
                         window.attributeSchemas[label] = res.schema || schemaToSave;
                         window._pendingSchemaFields[label] = [];
@@ -216,11 +217,13 @@
         });
 
         delBtn.off('click').on('click', function () {
+            if (!window.confirm('删除选中对象？（Ctrl+Z 可撤销）')) return;
             const core = getCore(); if (!core) return;
             const idx = core.annotations.objects.findIndex(o => o.id === core.selectedObjectId);
             if (idx >= 0) core.annotations.objects.splice(idx, 1);
             core.selectedObjectId = null;
             core.saveAnnotations(); core.updateSidebarList(); core.render();
+            if (window.showToast) showToast('已删除对象（Ctrl+Z 可撤销）', 2500);
         });
     };
 

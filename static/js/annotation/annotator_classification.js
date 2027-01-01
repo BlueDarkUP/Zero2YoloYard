@@ -38,6 +38,9 @@ class ClassificationAnnotator {
     }
 
     bindShortcuts() {
+        // Keyboard owned by labelVideo single dispatcher (digits/custom keys -> setClassification).
+        // Keeping a second listener here toggled tags twice and auto-advanced (漏标).
+        return;
         const self = this;
         window.addEventListener('keydown', (e) => {
             if ($(e.target).is('input, textarea')) return;

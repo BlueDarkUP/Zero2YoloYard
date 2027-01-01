@@ -32,9 +32,14 @@ class ObbAnnotator {
     initControls() {
         const self = this;
 
-        $(document).off('input change', '#obb-angle-slider').on('input change', '#obb-angle-slider', function() {
+        $(document).off('input', '#obb-angle-slider').on('input', '#obb-angle-slider', function() {
+            // Preview only while dragging; save once on change (was: history+POST per tick).
             const angle = parseFloat($(this).val());
-            self.setSelectedAngle(angle);
+            $('#obb-selected-angle-badge').text('θ = ' + angle.toFixed(1) + '°');
+            self.setSelectedAngle(angle, false);
+        });
+        $(document).off('change', '#obb-angle-slider').on('change', '#obb-angle-slider', function() {
+            self.setSelectedAngle(parseFloat($(this).val()), true);
         });
 
         $(document).off('click', '#btn-obb-straighten').on('click', '#btn-obb-straighten', function() {
@@ -64,7 +69,8 @@ class ObbAnnotator {
 
     initEventListeners() {
         window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea')) return;
+            if (e.isComposing || $(e.target).is('input, textarea, select')) return;
+            if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
             if (e.key === 'Delete' || e.key === 'Backspace') {
                 if (this.core.selectedObjectId) {
@@ -101,7 +107,7 @@ class ObbAnnotator {
         return this.core.annotations.objects.find(o => o.id === this.core.selectedObjectId);
     }
 
-    setSelectedAngle(angleDeg) {
+    setSelectedAngle(angleDeg, commit = true) {
         const obj = this.getSelectedObject();
         if (!obj || obj.type !== 'obb') return;
 
@@ -122,7 +128,7 @@ class ObbAnnotator {
         }
 
         this.syncControlsWithSelected();
-        this.core.saveAnnotations();
+        if (commit) this.core.saveAnnotations();
         this.core.render();
     }
 

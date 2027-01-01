@@ -4040,6 +4040,7 @@
 
                 switch (key) {
                     case "r":
+                        if ("{{ video_entity.annotation_type }}" !== "detection") break;
                         e.preventDefault();
                         if (repeatMode.isActive) {
                             repeatMode.isActive = false; showToast("Repeat mode off.", 2000); canvasContainer.css('cursor', 'crosshair');
@@ -4268,7 +4269,8 @@
 
         // Global hotkeys for Keyframes [ / ], Crosshair H, and Quick Category 1-9
         window.addEventListener('keydown', function(e) {
-            if ($(e.target).is('input, textarea')) return;
+            if (e.isComposing || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if (document.querySelector('.modal.show')) return;
 
             if (e.key === '[' || (e.shiftKey && (e.key === 'A' || e.key === 'a'))) {
                 e.preventDefault();
@@ -4279,17 +4281,6 @@
             } else if (e.key === 'h' || e.key === 'H') {
                 e.preventDefault();
                 $('#btn-toggle-crosshair').click();
-            } else if (e.key >= '1' && e.key <= '9') {
-                const classIdx = parseInt(e.key) - 1;
-                const items = $('#class-list li');
-                if (items.length > classIdx) {
-                    e.preventDefault();
-                    items.eq(classIdx).find('.class-item-clickable').click();
-                    const clsName = items.eq(classIdx).data('class-name') || items.eq(classIdx).text().trim();
-                    if (typeof window.showToast === 'function') {
-                        window.showToast(`🏷️ Switched to Class [${classIdx + 1}]: ${clsName}`, 1000);
-                    }
-                }
             }
         });
     });

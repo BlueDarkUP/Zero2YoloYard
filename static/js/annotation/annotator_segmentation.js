@@ -55,7 +55,8 @@ class SegmentationAnnotator {
         });
 
         window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea')) return;
+            if (e.isComposing || $(e.target).is('input, textarea, select')) return;
+            if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
             if (e.key === 'Enter') {
                 if (this.activeTool === 'add_hole' && this.currentHolePoints.length >= 3) {
