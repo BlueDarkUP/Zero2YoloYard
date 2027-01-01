@@ -1126,6 +1126,9 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                             ann_data = parsed
                     except Exception as e:
                         logging.warning(f"Failed to parse annotations_json for frame {frame.get('frame_number')}: {e}")
+                        export_warnings.append(
+                            f"Skipped malformed annotations_json in {video_uuid[:8]} frame {frame.get('frame_number')}."
+                        )
 
                 if ann_data is None and frame.get('bboxes_text') and frame['bboxes_text'].strip():
                     from annotation_model import AnnotationObject
@@ -1170,6 +1173,11 @@ def create_dataset_task(dataset_uuid, video_uuids, eval_percent, test_percent, e
                                 continue
                             compat_objs.append(obj)
                             all_labels.add(lbl)
+                        dropped_compat = len(ann_data.objects) - len(compat_objs)
+                        if dropped_compat > 0:
+                            export_warnings.append(
+                                f"Dropped {dropped_compat} incompatible/unlabeled object(s) in {video_uuid[:8]} frame {frame.get('frame_number')} for format {export_format}."
+                            )
                         if not compat_objs and not include_background:
                             continue
                         ann_data = AnnotationData(

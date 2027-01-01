@@ -540,6 +540,9 @@ class AnnotationCore {
                 if (st.editGen !== startGen || st.dirtySnapshot !== null) {
                     return; // User edited this frame while GET was in flight; preserve local edits
                 }
+                if (this._loadedAnnotationsJson && st.loaded && JSON.stringify(this.annotations) !== this._loadedAnnotationsJson) {
+                    return; // Preserve unsaved in-memory edits made while refetch was in flight
+                }
                 if (data.annotations === undefined || data.annotations === null) {
                     throw new Error('Missing annotations payload from server');
                 }

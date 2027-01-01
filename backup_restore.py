@@ -580,25 +580,33 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         warnings.append(f"Backup contains no video file for {old}; preserved existing local video.")
 
                     orig_frames = file_storage.get_frame_dir(old)
+                    partial_frame_overwrite = False
                     if has_frames_arc:
-                        arc_frame_count = sum(
-                            1 for n in namelist
+                        arc_frame_names = [
+                            os.path.basename(n) for n in namelist
                             if n.startswith(f"data/frames/{old}/")
                             and not info_by_name[n].is_dir()
                             and info_by_name[n].file_size > 0
                             and n.lower().endswith(_img_exts)
-                        )
+                        ]
+                        arc_frame_count = len(arc_frame_names)
                         if os.path.isdir(orig_frames):
                             local_frame_count = sum(
                                 1 for fn_name in os.listdir(orig_frames)
                                 if fn_name.lower().endswith(_img_exts)
                             )
                             if arc_frame_count < local_frame_count:
+                                partial_frame_overwrite = True
                                 warnings.append(
                                     f"Backup contains {arc_frame_count} frame image(s) for video {old}, "
-                                    f"replacing {local_frame_count} existing local frame(s)."
+                                    f"preserving {local_frame_count - arc_frame_count} existing local frame(s) not in backup."
                                 )
-                        _stage_existing(orig_frames, f"frames/{old}")
+                                for fname in arc_frame_names:
+                                    fpath = file_storage.safe_join(orig_frames, fname)
+                                    if os.path.exists(fpath):
+                                        _stage_existing(fpath, f"frames/{old}/{fname}")
+                        if not partial_frame_overwrite:
+                            _stage_existing(orig_frames, f"frames/{old}")
                     elif os.path.isdir(orig_frames):
                         warnings.append(f"Backup contains no frame images for video {old}; preserved existing local frames.")
 

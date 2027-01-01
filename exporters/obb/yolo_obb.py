@@ -59,6 +59,14 @@ def process_obb_frame_worker(args):
                 continue
             if obj.type == "obb" and obj.points and len(obj.points) >= 4:
                 obb_objects.append(obj)
+            elif obj.type == "obb" and isinstance(getattr(obj, "obb", None), dict):
+                om = obj.obb
+                if om.get("corners") and len(om["corners"]) >= 4:
+                    obb_objects.append(AnnotationObject(id=obj.id, type="obb", label=obj.label, points=om["corners"][:4]))
+                elif all(k in om for k in ("cx", "cy", "w", "h")):
+                    rect = ((float(om["cx"]), float(om["cy"])), (float(om["w"]), float(om["h"])), float(om.get("angle_deg", obj.angle_deg or 0.0)))
+                    box_pts = cv2.boxPoints(rect).tolist()
+                    obb_objects.append(AnnotationObject(id=obj.id, type="obb", label=obj.label, points=box_pts))
             elif obj.type == "bbox" and obj.bbox and len(obj.bbox) == 4:
                 # Convert axis-aligned bbox to 4 corners
                 x1, y1, x2, y2 = obj.bbox
@@ -103,6 +111,8 @@ def process_obb_frame_worker(args):
             with open(dst_lbl_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(lines))
 
+            return len(lines)
+
         else:
             # Copy original image
             shutil.copy2(src_img_path, dst_img_path)
@@ -117,7 +127,7 @@ def process_obb_frame_worker(args):
             with open(dst_lbl_path, 'w', encoding='utf-8') as f:
                 f.write("\n".join(lines))
 
-        return True
+            return len(lines)
 
     except Exception as e:
         logging.error(f"Error processing OBB frame: {e}", exc_info=True)
@@ -201,7 +211,10 @@ class YoloObbExporter(BaseExporter):
             results = [process_obb_frame_worker(t) for t in all_tasks]
 
         processed_count = sum(1 for r in results if r is not None)
-        logging.info(f"Successfully processed {processed_count}/{total_tasks} OBB frame items.")
+        total_obb_written = sum(r for r in results if isinstance(r, int) and r > 0)
+        logging.info(f"Successfully processed {processed_count}/{total_tasks} OBB frame items ({total_obb_written} OBB labels).")
+        if total_tasks > 0 and (processed_count == 0 or total_obb_written == 0):
+            raise ValueError("YOLO-OBB export produced no valid OBB labels.")
 
         # 3. Generate data.yaml
         yaml_content = {

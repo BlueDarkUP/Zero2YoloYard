@@ -491,8 +491,10 @@ class DatumaroExporter(BaseFormatExporter):
             subset_map[id(moved)] = "val"
         effective_classification = self.classification_mode or annotation_type == "classification"
 
+        self.last_warnings: List[str] = []
         items = []
         real_media_count = 0
+        missing_media_count = 0
         for frame in frames_data:
             ann = frame.get("annotations")
             if isinstance(ann, dict):
@@ -510,6 +512,7 @@ class DatumaroExporter(BaseFormatExporter):
                     media_obj = None
             if media_obj is None:
                 if save_media:
+                    missing_media_count += 1
                     continue
                 width = int(frame.get("width") or 640)
                 height = int(frame.get("height") or 480)
@@ -571,6 +574,10 @@ class DatumaroExporter(BaseFormatExporter):
             ))
         if save_media and frames_data and real_media_count == 0:
             raise ValueError(f"No valid frame images found on disk for '{self.datumaro_key}' export.")
+        if missing_media_count > 0:
+            self.last_warnings.append(
+                f"Skipped {missing_media_count} frame(s) with missing image on disk during '{self.datumaro_key}' export."
+            )
         dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
         export_opts = dict(self.exporter_options)
         export_opts.update(options.get("datumaro_options", {}) or {})

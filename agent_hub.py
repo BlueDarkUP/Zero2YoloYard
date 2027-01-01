@@ -2032,7 +2032,7 @@ def _resolve_agent_expected_version(args: Dict[str, Any], video_uuid: str, frame
     return parse_strict_expected_version(args.get("expected_version"), required=True)
 
 
-def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent", auto_register_classes=True):
+def _save_frame_checked(v_uuid, f_num, ann_json, expected_version=None, user="agent", auto_register_classes=False):
     """Save frame annotations with strict optimistic locking and raise on missing version/failure/not-found/conflict."""
     exp_ver = parse_strict_expected_version(expected_version, required=True)
     res = database.save_frame_annotations(
@@ -2092,11 +2092,13 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         expected_version = parse_strict_expected_version(expected_version, required=True)
 
+    is_admin = bool(user and user.get("role") == "admin")
     ann_json = json.dumps(ann_dict) if isinstance(ann_dict, dict) else str(ann_dict)
     res = database.save_frame_annotations(
         v_uuid, f_num, ann_json,
         expected_version=None if force else expected_version,
-        user=username
+        user=username,
+        auto_register_classes=is_admin,
     )
     if not isinstance(res, dict) or not res.get("success", False):
         raise ValueError((res or {}).get("message") or "Failed to save frame annotations.")

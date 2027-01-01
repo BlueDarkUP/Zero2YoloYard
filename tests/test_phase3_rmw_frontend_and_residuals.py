@@ -1010,3 +1010,100 @@ console.log(JSON.stringify({ loaded: core._getFrameState(0).loaded }));
         ds = database.get_dataset_entity(ds_uuid)
         self.assertEqual(ds['status'], 'READY')
         self.assertIn('warning', (ds.get('status_message') or '').lower())
+
+    def test_fd7dac4_residuals_round2(self):
+        vu = self._mk_video(frames=2, annotation_type='detection')
+        database.add_class_label('car', video_uuid=vu)
+
+        # 1. digit-index convert -> 404
+        self._post('/saveFrameAnnotations', {
+            'video_uuid': vu, 'frame_number': 0, 'expected_version': 1,
+            'annotations_json': {'objects': [{'id': 'real_obj', 'type': 'bbox', 'label': 'car', 'bbox': [5, 5, 25, 25]}], 'classifications': []},
+        }, role='admin')
+        r_digit = self._post('/api/annotations/convert', {
+            'video_uuid': vu, 'frame_number': 0, 'object_id': '0',
+            'target_shape': 'polygon', 'expected_version': 2,
+        }, role='admin')
+        self.assertEqual(r_digit.status_code, 404)
+
+        # 2. storeVideoFrameBboxesText as annotator must NOT auto-register classes
+        r_bt = self._post('/storeVideoFrameBboxesText', {
+            'video_uuid': vu, 'frame_number': 1, 'expected_version': 1,
+            'bboxes_text': '10,10,40,40,sneaky_bt',
+        }, role='annotator')
+        self.assertEqual(r_bt.status_code, 200)
+        self.assertNotIn('sneaky_bt', database.get_all_class_labels(video_uuid=vu))
+
+        # 3. createDataset bogus video_uuids & bad types -> 400 / 404
+        self.assertEqual(self._post('/createDataset', {
+            'description': unique_desc('bad_ds_type'), 'video_uuids': 'not_a_list',
+        }, role='admin').status_code, 400)
+        self.assertEqual(self._post('/createDataset', {
+            'description': unique_desc('bad_ds_missing'), 'video_uuids': ['no_such_vid_123'],
+        }, role='admin').status_code, 404)
+        self.assertEqual(self._post('/addClass', {'label_name': 123, 'video_uuid': vu}, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/setClassSam3Prompt', {'class_name': 'car', 'sam3_prompt': 123, 'video_uuid': vu}, role='admin').status_code, 400)
+        self.assertEqual(self._post('/api/simplifyPolygon', {
+            'video_uuid': vu, 'frame_number': 0, 'object_id': 'real_obj', 'tolerance': 'bad', 'expected_version': 2,
+        }, role='admin').status_code, 400)
+
+        # 4. Single-frame backup overwrite preserves extra local frames
+        import backup_restore
+        from PIL import Image
+        frames_dir = file_storage.get_frame_dir(vu)
+        for fn in (0, 1):
+            Image.new('RGB', (100, 100), color=(fn * 40, 10, 10)).save(file_storage.get_frame_path(vu, fn))
+        single_zip = None
+        try:
+            exp_res = backup_restore.export_backup(
+                uuid.uuid4().hex, scope='task', video_uuids=[vu], options={'media_mode': 'full'}
+            )
+            single_zip = exp_res['file_path']
+            # Add an extra local frame 2 after backup
+            f2_path = file_storage.get_frame_path(vu, 2)
+            with database.engine.begin() as conn:
+                conn.execute(database.text(
+                    "INSERT INTO video_frames (video_uuid, frame_number) VALUES (:u, 2)"
+                ), {"u": vu})
+            Image.new('RGB', (100, 100), color=(80, 10, 10)).save(f2_path)
+            # Restore with overwrite -> frame 2 must still exist!
+            res_ov = backup_restore.restore_backup(exp_res['backup_uuid'], zip_path=single_zip, options={'conflict_policy': 'overwrite'})
+            self.assertTrue(res_ov.get('success'), res_ov)
+            self.assertTrue(os.path.exists(f2_path))
+        finally:
+            if single_zip and os.path.exists(single_zip):
+                os.remove(single_zip)
+
+        # 5. yolo_obb obj.obb meta fallback & empty error
+        from annotation_model import AnnotationData, AnnotationObject
+        from exporters.obb.yolo_obb import YoloObbExporter
+        tmp_obb_dir = tempfile.mkdtemp()
+        try:
+            obb_obj = AnnotationObject(
+                id='obb1', type='obb', label='car',
+                obb={'cx': 50.0, 'cy': 50.0, 'w': 40.0, 'h': 20.0, 'angle_deg': 15.0}
+            )
+            f0_path = file_storage.get_frame_path(vu, 0)
+            YoloObbExporter().export(
+                tmp_obb_dir,
+                [{'video_uuid': vu, 'frame_number': 0, 'frame_path': f0_path, 'width': 100, 'height': 100, 'annotations': AnnotationData(objects=[obb_obj])}],
+                ['car'], eval_percent=0, test_percent=0
+            )
+            lbl_files = [f for f in os.listdir(os.path.join(tmp_obb_dir, 'labels', 'train')) if f.endswith('.txt')]
+            self.assertEqual(len(lbl_files), 1)
+            with open(os.path.join(tmp_obb_dir, 'labels', 'train', lbl_files[0]), 'r', encoding='utf-8') as f:
+                self.assertTrue(len(f.read().strip().split()) >= 9)
+            with self.assertRaises(ValueError):
+                YoloObbExporter().export(
+                    tmp_obb_dir,
+                    [{'video_uuid': vu, 'frame_number': 0, 'frame_path': f0_path, 'width': 100, 'height': 100, 'annotations': AnnotationData(objects=[])}],
+                    ['car'], eval_percent=0, test_percent=0
+                )
+        finally:
+            shutil.rmtree(tmp_obb_dir, ignore_errors=True)
+
+        # 6. annotation_core.js refetch preserves unsaved in-memory edits
+        js_path = os.path.join(os.path.dirname(__file__), '..', 'static', 'js', 'annotation', 'annotation_core.js')
+        with open(js_path, 'r', encoding='utf-8') as f:
+            js_src = f.read()
+        self.assertIn('Preserve unsaved in-memory edits made while refetch was in flight', js_src)

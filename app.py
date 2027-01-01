@@ -12,6 +12,7 @@ from flask import Response, request, jsonify, render_template, send_from_directo
 import os
 import time
 import json
+import math
 import threading
 import uuid
 import logging
@@ -1144,10 +1145,12 @@ def store_video_frame_bboxes_text():
         except ValueError as exc:
             return jsonify({'success': False, 'message': str(exc)}), 400
 
+    is_admin = bool(user and user.get('role') == 'admin')
     res = database.save_frame_bboxes(
         video_uuid, frame_number, bboxes_text,
         expected_version=expected_version,
-        user=username
+        user=username,
+        auto_register_classes=is_admin,
     )
     if isinstance(res, dict) and not res.get('success', False):
         if res.get('conflict'):
@@ -1655,13 +1658,20 @@ def set_class_sam3_prompt_route():
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
     class_name = data.get('class_name')
     video_uuid = data.get('video_uuid')
+    if isinstance(video_uuid, str) and not video_uuid.strip():
+        video_uuid = None
+    elif video_uuid is not None and not isinstance(video_uuid, str):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if not isinstance(class_name, str) or not class_name.strip():
         return jsonify({'success': False, 'message': 'class_name is required.'}), 400
     if video_uuid and not database.get_video_entity(video_uuid):
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
 
     if 'sam3_prompt' in data:
-        database.set_class_sam3_prompt(class_name, data.get('sam3_prompt'), video_uuid=video_uuid)
+        prompt_val = data.get('sam3_prompt')
+        if prompt_val is not None and not isinstance(prompt_val, str):
+            return jsonify({'success': False, 'message': 'Invalid sam3_prompt: must be a string or null.'}), 400
+        database.set_class_sam3_prompt(class_name, prompt_val, video_uuid=video_uuid)
 
     return jsonify({
         'success': True,
@@ -2281,7 +2291,12 @@ def api_simplify_polygon():
     video_uuid = data.get('video_uuid')
     frame_number = data.get('frame_number')
     object_id = data.get('object_id')
-    tolerance = float(data.get('tolerance', 2.0))
+    try:
+        tolerance = float(data.get('tolerance', 2.0))
+        if not math.isfinite(tolerance):
+            raise ValueError('non-finite')
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid tolerance: must be a finite number.'}), 400
 
     if not video_uuid or frame_number is None or not object_id:
         return jsonify({'success': False, 'message': 'video_uuid, frame_number, and object_id are required.'}), 400
@@ -2397,10 +2412,6 @@ def api_convert_annotation_shape():
                 break
 
         if not target_obj:
-            if str(object_id).isdigit() and int(object_id) < len(ann_data.objects):
-                target_obj = ann_data.objects[int(object_id)]
-
-        if not target_obj:
             return jsonify({'success': False, 'message': f'Object {object_id} not found in frame.'}), 404
 
         if not target_shape:
@@ -2453,10 +2464,15 @@ def add_class():
         if (request.get_data(cache=True) or b'').strip():
             return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
         data = {}
-    label_name = data.get('label_name', '').strip()
-    video_uuid = data.get('video_uuid')
-    if not label_name:
+    raw_label = data.get('label_name')
+    if not isinstance(raw_label, str) or not raw_label.strip():
         return jsonify({'success': False, 'message': 'Label name cannot be empty.'}), 400
+    label_name = raw_label.strip()
+    video_uuid = data.get('video_uuid')
+    if isinstance(video_uuid, str) and not video_uuid.strip():
+        video_uuid = None
+    elif video_uuid is not None and not isinstance(video_uuid, str):
+        return jsonify({'success': False, 'message': 'Invalid video_uuid.'}), 400
     if video_uuid and not database.get_video_entity(video_uuid):
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
     database.add_class_label(label_name, video_uuid=video_uuid)
@@ -3781,8 +3797,13 @@ def prepare_to_start_tracking():
             {'success': False, 'message': 'Another task (extraction or tracking) is already running for this video.'})
     tracker_uuid = str(uuid.uuid4().hex)
     tracker_name = data.get('tracker_name') or 'kcf'
-    scale = float(data.get('scale') or 1.0)
-    init_frame_number = int(data.get('init_frame_number') or 0)
+    try:
+        scale = float(data.get('scale') or 1.0)
+        if not math.isfinite(scale):
+            raise ValueError('non-finite')
+        init_frame_number = int(data.get('init_frame_number') or 0)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid scale or init_frame_number.'}), 400
     init_bboxes_text = data.get('init_bboxes_text') or ''
     threading.Thread(target=background_tasks.start_tracking_task, args=(
         video_uuid, tracker_uuid, tracker_name,
@@ -3887,8 +3908,11 @@ def create_dataset():
     is_valid, message = validate_description(desc, [d['description'] for d in database.get_dataset_list()])
     if not is_valid:
         return jsonify({'success': False, 'message': message}), 400
-    if not video_uuids:
-        return jsonify({'success': False, 'message': 'Please select at least one video.'}), 400
+    if not isinstance(video_uuids, list) or len(video_uuids) == 0 or any(not isinstance(v, str) or not v.strip() for v in video_uuids):
+        return jsonify({'success': False, 'message': 'Please select at least one valid video.'}), 400
+    for vu in video_uuids:
+        if not database.get_video_entity(vu):
+            return jsonify({'success': False, 'message': f'Video {vu} not found.'}), 404
 
     create_time = int(time.time() * 1000)
     dataset_uuid = database.create_dataset_entry(desc, video_uuids, create_time, eval_percent, test_percent, export_format, export_options, augmentation_options)
