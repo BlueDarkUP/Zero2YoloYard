@@ -1128,6 +1128,12 @@ await new Promise(r => setTimeout(r, 20));
 const keptInThen = core.annotations.objects.some(o => o.id === 'inflight_edit');
 const loadedAfterThen = core._getFrameState(0).loaded;
 
+// Edit again AFTER guard while status==='failed', then loadFrame(0) -> must NOT roll back newer edit!
+core.annotations.objects.push({ id: 'post_guard_edit', type: 'bbox', label: 'car', bbox: [4,4,9,9] });
+core.loadFrame(0);
+await new Promise(r => setTimeout(r, 20));
+const keptAfterReload = core.annotations.objects.some(o => o.id === 'post_guard_edit');
+
 // Preserved edit must be immediately saveable (BEFORE any second fetch) and keep _preDismissVersion (1) for CAS
 let savePosts = 0;
 let sentExpectedVer = null;
@@ -1162,10 +1168,11 @@ rejectOr500({ ok: false, status: 500, json: async () => ({ success: false, messa
 await new Promise(r => setTimeout(r, 20));
 const keptInCatch = core.annotations.objects.some(o => o.id === 'err_edit');
 const loadedAfterCatch = core._getFrameState(0).loaded;
-console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, saveableAfterThen, keptInCatch, loadedAfterCatch }));
+console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterReload, keptAfterSecondFetch, saveableAfterThen, keptInCatch, loadedAfterCatch }));
 """)
         self.assertTrue(out_dismiss['keptInThen'], out_dismiss)
         self.assertTrue(out_dismiss['loadedAfterThen'], out_dismiss)
+        self.assertTrue(out_dismiss['keptAfterReload'], out_dismiss)
         self.assertTrue(out_dismiss['keptAfterSecondFetch'], out_dismiss)
         self.assertTrue(out_dismiss['saveableAfterThen'], out_dismiss)
         self.assertTrue(out_dismiss['keptInCatch'], out_dismiss)
@@ -1312,8 +1319,17 @@ console.log(JSON.stringify({ keptInThen, loadedAfterThen, keptAfterSecondFetch, 
             'target_images': [{'video_uuid': vu, 'frame_number': 1, 'expected_version': 1}],
         }, role='annotator').status_code, 400)
         self.assertEqual(self._exec_agent('annotator', 'z2yy_batch_tag_cluster', {
-            'video_uuid': vu, 'class_name': 'only_vu2', 'frame_numbers': [1], 'expected_version': 1,
+            'video_uuid': vu, 'class_name': 'only_vu2', 'frame_numbers': [0], 'expected_version': 2,
         }).status_code, 400)
+        # admin interpolate_bboxes auto-registers class
+        vu_interp = self._mk_video(frames=3, annotation_type='detection')
+        r_adm_interp = self._post('/api/interpolateBboxes', {
+            'video_uuid': vu_interp, 'object_id': 'oi1', 'expected_version': 1,
+            'start_frame': {'frame_number': 0, 'bbox': {'x1': 0, 'y1': 0, 'x2': 20, 'y2': 20, 'label': 'adm_interp_cls'}},
+            'end_frame': {'frame_number': 2, 'bbox': {'x1': 20, 'y1': 20, 'x2': 40, 'y2': 40, 'label': 'adm_interp_cls'}},
+        }, role='admin')
+        self.assertEqual(r_adm_interp.status_code, 200)
+        self.assertIn('adm_interp_cls', database.get_all_class_labels(video_uuid=vu_interp))
         self.assertEqual(self._post('/api/interpolateBboxes', {
             'video_uuid': vu, 'object_id': 'o1',
             'start_frame': {'frame_number': 0, 'bbox': {'x1': 'x', 'y1': 0, 'x2': 10, 'y2': 10, 'label': 'car'}},

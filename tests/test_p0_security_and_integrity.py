@@ -480,7 +480,9 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             file_storage.save_frame_image(vu, fn, buf.tobytes())
         database.update_video_after_extraction_start(vu, 64, 64, 30.0, 3)
 
+        database.add_class_label('car', video_uuid=vu)
         # Frame 0: bbox 'car' + classification tag 'day_scene' + keypoint 'person_kp'
+        database.add_class_label('ship', video_uuid=vu)
         ann0 = AnnotationData(
             objects=[
                 AnnotationObject(id='b1', type='bbox', label='car', bbox=[5, 5, 40, 40]),
@@ -606,6 +608,7 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
             file_storage.save_frame_image(vu, fn, buf.tobytes())
         database.update_video_after_extraction_start(vu, 64, 64, 30.0, 3)
 
+        database.add_class_label('ship', video_uuid=vu)
         ann0 = AnnotationData(
             objects=[
                 AnnotationObject(id='o1', type='obb', label='ship', points=[[10, 10], [40, 10], [40, 30], [10, 30]]),

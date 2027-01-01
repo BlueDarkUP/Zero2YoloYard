@@ -61,6 +61,12 @@ class AnnotationCore {
             this.history.shift();
         }
         this.historyIndex = this.history.length - 1;
+        const st = this._getFrameState(this.currentFrame);
+        if (this._canvasFrame === this.currentFrame && st.status === 'failed' && st.dirtySnapshot) {
+            st.editGen += 1;
+            st.dirtySnapshot.annotationsJson = JSON.stringify(this.annotations);
+            st.dirtySnapshot.editGen = st.editGen;
+        }
     }
 
     undo() {
@@ -295,6 +301,15 @@ class AnnotationCore {
     }
 
     loadFrame(frameNumber, imageUrl) {
+        const prevFrame = this.currentFrame;
+        if (prevFrame !== undefined && prevFrame !== null && this._canvasFrame === prevFrame) {
+            const prevSt = this._getFrameState(prevFrame);
+            if (prevSt.status === 'failed' && prevSt.dirtySnapshot) {
+                prevSt.editGen += 1;
+                prevSt.dirtySnapshot.annotationsJson = JSON.stringify(this.annotations);
+                prevSt.dirtySnapshot.editGen = prevSt.editGen;
+            }
+        }
         this.currentFrame = frameNumber;
         this.selectedObjectId = null;
         this.history = [];
@@ -760,12 +775,25 @@ class AnnotationCore {
                             }
                         }
                         if (st.dirtySnapshot) {
+                            const prevMines = (st.conflictSnapshot && Array.isArray(st.conflictSnapshot.previousMines))
+                                ? st.conflictSnapshot.previousMines.slice()
+                                : [];
+                            if (st.conflictSnapshot && st.conflictSnapshot.annotationsJson) {
+                                prevMines.push({
+                                    annotationsJson: st.conflictSnapshot.annotationsJson,
+                                    editGen: st.conflictSnapshot.editGen,
+                                    serverVersion: st.conflictSnapshot.serverVersion,
+                                    lastModifiedBy: st.conflictSnapshot.lastModifiedBy
+                                });
+                                if (prevMines.length > 10) prevMines.shift();
+                            }
                             st.conflictSnapshot = {
                                 frameNumber: saveFrame,
                                 annotationsJson: st.dirtySnapshot.annotationsJson,
                                 editGen: st.dirtySnapshot.editGen,
                                 serverVersion: curVer || st.version,
-                                lastModifiedBy: modBy
+                                lastModifiedBy: modBy,
+                                previousMines: prevMines
                             };
                             this._conflictSaves.set(saveFrame, st.conflictSnapshot);
                         }
