@@ -141,6 +141,9 @@ class ObbAnnotator {
 
     syncControlsWithSelected() {
         const obj = this.getSelectedObject();
+        const hasObb = Boolean(obj && obj.type === 'obb');
+        $('#obb-angle-slider').prop('disabled', !hasObb);
+        $('#obb-tools-panel button').prop('disabled', !hasObb);
         const slider = $('#obb-angle-slider');
         const badge = $('#obb-selected-angle-badge');
         const dims = $('#obb-dims-info');

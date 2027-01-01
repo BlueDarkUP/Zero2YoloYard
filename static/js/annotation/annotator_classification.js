@@ -38,38 +38,8 @@ class ClassificationAnnotator {
     }
 
     bindShortcuts() {
-        // Keyboard owned by labelVideo single dispatcher (digits/custom keys -> setClassification).
-        // Keeping a second listener here toggled tags twice and auto-advanced (missed labels).
-        return;
-        const self = this;
-        window.addEventListener('keydown', (e) => {
-            if ($(e.target).is('input, textarea')) return;
-
-            if (e.key === 'c' || e.key === 'C') {
-                self.clearClassification();
-                return;
-            }
-
-            const classes = self.getAvailableClasses();
-            if (!classes.length) return;
-
-            if (window.customKeybindings) {
-                for (const [cls, boundKey] of Object.entries(window.customKeybindings)) {
-                    if (e.key.toLowerCase() === boundKey.toLowerCase()) {
-                        self.setClassification(cls);
-                        return;
-                    }
-                }
-            }
-
-            const num = parseInt(e.key, 10);
-            if (num >= 1 && num <= 9) {
-                const targetClass = classes[num - 1];
-                if (targetClass) {
-                    self.setClassification(targetClass);
-                }
-            }
-        });
+        // Keyboard owned by labelVideo single dispatcher (digits/custom keys/C -> setClassification/clear).
+        // A second listener here toggled tags twice and auto-advanced (missed labels).
     }
 
     getAvailableClasses() {
@@ -157,10 +127,15 @@ class ClassificationAnnotator {
             `);
             container.append(chip);
         });
+        const q = ($('#classification-search').val() || '').toLowerCase();
+        if (q) {
+            $('#classification-tag-container .class-chip').each(function() {
+                $(this).toggle(String($(this).data('class-name')).toLowerCase().includes(q));
+            });
+        }
     }
 
     render(ctx, annotations) {
-        this.renderSidebarTags();
 
         const classifications = annotations.classifications || [];
         const isLabeled = classifications.length > 0;

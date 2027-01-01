@@ -31,7 +31,7 @@ class MultiShapeAnnotator {
                     this.deleteSelected();
                 }
             } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-                const toolKeys = { b: 'bbox', p: 'polygon', l: 'polyline', c: 'points', e: 'ellipse', '3': 'cuboid', v: 'select' };
+                const toolKeys = { b: 'bbox', p: 'polygon', l: 'polyline', c: 'points', e: 'ellipse', k: 'cuboid', v: 'select' };
                 const key = String(e.key || '').toLowerCase();
                 const targetTool = toolKeys[key];
                 if (targetTool) {

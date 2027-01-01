@@ -34,6 +34,8 @@ class AnnotationCore {
         this.maskOpacity = (s.canvas_mask_opacity !== undefined) ? s.canvas_mask_opacity : 0.35;
         this.zoomStep = (s.canvas_zoom_step !== undefined) ? parseFloat(s.canvas_zoom_step) : 1.15;
         this.showCrosshair = s.canvas_show_crosshair === true;
+        this.invertZoom = s.canvas_invert_zoom === true;
+        this.labelDisplayMode = s.canvas_label_display_mode || 'hover';
         this.historyLimit = s.canvas_history_limit || 50;
         this.currentMousePos = null;
         this._fetchSeq = 0;
@@ -201,7 +203,8 @@ class AnnotationCore {
             if (!e.deltaY) return;
             const step = this.zoomStep || 1.15;
             const mag = Math.min(3, Math.abs(e.deltaY) / 100) || 1;
-            const zoomFactor = e.deltaY < 0 ? Math.pow(step, mag) : Math.pow(1 / step, mag);
+            const zoomIn = this.invertZoom ? e.deltaY > 0 : e.deltaY < 0;
+            const zoomFactor = zoomIn ? Math.pow(step, mag) : Math.pow(1 / step, mag);
             const newZoom = Math.max(0.1, Math.min(15.0, this.zoom * zoomFactor));
 
             const rect = canvasContainer.getBoundingClientRect();
@@ -308,6 +311,61 @@ class AnnotationCore {
         };
     }
 
+
+    // Deterministic 12-color class palette (DS-T06) when no configured color.
+    classColorFor(label) {
+        const configured = (window.currentSettings && window.currentSettings.class_colors) || {};
+        if (label && configured[label]) return configured[label];
+        const palette = ['#38BDF8','#34D399','#FBBF24','#F472B6','#A78BFA','#FB923C','#2DD4BF','#60A5FA','#A3E635','#F87171','#E879F9','#FACC15'];
+        let h = 0; const str = String(label || '');
+        for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+        return palette[Math.abs(h) % 12];
+    }
+
+    labelVisible(isHovered, isSelected) {
+        if (this.labelDisplayMode === 'never') return false;
+        if (this.labelDisplayMode === 'always') return true;
+        return Boolean(isHovered || isSelected);
+    }
+
+    // Save five-state badge + global dirty flag (DS-S03 / BUG-08).
+    _syncSaveBadge() {
+        let anyDirty = false;
+        let worst = 'clean';
+        const rank = { clean: 0, dirty: 1, queued: 2, saving: 2, failed: 3, conflict: 4 };
+        if (this._frameStates) {
+            this._frameStates.forEach(st => {
+                let state = st.status || 'clean';
+                if (st.conflictSnapshot) state = 'conflict';
+                if (state !== 'clean') anyDirty = true;
+                if ((rank[state] || 0) > (rank[worst] || 0)) worst = state;
+            });
+        }
+        const cur = this._getFrameState(this.currentFrame);
+        const memDirty = Boolean(cur.loaded && this._loadedAnnotationsJson &&
+            this._canvasFrame === this.currentFrame &&
+            !this._annotationsEqualToJson(this._loadedAnnotationsJson));
+        if (memDirty) { anyDirty = true; if (worst === 'clean') worst = 'dirty'; }
+        window.__z2yDirty = anyDirty;
+        const badge = document.getElementById('save-state-badge');
+        if (!badge) return;
+        const ver = cur.version || this.currentVersion;
+        const map = {
+            clean: ['badge-success', 'Saved' + (ver ? ' v' + ver : '')],
+            dirty: ['badge-warning', 'Unsaved'],
+            queued: ['badge-info', 'Saving...'],
+            saving: ['badge-info', 'Saving...'],
+            failed: ['badge-danger', 'Save Failed'],
+            conflict: ['badge-danger', 'Conflict' + (ver ? ' v' + ver : '')]
+        };
+        const m = map[worst] || map.clean;
+        const cls = 'badge ' + m[0] + ' ml-2';
+        if (badge.className !== cls) badge.className = cls;
+        if (badge.textContent !== m[1]) badge.textContent = m[1];
+        const saveBtn = document.getElementById('save-bboxes');
+        if (saveBtn) saveBtn.disabled = (worst === 'saving' || worst === 'queued');
+    }
+
     loadFrame(frameNumber, imageUrl) {
         const prevFrame = this.currentFrame;
         if (prevFrame !== undefined && prevFrame !== null && this._canvasFrame === prevFrame) {
@@ -331,8 +389,7 @@ class AnnotationCore {
             ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
             ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
         }
-        const badge = document.getElementById('save-state-badge');
-        if (badge) { badge.textContent = 'Loading...'; badge.className = 'badge badge-secondary ml-2'; }
+        this._syncSaveBadge();
         this.selectedObjectId = null;
         this.history = [];
         this.historyIndex = -1;
@@ -359,6 +416,7 @@ class AnnotationCore {
             this.render();
         }
         this._updateConflictUI();
+        this._syncSaveBadge();
         this.fetchAnnotations();
     }
 
@@ -621,6 +679,7 @@ class AnnotationCore {
         };
         st.dirtySnapshot = snapshot;
         st.status = 'queued';
+        this._syncSaveBadge();
         st.lastError = null;
         if (!this._saveQueue) this._saveQueue = new Set();
         if (!this._pendingSaves) this._pendingSaves = new Map();
@@ -1235,6 +1294,7 @@ class AnnotationCore {
     }
 
     render() {
+        this._syncSaveBadge();
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         this.ctx.save();
 

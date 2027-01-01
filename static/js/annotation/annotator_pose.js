@@ -997,7 +997,7 @@ class PoseAnnotator {
             ctx.restore();
         }
 
-        this.updateSidebarList();
+        /* sidebar refreshed on data/selection/frame change, not per render (BUG-10) */
     }
 
     // ============================================================

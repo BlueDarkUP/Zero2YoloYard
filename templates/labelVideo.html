@@ -4066,6 +4066,12 @@
                         } else { showToast("Select box to repeat.", 3000); }
                         break;
                     case "s": e.preventDefault(); $("#save-bboxes").click(); break;
+                    case "c":
+                        if ("{{ video_entity.annotation_type }}" === 'classification' && window.annotationCore && window.annotationCore.annotator && typeof window.annotationCore.annotator.clearClassification === 'function') {
+                            e.preventDefault();
+                            window.annotationCore.annotator.clearClassification();
+                        }
+                        break;
                     case "a":
                         if (e.shiftKey) break;
                         e.preventDefault();

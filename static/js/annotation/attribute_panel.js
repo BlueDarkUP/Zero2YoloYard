@@ -62,6 +62,7 @@
             const wrap = $('<div class="custom-control custom-switch"></div>');
             input = $('<input type="checkbox" class="custom-control-input">')
                 .attr('id', 'attr-' + name.replace(/[^a-zA-Z0-9_-]/g, '_') + '-' + Math.random().toString(36).slice(2, 6));
+            input.prop('checked', !!value);
             const lab2 = $('<label class="custom-control-label small"></label>').attr('for', input.attr('id')).text('enabled');
             wrap.append(input).append(lab2);
             group.append(wrap);
