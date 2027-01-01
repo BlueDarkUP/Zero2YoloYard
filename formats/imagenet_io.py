@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .base import (
     BaseFormatExporter,
@@ -153,18 +153,45 @@ class ImageNetTxtImporter(BaseImporter):
                             metadata={"txt_path": txt_path, "image_count": len(frames)})
 
 
-def _frame_class(frame: Dict[str, Any]) -> Optional[str]:
+def _frame_class(frame: Dict[str, Any]) -> Tuple[Optional[str], bool, bool]:
+    """(class, multilabel_truncated, multilabel_skipped) for a frame.
+
+    ImageNet folder/TXT carries exactly one class per image, so a
+    multi-label frame is exported under its first classification and
+    the rest are dropped -- the caller counts that truncation and
+    warns instead of losing labels silently.  With no classification
+    and several distinct object labels there is no single class to
+    pick; the frame is skipped, likewise counted for a warning.
+    """
     from annotation_model import AnnotationData
     ann = frame.get("annotations")
     if isinstance(ann, dict):
         ann = AnnotationData.from_dict(ann)
     if isinstance(ann, AnnotationData):
-        if ann.classifications:
-            return ann.classifications[0]
+        classifications = [c for c in ann.classifications if c]
+        if classifications:
+            return classifications[0], len(classifications) > 1, False
         labels = [o.label for o in ann.objects if o.label]
         if len(set(labels)) == 1:
-            return labels[0]
-    return None
+            return labels[0], False, False
+        if len(set(labels)) > 1:
+            return None, False, True
+    return None, False, False
+
+
+def _warn_multilabel(exporter: Any, truncated: int, skipped: int,
+                     format_name: str) -> None:
+    if truncated > 0:
+        exporter.last_warnings.append(
+            f"{truncated} multi-label frame(s) exported under only "
+            f"their first label during {format_name} export; other "
+            f"labels were dropped.")
+    if skipped > 0:
+        exporter.last_warnings.append(
+            f"Skipped {skipped} multi-label frame(s) during "
+            f"{format_name} export: multiple distinct object labels "
+            f"and no classification label, so no single class could "
+            f"be chosen.")
 
 
 def _safe_path_segment(name: str, fallback: str = "unknown") -> str:
@@ -197,8 +224,12 @@ class ImageNetExporter(BaseFormatExporter):
         label_pairs = []
         allocators: Dict[str, UniqueNameAllocator] = {}
         media_copied = 0
+        multilabel_truncated = 0
+        multilabel_skipped = 0
         for idx, frame_info in enumerate(frames_data):
-            cls = _frame_class(frame_info)
+            cls, truncated, skipped = _frame_class(frame_info)
+            multilabel_truncated += truncated
+            multilabel_skipped += skipped
             if not cls:
                 continue
             safe_cls = _safe_path_segment(cls)
@@ -231,6 +262,8 @@ class ImageNetExporter(BaseFormatExporter):
             else:
                 note_missing_source_image(self, frame_info,
                                           f"{safe_cls}/")
+        _warn_multilabel(self, multilabel_truncated,
+                         multilabel_skipped, "ImageNet")
         warn_label_rename_collisions(self, label_pairs, "ImageNet")
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
@@ -258,8 +291,12 @@ class ImageNetTxtExporter(BaseFormatExporter):
         lines = []
         classes = []
         label_pairs = []
+        multilabel_truncated = 0
+        multilabel_skipped = 0
         for idx, frame_info in enumerate(frames_data):
-            cls = _frame_class(frame_info)
+            cls, truncated, skipped = _frame_class(frame_info)
+            multilabel_truncated += truncated
+            multilabel_skipped += skipped
             if not cls:
                 continue
             # labels.txt is "path class" split on whitespace by the
@@ -294,6 +331,8 @@ class ImageNetTxtExporter(BaseFormatExporter):
             elif save_media:
                 note_missing_source_image(self, frame_info, rel)
             lines.append(f"{rel} {cls}")
+        _warn_multilabel(self, multilabel_truncated,
+                         multilabel_skipped, "ImageNet TXT")
         warn_label_rename_collisions(self, label_pairs, "ImageNet TXT")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))

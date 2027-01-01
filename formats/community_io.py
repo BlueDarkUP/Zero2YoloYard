@@ -628,6 +628,21 @@ class Z2YYJsonImporter(BaseImporter):
                             metadata={"json_path": json_path, "frame_count": len(frames)})
 
 
+def _clean_z2yy_value(value: Any, exporter: Any, name: str) -> Any:
+    """Copy ``value`` without non-finite floats, warning once per name.
+
+    clean_numeric_attributes is dict-shaped (attribute name -> value);
+    a dict is cleaned directly so warnings name the actual attribute /
+    schema class, anything else (a schema list, a mutated non-dict
+    attributes field) is wrapped under ``name`` so nested inf/nan is
+    still replaced with null instead of reaching the JSON writer.
+    """
+    if isinstance(value, dict):
+        return clean_numeric_attributes(value, exporter, "Z2YY JSON")
+    return clean_numeric_attributes(
+        {name: value}, exporter, "Z2YY JSON").get(name)
+
+
 class Z2YYJsonExporter(BaseFormatExporter):
     key = "z2yy_json"
     display_name = "Z2YY Native JSON (full fidelity)"
@@ -646,7 +661,12 @@ class Z2YYJsonExporter(BaseFormatExporter):
             "version": 1,
             "name": options.get("name") or "z2yy_export",
             "classes": class_list,
-            "attribute_schemas": options.get("attribute_schemas") or {},
+            # Schemas are free-form (a spec default_value can carry
+            # inf/nan); clean a copy so the caller's options are not
+            # mutated and no Infinity/NaN token reaches the file.
+            "attribute_schemas": _clean_z2yy_value(
+                options.get("attribute_schemas") or {}, self,
+                "attribute_schemas"),
             "frames": [],
         }
         from .base import is_multi_video
@@ -685,6 +705,20 @@ class Z2YYJsonExporter(BaseFormatExporter):
                 note_missing_source_image(self, frame_info)
             frame_width, frame_height = exported_image_size(
                 frame_info, image_path)
+            # to_dict shares the attribute dicts with the live
+            # annotation; replace them on the copy with cleaned ones
+            # (object attributes and frame_attributes, the latter
+            # under "attributes") so non-finite values are dropped /
+            # nulled with a warning, never written as Infinity/NaN,
+            # and the source annotation is not mutated.
+            ann_dict = ann.to_dict()
+            for obj_dict in ann_dict.get("objects") or []:
+                if isinstance(obj_dict, dict) and obj_dict.get("attributes"):
+                    obj_dict["attributes"] = _clean_z2yy_value(
+                        obj_dict["attributes"], self, "attributes")
+            if ann_dict.get("attributes"):
+                ann_dict["attributes"] = _clean_z2yy_value(
+                    ann_dict["attributes"], self, "attributes")
             payload["frames"].append({
                 "frame_number": idx if multi else frame_number,
                 "source_frame_number": frame_number,
@@ -692,10 +726,17 @@ class Z2YYJsonExporter(BaseFormatExporter):
                 "width": frame_width,
                 "height": frame_height,
                 "image": image_name,
-                "annotations": ann.to_dict(),
+                "annotations": ann_dict,
             })
+        # allow_nan=False: attributes / frame_attributes / schemas are
+        # cleaned above; anything else non-finite (coordinates, score)
+        # must fail loudly here rather than write invalid
+        # Infinity/NaN JSON.  Serialize first so a failure does not
+        # truncate a previous export.
+        text = json.dumps(payload, indent=2, ensure_ascii=False,
+                          allow_nan=False)
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, ensure_ascii=False)
+            fh.write(text)
         flush_missing_source_image_warnings(
             self, "Z2YY JSON",
             detail="frames were exported without an image reference")

@@ -367,19 +367,28 @@ def warn_label_rename_collisions(exporter: Any, pairs: Any,
     rename such as 'big ship' -> 'big_ship' is lossy on its own; when
     another class already is 'big_ship' the two classes silently merge
     into one in the exported dataset, which must be explicit.
+    Grouping is case-insensitive: 'Cat' and 'cat' need no rename, yet
+    their ImageNet class folders still merge on case-insensitive
+    filesystems (and in case-insensitive tooling), so that pair must
+    warn too -- mirroring warn_class_folder_collisions.
     """
-    groups: Dict[str, List[str]] = {}
+    groups: Dict[str, Tuple[List[str], List[str]]] = {}
     for original, safe in pairs:
-        originals = groups.setdefault(str(safe), [])
-        if str(original) not in originals:
-            originals.append(str(original))
-    for safe, originals in groups.items():
+        entry = groups.setdefault(str(safe).casefold(), ([], []))
+        if str(original) not in entry[0]:
+            entry[0].append(str(original))
+        if str(safe) not in entry[1]:
+            entry[1].append(str(safe))
+    for originals, safes in groups.values():
         if len(originals) > 1:
+            shown = safes[0] if len(safes) == 1 else safes
             _append_warning(
                 exporter,
-                f"Class labels {originals!r} all export as {safe!r} in "
+                f"Class labels {originals!r} all export as {shown!r} in "
                 f"{format_name}; they are merged into a single class "
-                f"in the exported dataset.")
+                f"in the exported dataset (comparison is "
+                f"case-insensitive, as on case-insensitive "
+                f"filesystems).")
 
 
 def _warn_numeric_fallback(exporter: Any, field: str, default: Any,

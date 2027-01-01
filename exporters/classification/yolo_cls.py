@@ -59,6 +59,12 @@ class YoloClassificationExporter(BaseExporter):
 
         export_opts = options.get("export_options") or {}
         include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
+        # Same drop accounting as folder_classification: unlabeled
+        # frames, multi-label truncation ('first') and multi-label
+        # skips ('skip') must warn, not silently lose labels/frames.
+        skipped_unlabeled = 0
+        multilabel_truncated = 0
+        multilabel_skipped = 0
 
         for split_name, split_frames in splits:
             split_dir = os.path.join(export_dir, split_name)
@@ -83,6 +89,7 @@ class YoloClassificationExporter(BaseExporter):
                     if include_unlabeled:
                         copy_export_image(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
                     else:
+                        skipped_unlabeled += 1
                         continue
                 elif len(tags) == 1:
                     target_cls = _sanitize_class_name(tags[0])
@@ -93,6 +100,7 @@ class YoloClassificationExporter(BaseExporter):
                 else:
                     # Multi-label (>1 tags)
                     if multilabel_strategy == "first":
+                        multilabel_truncated += 1
                         target_cls = _sanitize_class_name(tags[0])
                         folder_pairs.append((tags[0], target_cls))
                         target_dir = os.path.join(split_dir, target_cls)
@@ -101,13 +109,18 @@ class YoloClassificationExporter(BaseExporter):
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
                         composite_cls = "+".join(_sanitize_class_name(t) for t in sorted_tags)
-                        folder_pairs.append(("+".join(sorted_tags) + " (composite)",
+                        # repr, not "+".join: ['a+b', 'c'] and
+                        # ['a', 'b+c'] both join to 'a+b+c', so a joined
+                        # original would look identical to the collision
+                        # check and the merge would stay silent.
+                        folder_pairs.append((f"{sorted_tags!r} (composite)",
                                              composite_cls))
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
                         copy_export_image(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "skip":
                         # Skip image with multiple labels entirely
+                        multilabel_skipped += 1
                         continue
                     elif multilabel_strategy == "duplicate":
                         # Legacy behavior: copy into each label directory
@@ -122,6 +135,18 @@ class YoloClassificationExporter(BaseExporter):
         flush_missing_source_image_warnings(
             self, "YOLO classification",
             detail="no image was copied (frame skipped)")
+        if skipped_unlabeled > 0:
+            self.last_warnings.append(
+                f"Skipped {skipped_unlabeled} unlabeled frame(s) during YOLO classification export "
+                "(include_unlabeled is off).")
+        if multilabel_truncated > 0:
+            self.last_warnings.append(
+                f"{multilabel_truncated} multi-label frame(s) exported under only their first label "
+                "during YOLO classification export (multilabel_strategy='first'); other labels were dropped.")
+        if multilabel_skipped > 0:
+            self.last_warnings.append(
+                f"Skipped {multilabel_skipped} multi-label frame(s) during YOLO classification export "
+                "(multilabel_strategy='skip').")
         warn_class_folder_collisions(self, folder_pairs,
                                      "YOLO classification")
         # Only remove completely empty split directories; keep all class subdirs inside

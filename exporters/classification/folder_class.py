@@ -123,7 +123,11 @@ class FolderClassificationExporter(BaseExporter):
                         composite_cls = "+".join(
                             _target_cls(t, record_folder=False)
                             for t in sorted_tags)
-                        folder_pairs.append(("+".join(sorted_tags) + " (composite)",
+                        # repr, not "+".join: ['a+b', 'c'] and
+                        # ['a', 'b+c'] both join to 'a+b+c', so a joined
+                        # original would look identical to the collision
+                        # check and the merge would stay silent.
+                        folder_pairs.append((f"{sorted_tags!r} (composite)",
                                              composite_cls))
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
