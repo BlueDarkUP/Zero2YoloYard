@@ -17,6 +17,9 @@ from annotation_model import (
     AnnotationData,
     AnnotationObject,
     DEFAULT_ATTRIBUTE_SCHEMA,
+    cuboid_center,
+    cuboid_dimensions,
+    cuboid_rotation_y,
     ellipse_from_points,
     normalize_attribute_schema,
 )
@@ -42,12 +45,25 @@ def _object_signature(obj: AnnotationObject) -> Tuple[Any, ...]:
     def _rnd_pts(pts):
         return tuple((round(float(p[0]), 2), round(float(p[1]), 2)) for p in (pts or []) if isinstance(p, (list, tuple)) and len(p) >= 2)
     bbox = tuple(round(float(v), 2) for v in obj.bbox) if obj.bbox else ()
-    ell = tuple(round(float(obj.ellipse.get(k, 0)), 2) for k in ("cx", "cy", "rx", "ry", "rotation")) if isinstance(obj.ellipse, dict) else ()
+    def _safe_round(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        return round(number, 2) if math.isfinite(number) else 0.0
+    ell = tuple(_safe_round(obj.ellipse.get(k, 0)) for k in ("cx", "cy", "rx", "ry", "rotation")) if isinstance(obj.ellipse, dict) else ()
     cub = ()
     if isinstance(obj.cuboid, dict):
-        c_pts = obj.cuboid.get("center") or ()
-        d_pts = obj.cuboid.get("dimensions") or ()
-        cub = (tuple(round(float(v), 2) for v in c_pts), tuple(round(float(v), 2) for v in d_pts), round(float(obj.cuboid.get("rotation_y", 0) or 0), 2))
+        # Canonical readers only: a retained malformed center/
+        # dimensions/rotation_y (tolerated when 8 projected points
+        # carry the geometry) must not crash merge deduplication.
+        center = cuboid_center(obj.cuboid) or ()
+        dims = cuboid_dimensions(obj.cuboid) or ()
+        if dims and not all(math.isfinite(v) for v in dims):
+            dims = ()
+        cub = (tuple(_safe_round(v) for v in center),
+               tuple(_safe_round(v) for v in dims),
+               _safe_round(cuboid_rotation_y(obj.cuboid) or 0))
     return (obj.type, obj.label, bbox, _rnd_pts(obj.points), ell, cub)
 
 

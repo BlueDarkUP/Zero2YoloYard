@@ -13,6 +13,8 @@ from .base import (
     BaseImporter,
     copy_image_as,
     exported_image_size,
+    finite_float,
+    finite_int,
     flush_missing_source_image_warnings,
     note_missing_source_image,
     warn_locked_image_format,
@@ -118,12 +120,19 @@ class MotImporter(BaseImporter):
                 source_frame = int(float(parts[0]))
                 track_id = int(float(parts[1]))
                 x, y, w, h = (float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]))
-            except (TypeError, ValueError):
+                confidence = float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-1") else 1.0
+                class_id = int(float(parts[7])) if len(parts) > 7 and parts[7] not in ("", "-1") else 0
+                visibility = float(parts[8]) if len(parts) > 8 and parts[8] != "" else 1.0
+            except (TypeError, ValueError, OverflowError):
                 continue
+            import math
+            if not all(math.isfinite(v) for v in (x, y, w, h)):
+                continue
+            if not math.isfinite(confidence):
+                confidence = 1.0
+            if not math.isfinite(visibility):
+                visibility = 1.0
             frame_number = source_frame + frame_offset
-            confidence = float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-1") else 1.0
-            class_id = int(float(parts[7])) if len(parts) > 7 and parts[7] not in ("", "-1") else 0
-            visibility = float(parts[8]) if len(parts) > 8 and parts[8] != "" else 1.0
             if class_map:
                 label = class_map.get(class_id) or options.get("class_name") or default_label
             elif class_id > 0:
@@ -243,6 +252,14 @@ class MotExporter(BaseFormatExporter):
                 if not bbox:
                     continue
                 x1, y1, x2, y2 = bbox
+                import math
+                if not all(math.isfinite(float(v))
+                           for v in (x1, y1, x2, y2)):
+                    warning = ("Skipped object(s) with non-finite bbox "
+                               "coordinates during MOTChallenge export.")
+                    if warning not in self.last_warnings:
+                        self.last_warnings.append(warning)
+                    continue
                 track_id = obj.track_id
                 if track_id is None:
                     try:
@@ -250,11 +267,21 @@ class MotExporter(BaseFormatExporter):
                     except (TypeError, ValueError):
                         track_id = oi + 1
                 class_id = class_index.get(obj.label, 0)
-                conf = obj.score if obj.score is not None else 1.0
-                visibility = (obj.attributes or {}).get("visibility", 1.0)
-                rows.append((out_frame_num + 1, int(track_id), x1, y1,
+                # Numeric attributes may carry inf/nan as floats or as
+                # strings ('inf', '1e999'); fall back to the defaults
+                # with a warning instead of writing inf/nan tokens
+                # (or crashing on int(inf) for track_id).
+                conf = finite_float(obj.score, 1.0, self, "score",
+                                    "MOTChallenge")
+                visibility = finite_float(
+                    (obj.attributes or {}).get("visibility", 1.0), 1.0,
+                    self, "visibility", "MOTChallenge")
+                rows.append((out_frame_num + 1,
+                             finite_int(track_id, oi + 1, self,
+                                        "track_id", "MOTChallenge"),
+                             x1, y1,
                              float(x2) - float(x1), float(y2) - float(y1),
-                             float(conf), class_id, float(visibility)))
+                             conf, class_id, visibility))
             if save_media:
                 image_path = frame_info.get("image_path")
                 if not image_path:

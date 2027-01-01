@@ -7,7 +7,12 @@ import random
 import traceback
 import numpy as np
 from multiprocessing import Pool, cpu_count
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (
+    BaseExporter, partition_dataset_frames, export_image_extension,
+    copy_export_image, write_export_image, missing_source_result,
+    unreadable_source_result, note_worker_skip,
+    flush_worker_skip_warnings,
+)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject, obb_to_normalized_yolo
 from ..detection.yolo_detect import build_augmentation_pipeline_for_keypoints
@@ -39,7 +44,7 @@ def process_obb_frame_worker(args):
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
-            return None
+            return missing_source_result(frame_info)
 
         dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         txt_filename = f"{base_filename}.txt"
@@ -48,7 +53,7 @@ def process_obb_frame_worker(args):
         image_bgr = cv2.imread(src_img_path)
         if image_bgr is None:
             logging.warning(f"Failed to read image at {src_img_path}")
-            return None
+            return unreadable_source_result(frame_info)
 
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         im_h, im_w = image_rgb.shape[:2]
@@ -172,6 +177,7 @@ class YoloObbExporter(BaseExporter):
         Labels format: class_idx x1 y1 x2 y2 x3 y3 x4 y4 (normalized to [0, 1])
         """
         logging.info(f"Starting YOLO-OBB dataset export to: {export_dir}")
+        self.last_warnings = []
         dataset_uuid = options.get("dataset_uuid")
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
@@ -236,10 +242,13 @@ class YoloObbExporter(BaseExporter):
         else:
             results = [process_obb_frame_worker(t) for t in all_tasks]
 
-        processed_count = sum(1 for r in results if r is not None)
-        total_obb_written = sum(r[0] for r in results if isinstance(r, tuple) and r[0] > 0)
-        skipped_invalid_total = sum(r[1] for r in results if isinstance(r, tuple) and r[1] > 0)
-        self.last_warnings = []
+        skipped_seen = set()
+        ok_results = [r for r in results
+                      if not note_worker_skip(self, r, skipped_seen)]
+        flush_worker_skip_warnings(self, "YOLO-OBB")
+        processed_count = sum(1 for r in ok_results if r is not None)
+        total_obb_written = sum(r[0] for r in ok_results if isinstance(r, tuple) and r[0] > 0)
+        skipped_invalid_total = sum(r[1] for r in ok_results if isinstance(r, tuple) and r[1] > 0)
         if skipped_invalid_total > 0:
             self.last_warnings.append(
                 f"Skipped {skipped_invalid_total} incomplete/malformed OBB object(s) during YOLO-OBB export."

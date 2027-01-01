@@ -86,9 +86,87 @@ def note_missing_source_image(exporter, frame_info, reference=None):
     _note(exporter, frame_info, reference)
 
 
-def flush_missing_source_image_warnings(exporter, format_name):
+def flush_missing_source_image_warnings(exporter, format_name,
+                                        detail=None):
     from formats.base import flush_missing_source_image_warnings as _flush
-    _flush(exporter, format_name)
+    if detail is None:
+        _flush(exporter, format_name)
+    else:
+        _flush(exporter, format_name, detail=detail)
+
+
+# Worker-pool exporters (YOLO detect/seg/semantic/OBB) run per-frame
+# work in other processes, so a missing/unreadable source image cannot
+# call note_missing_source_image directly: the worker returns one of
+# these sentinels and the exporter aggregates them into last_warnings
+# instead of silently skipping the frame.
+MISSING_SOURCE_RESULT = "__z2yy_missing_source__"
+UNREADABLE_SOURCE_RESULT = "__z2yy_unreadable_source__"
+
+
+def missing_source_result(frame_info):
+    return (MISSING_SOURCE_RESULT, frame_info.get("frame_number"),
+            frame_info.get("video_uuid"))
+
+
+def unreadable_source_result(frame_info):
+    return (UNREADABLE_SOURCE_RESULT, frame_info.get("frame_number"),
+            frame_info.get("video_uuid"))
+
+
+def note_worker_skip(exporter, result, seen) -> bool:
+    """Aggregate a worker skip sentinel; True when result was one.
+
+    ``seen`` dedupes augmented copies of the same source frame so the
+    warning counts frames, not tasks.
+    """
+    if not (isinstance(result, tuple) and len(result) == 3
+            and result[0] in (MISSING_SOURCE_RESULT,
+                              UNREADABLE_SOURCE_RESULT)):
+        return False
+    kind, frame_number, video_uuid = result
+    key = (kind, video_uuid, frame_number)
+    if key in seen:
+        return True
+    seen.add(key)
+    frame_info = {"frame_number": frame_number,
+                  "video_uuid": video_uuid}
+    if kind == MISSING_SOURCE_RESULT:
+        note_missing_source_image(exporter, frame_info)
+    else:
+        warnings = getattr(exporter, "last_warnings", None)
+        if warnings is None:
+            warnings = exporter.last_warnings = []
+        state = getattr(exporter, "_unreadable_source_state", None)
+        if state is None or state[0] is not warnings:
+            state = [warnings, []]
+            exporter._unreadable_source_state = state
+        label = f"frame {frame_number}"
+        if video_uuid:
+            label += f" (video {str(video_uuid)[:8]})"
+        state[1].append(label)
+    return True
+
+
+def flush_worker_skip_warnings(exporter, format_name):
+    """Emit aggregated missing/unreadable-source warnings."""
+    from formats.base import flush_missing_source_image_warnings as _flush
+    _flush(exporter, format_name,
+           detail="no image or label was written (frame skipped)")
+    warnings = getattr(exporter, "last_warnings", None)
+    state = getattr(exporter, "_unreadable_source_state", None)
+    if warnings is None or state is None or state[0] is not warnings \
+            or not state[1]:
+        return
+    entries = state[1]
+    state[1] = []
+    shown = "; ".join(entries[:5])
+    if len(entries) > 5:
+        shown += f"; and {len(entries) - 5} more"
+    warnings.append(
+        f"Source image could not be read for {len(entries)} frame(s) "
+        f"during {format_name} export; no image or label was written "
+        f"(frame skipped) for: {shown}.")
 
 
 def exported_frame_size(frame_info, image_path=None):

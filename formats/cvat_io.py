@@ -27,8 +27,11 @@ from .base import (
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
+    clean_numeric_attributes,
     copy_image_as,
     exported_image_size,
+    finite_float,
+    finite_int,
     flush_missing_source_image_warnings,
     frame_image_name,
     note_missing_source_image,
@@ -547,8 +550,10 @@ def _safe_attr_value(value: Any) -> str:
     return str(value)
 
 
-def _serialize_attributes(parent: ET.Element, attrs: Dict[str, Any]):
-    for name, value in (attrs or {}).items():
+def _serialize_attributes(parent: ET.Element, attrs: Dict[str, Any],
+                          exporter=None):
+    for name, value in clean_numeric_attributes(
+            attrs, exporter, "CVAT XML").items():
         if value is None:
             continue
         child = ET.SubElement(parent, "attribute", {"name": str(name)})
@@ -556,15 +561,18 @@ def _serialize_attributes(parent: ET.Element, attrs: Dict[str, Any]):
 
 
 def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]] = None,
-                           include_frame: Optional[int] = None) -> Optional[ET.Element]:
+                           include_frame: Optional[int] = None,
+                           exporter=None) -> Optional[ET.Element]:
     tag = TYPE_TO_TAG.get(obj.type)
     if not tag:
         return None
     common = {
         "label": str(obj.label),
         "occluded": "1" if obj.occluded else "0",
-        "z_order": str(int(obj.z_order or 0)),
-        "group_id": str(int(obj.group or 0)),
+        "z_order": str(finite_int(obj.z_order or 0, 0, exporter,
+                                  "z_order", "CVAT XML")),
+        "group_id": str(finite_int(obj.group or 0, 0, exporter,
+                                   "group", "CVAT XML")),
         "source": obj.source or "manual",
     }
     if include_frame is not None:
@@ -572,7 +580,11 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
     if obj.outside:
         common["outside"] = "1"
     if obj.score is not None:
-        common["score"] = f"{float(obj.score):.4f}"
+        score = finite_float(obj.score, float("nan"), exporter,
+                             "score", "CVAT XML",
+                             warn_default="(omitted)")
+        if math.isfinite(score):
+            common["score"] = f"{score:.4f}"
     elem = ET.Element(tag, common)
     if tag == "box":
         if not obj.bbox:
@@ -588,7 +600,7 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
             "cy": f"{float(obj.ellipse.get('cy', 0)):.2f}",
             "rx": f"{abs(float(obj.ellipse.get('rx', 0))):.2f}",
             "ry": f"{abs(float(obj.ellipse.get('ry', 0))):.2f}",
-            "rotation": f"{float(obj.ellipse.get('rotation', obj.rotation or 0)):.2f}",
+            "rotation": f"{finite_float(obj.ellipse.get('rotation', obj.rotation or 0), 0.0, exporter, 'rotation', 'CVAT XML'):.2f}",
         })
     elif tag == "cuboid":
         pts = obj.points if obj.points and len(obj.points) >= 8 else []
@@ -618,7 +630,7 @@ def _object_to_xml_element(obj: AnnotationObject, attrs: Optional[Dict[str, Any]
     merged_attrs = dict(obj.attributes or {})
     if attrs:
         merged_attrs = {**attrs, **merged_attrs}
-    _serialize_attributes(elem, merged_attrs)
+    _serialize_attributes(elem, merged_attrs, exporter)
     return elem
 
 
@@ -638,6 +650,32 @@ def _unique_frame_ids(frames_data: List[Dict[str, Any]],
     if multi_video or had_duplicates:
         return list(range(len(frames_data))), had_duplicates
     return numbers, False
+
+
+def _copy_video_media(exporter, frames_data, images_dir, options,
+                      multi_video: bool) -> int:
+    """Copy frame media for CVAT video mode when save_media is on.
+
+    Video-mode annotations reference frames by id, not by filename,
+    but save_media=True must not silently produce an export without
+    the media the user asked to include: frames land in images/
+    under the same unique names image mode would use, and missing
+    sources aggregate into the usual missing-source warning.
+    """
+    allocator = UniqueNameAllocator()
+    copied = 0
+    for idx, frame_info in enumerate(frames_data):
+        image_path = _frame_path(frame_info)
+        _stem, name = frame_image_name(
+            allocator, frame_info, idx, multi_video=multi_video,
+            image_path=image_path, save_media=True,
+            options=options, use_source_stem=True)
+        if image_path and os.path.exists(image_path):
+            copy_image_as(image_path, os.path.join(images_dir, name))
+            copied += 1
+        else:
+            note_missing_source_image(exporter, frame_info, name)
+    return copied
 
 
 class CvatXmlExporter(BaseFormatExporter):
@@ -716,6 +754,9 @@ class CvatXmlExporter(BaseFormatExporter):
 
         media_copied = 0
         if video_mode:
+            if save_media:
+                media_copied = _copy_video_media(
+                    self, frames_data, images_dir, options, multi)
             tracks: Dict[Any, ET.Element] = {}
             # Output track ids must be unique per exported track: the
             # first track claiming a source track_id keeps it, a
@@ -752,16 +793,17 @@ class CvatXmlExporter(BaseFormatExporter):
                         try:
                             preferred = int(obj.track_id) \
                                 if obj.track_id is not None else None
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError, OverflowError):
                             preferred = None
                         track_id = allocate_track_id(preferred)
                         track = ET.SubElement(root, "track", {
                             "id": str(track_id), "label": str(obj.label),
-                            "group_id": str(int(obj.group or 0)), "source": obj.source or "manual",
+                            "group_id": str(finite_int(obj.group or 0, 0, self, "group", "CVAT XML")), "source": obj.source or "manual",
                         })
-                        _serialize_attributes(track, obj.attributes)
+                        _serialize_attributes(track, obj.attributes, self)
                         tracks[track_key] = track
-                    shape_elem = _object_to_xml_element(obj, include_frame=out_frame_id)
+                    shape_elem = _object_to_xml_element(
+                        obj, include_frame=out_frame_id, exporter=self)
                     if shape_elem is not None:
                         track.append(shape_elem)
                     else:
@@ -791,7 +833,7 @@ class CvatXmlExporter(BaseFormatExporter):
                 elif save_media:
                     note_missing_source_image(self, frame_info, name)
                 for obj in _objects(frame_info):
-                    elem = _object_to_xml_element(obj)
+                    elem = _object_to_xml_element(obj, exporter=self)
                     if elem is not None:
                         image_elem.append(elem)
                     else:
@@ -827,7 +869,7 @@ class CvatJsonExporter(BaseFormatExporter):
         schemas = options.get("attribute_schemas") or {}
         save_media = bool(options.get("save_media", True))
         images_dir = os.path.join(export_dir, "images")
-        if save_media and not video_mode:
+        if save_media:
             os.makedirs(images_dir, exist_ok=True)
         from .base import is_multi_video
         multi = is_multi_video(frames_data)
@@ -866,6 +908,9 @@ class CvatJsonExporter(BaseFormatExporter):
         }
         media_copied = 0
         if video_mode:
+            if save_media:
+                media_copied = _copy_video_media(
+                    self, frames_data, images_dir, options, multi)
             tracks: Dict[Any, Dict[str, Any]] = {}
             for idx, frame_info in enumerate(frames_data):
                 out_frame_id = frame_ids[idx]
@@ -878,11 +923,11 @@ class CvatJsonExporter(BaseFormatExporter):
                     track = tracks.get(key)
                     if track is None:
                         track = {"id": len(tracks) + 1, "label": obj.label,
-                                 "group": int(obj.group or 0),
-                                 "attributes": dict(obj.attributes or {}),
+                                 "group": finite_int(obj.group or 0, 0, self, "group", "CVAT JSON"),
+                                 "attributes": clean_numeric_attributes(obj.attributes, self, "CVAT JSON"),
                                  "shapes": []}
                         tracks[key] = track
-                    shape = _object_to_json(obj)
+                    shape = _object_to_json(obj, self)
                     if shape is not None:
                         shape["frame"] = out_frame_id
                         # The exported track id, not the source one:
@@ -915,7 +960,7 @@ class CvatJsonExporter(BaseFormatExporter):
                     "width": width, "height": height,
                 })
                 for obj in _objects(frame_info):
-                    shape = _object_to_json(obj)
+                    shape = _object_to_json(obj, self)
                     if shape is not None:
                         shape["frame"] = out_frame_id
                         payload["shapes"].append(shape)
@@ -936,7 +981,27 @@ class CvatJsonExporter(BaseFormatExporter):
         warn_invalid_image_format(self, options, media_copied)
 
 
-def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
+def _clean_non_finite_deep(value: Any, exporter, field: str) -> Any:
+    """Replace non-finite floats nested in a payload with 0.0 + warning.
+
+    A retained malformed cuboid (bad dimensions next to 8 projected
+    points) can still carry inf/nan into the JSON payload, where it
+    would serialize as invalid ``Infinity``/``NaN`` tokens.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        finite_float(value, 0.0, exporter, field, "CVAT JSON")
+        return 0.0
+    if isinstance(value, dict):
+        return {k: _clean_non_finite_deep(v, exporter, field)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_non_finite_deep(v, exporter, field)
+                for v in value]
+    return value
+
+
+def _object_to_json(obj: AnnotationObject,
+                    exporter=None) -> Optional[Dict[str, Any]]:
     json_types = {"bbox": "rectangle", "polygon": "polygon", "polyline": "polyline",
                   "points": "points", "ellipse": "ellipse", "cuboid": "cuboid",
                   "obb": "rotated_bbox", "keypoint": "points"}
@@ -947,24 +1012,34 @@ def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
         "label": obj.label,
         "occluded": bool(obj.occluded),
         "outside": bool(obj.outside),
-        "z_order": int(obj.z_order or 0),
-        "rotation": float(obj.rotation or 0),
-        "group": int(obj.group or 0),
+        "z_order": finite_int(obj.z_order or 0, 0, exporter,
+                              "z_order", "CVAT JSON"),
+        "rotation": finite_float(obj.rotation or 0, 0.0, exporter,
+                                 "rotation", "CVAT JSON"),
+        "group": finite_int(obj.group or 0, 0, exporter,
+                            "group", "CVAT JSON"),
         "source": obj.source or "manual",
-        "attributes": dict(obj.attributes or {}),
+        "attributes": clean_numeric_attributes(
+            obj.attributes, exporter, "CVAT JSON"),
     }
     if obj.score is not None:
-        payload["score"] = obj.score
+        score = finite_float(obj.score, float("nan"), exporter,
+                             "score", "CVAT JSON",
+                             warn_default="(omitted)")
+        if math.isfinite(score):
+            payload["score"] = score
     if obj.type == "bbox" and obj.bbox:
         x1, y1, x2, y2 = obj.bbox
         payload["points"] = [[float(x1), float(y1)], [float(x2), float(y2)]]
         payload["bbox"] = [float(x1), float(y1), float(x2), float(y2)]
     elif obj.type == "ellipse" and obj.ellipse:
-        payload["ellipse"] = obj.ellipse
+        payload["ellipse"] = _clean_non_finite_deep(
+            obj.ellipse, exporter, "ellipse")
         payload["points"] = [[float(obj.ellipse.get("cx", 0)), float(obj.ellipse.get("cy", 0))]]
     elif obj.type == "cuboid":
         if obj.cuboid:
-            payload["cuboid"] = obj.cuboid
+            payload["cuboid"] = _clean_non_finite_deep(
+                obj.cuboid, exporter, "cuboid")
         if obj.points:
             payload["points"] = obj.points[:8]
         if not payload.get("cuboid") and not payload.get("points"):
@@ -990,7 +1065,12 @@ def _object_to_json(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
     else:
         return None
     if obj.track_id is not None:
-        payload["track_id"] = obj.track_id
+        if isinstance(obj.track_id, float) \
+                and not math.isfinite(obj.track_id):
+            finite_float(obj.track_id, 0.0, exporter, "track_id",
+                         "CVAT JSON", warn_default="(omitted)")
+        else:
+            payload["track_id"] = obj.track_id
     if obj.holes:
         payload["holes"] = obj.holes
     return payload

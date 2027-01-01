@@ -843,25 +843,74 @@ class AnnotationCore {
         const reqFrame = this.currentFrame;
         const reqSeq = ++this._fetchSeq;
         const st = this._getFrameState(reqFrame);
+        // A hung load must not gate edits forever: abort after 30s and
+        // land in the normal load-failed path, from which pressing
+        // Save (retryFailedSaves) or switching frames retries the
+        // load. A newer fetch supersedes and aborts the previous one.
+        const fetchDeadline = Date.now() + 30000;
+        let fetchTimedOut = false;
+        let fetchTimeoutId = null;
+        const fetchController = (typeof AbortController !== 'undefined')
+            ? new AbortController() : null;
+        if (this._fetchAbortController) {
+            try { this._fetchAbortController.abort(); } catch (_e) {}
+        }
+        this._fetchAbortController = fetchController;
+        if (fetchController) {
+            fetchTimeoutId = setTimeout(() => {
+                fetchTimedOut = true;
+                try { fetchController.abort(); } catch (_e) {}
+            }, 30000);
+        }
+        let resolveFetchInFlight = null;
+        this._fetchInFlight = {
+            frame: reqFrame,
+            seq: reqSeq,
+            promise: new Promise(resolve => { resolveFetchInFlight = resolve; })
+        };
+        const clearFetchTimer = () => {
+            if (fetchTimeoutId) clearTimeout(fetchTimeoutId);
+            fetchTimeoutId = null;
+            if (this._fetchAbortController === fetchController) {
+                this._fetchAbortController = null;
+            }
+            if (this._fetchInFlight && this._fetchInFlight.seq === reqSeq) {
+                this._fetchInFlight = null;
+            }
+            if (resolveFetchInFlight) {
+                const resolve = resolveFetchInFlight;
+                resolveFetchInFlight = null;
+                resolve();
+            }
+        };
         const startGen = st.editGen;
         const startAnnotationsJson = JSON.stringify(this.annotations);
         if (!st.loaded && st._notLoadedBaselineJson === undefined) {
             st._notLoadedBaselineJson = startAnnotationsJson;
         }
         const isDismissRefetch = Boolean(st.dismissedGen && st.dismissedGen === startGen && st.status === 'clean' && !st.conflictSnapshot);
-        // Wait for any in-flight or queued save targeting reqFrame so we never fetch stale server state
+        // Wait for any in-flight or queued save targeting reqFrame so we never fetch stale server state.
+        // Bounded by the same 30s deadline: a save queue that never
+        // drains must not block the load (and the edit gate) forever.
         while ((st.status === 'queued' || st.status === 'saving') && (this._savePumpPromise || this._savePromise)) {
-            try {
-                await (this._savePumpPromise || this._savePromise);
-            } catch (_e) {
-                break;
+            const waitedPump = await this._awaitSaveWithDeadline(
+                this._savePumpPromise || this._savePromise, fetchDeadline);
+            if (waitedPump.timedOut) {
+                clearFetchTimer();
+                if (reqSeq === this._fetchSeq && reqFrame === this.currentFrame
+                    && typeof window.showToast === 'function') {
+                    window.showToast(`❌ Loading Frame #${reqFrame} timed out after 30s waiting for saves; press Save to retry loading this frame.`, 4500);
+                }
+                return { success: false, timeout: true, reason: 'load_timeout' };
             }
             if (reqSeq !== this._fetchSeq || reqFrame !== this.currentFrame) {
+                clearFetchTimer();
                 return;
             }
         }
         // If user edited this frame while we were waiting, never overwrite their newer local state
         if (st.editGen !== startGen) {
+            clearFetchTimer();
             return;
         }
         // If the most recent save for this frame failed, keep local unsaved annotations instead of clobbering them
@@ -879,9 +928,12 @@ class AnnotationCore {
             if (typeof window.showToast === 'function') {
                 window.showToast(`⚠️ Showing unsaved local edits for Frame #${reqFrame} (last save failed)`, 4000);
             }
+            clearFetchTimer();
             return;
         }
-        return fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`)
+        const fetchOpts = {};
+        if (fetchController) fetchOpts.signal = fetchController.signal;
+        return fetch(`/getFrameAnnotations?video_uuid=${this.videoUuid}&frame_number=${reqFrame}`, fetchOpts)
             .then(async res => {
                 let data = null;
                 let parseErr = null;
@@ -1030,7 +1082,9 @@ class AnnotationCore {
                     }
                     st.blockedEditJson = null; // preserved via canvas/dirtySnapshot above
                     if (typeof window.showToast === 'function') {
-                        window.showToast(`⚠️ Refresh failed for Frame #${reqFrame}; keeping unsaved local edits.`, 3500);
+                        window.showToast(fetchTimedOut
+                            ? `⚠️ Refresh of Frame #${reqFrame} timed out after 30s; keeping unsaved local edits. Press Save to retry loading.`
+                            : `⚠️ Refresh failed for Frame #${reqFrame}; keeping unsaved local edits.`, 3500);
                     }
                     return; // Never wipe local edits because an earlier GET failed
                 }
@@ -1056,7 +1110,9 @@ class AnnotationCore {
                     this.updateSidebarList();
                     this.render();
                     if (typeof window.showToast === 'function') {
-                        const detail = err && err.message ? `: ${err.message}` : '';
+                        const detail = fetchTimedOut
+                            ? ': load timed out after 30s; press Save to retry loading this frame'
+                            : (err && err.message ? `: ${err.message}` : '');
                         window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}; edits made before loading finishes cannot be saved and will be discarded on load.`, 4500);
                     }
                     return;
@@ -1067,10 +1123,13 @@ class AnnotationCore {
                 this.updateSidebarList();
                 this.render();
                 if (typeof window.showToast === 'function') {
-                    const detail = err && err.message ? `: ${err.message}` : '';
+                    const detail = fetchTimedOut
+                        ? ': load timed out after 30s; press Save to retry loading this frame'
+                        : (err && err.message ? `: ${err.message}` : '');
                     window.showToast(`❌ Failed to load Frame #${reqFrame}${detail}`, 4000);
                 }
-            });
+            })
+            .finally(() => { clearFetchTimer(); });
     }
 
     // Conflict-overwrite gate. Returns true (proceed), false (blocked), or a
@@ -1302,7 +1361,30 @@ class AnnotationCore {
             }
             currentNotReady = !this.isFrameReady();
             if (currentNotReady) {
-                return { success: false, blocked: true, reason: 'frame_not_loaded', retried: [] };
+                // Nothing to save and the frame never loaded (e.g. the
+                // load timed out): Save doubles as the load retry, so
+                // the edit gate is never a dead end on this frame. A
+                // load already in flight is awaited, not restarted
+                // (restarting would push its 30s timeout out forever).
+                const inFlight = this._fetchInFlight;
+                const loadPromise = (inFlight && inFlight.frame === this.currentFrame)
+                    ? inFlight.promise.then(() => {
+                        if (!this.isFrameReady()
+                            && !(this._fetchInFlight
+                                && this._fetchInFlight.frame === this.currentFrame)) {
+                            return this.fetchAnnotations();
+                        }
+                        return null;
+                    })
+                    : this.fetchAnnotations();
+                const waitedLoad = await this._awaitSaveWithDeadline(
+                    loadPromise, deadline);
+                if (waitedLoad.timedOut) {
+                    return this._saveWaitTimeoutResult({ retried: [], failedFrames: [], conflictFrames: [] });
+                }
+                if (!this.isFrameReady()) {
+                    return { success: false, blocked: true, reason: 'frame_not_loaded', retried: [] };
+                }
             }
             const st = this._getFrameState(this.currentFrame);
             return { success: true, deduped: true, version: st.version, retried: [] };

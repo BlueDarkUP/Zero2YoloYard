@@ -14,7 +14,12 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (
+    BaseExporter, partition_dataset_frames, export_image_extension,
+    copy_export_image, write_export_image, exported_frame_size,
+    missing_source_result, unreadable_source_result, note_worker_skip,
+    flush_worker_skip_warnings,
+)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -223,16 +228,24 @@ def process_frame_worker(args):
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
-            return None
+            return missing_source_result(frame_info)
 
         image = cv2.imread(src_img_path)
+        if image is None:
+            logging.warning(f"Failed to read image at {src_img_path}")
+            return unreadable_source_result(frame_info)
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        
+
         # Process annotations
         annotations: AnnotationData = frame_info["annotations"]
         annotations.sanitize_non_finite()
-        img_w = float(frame_info['width'])
-        img_h = float(frame_info['height'])
+        # Coordinates are display-orientation and the exported image
+        # is baked to display size, so normalize by the display size
+        # (exported_image_size), not the possibly stored-orientation
+        # recorded frame dimensions.
+        disp_w, disp_h = exported_frame_size(frame_info, src_img_path)
+        img_w = float(disp_w or image.shape[1])
+        img_h = float(disp_h or image.shape[0])
         
         yolo_bboxes = []
         class_indices = []
@@ -306,6 +319,7 @@ class YoloDetectionExporter(BaseExporter):
     annotation_types = ["detection"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         dataset_uuid = options.get("dataset_uuid")
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
@@ -361,13 +375,17 @@ class YoloDetectionExporter(BaseExporter):
                                            message=f"Processing {len(all_tasks)} images across {safe_workers} CPU cores...")
         
         processed_count = 0
+        skipped_seen = set()
         with Pool(processes=safe_workers) as pool:
             for result in pool.imap_unordered(process_frame_worker, all_tasks):
+                if note_worker_skip(self, result, skipped_seen):
+                    continue
                 if result:
                     processed_count += 1
                     if processed_count % 50 == 0 and dataset_uuid:
                         progress_msg = f"Processed {processed_count}/{len(all_tasks)} images..."
                         database.update_dataset_status(dataset_uuid, status="PROCESSING", message=progress_msg)
+        flush_worker_skip_warnings(self, "YOLO detection")
 
         if yaml:
             yaml_content = {'path': f"../datasets/{os.path.basename(export_dir)}", 'train': 'images/train', 'val': 'images/val',

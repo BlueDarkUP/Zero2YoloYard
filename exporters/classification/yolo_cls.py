@@ -2,7 +2,11 @@ import os
 import re
 import shutil
 import random
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (
+    BaseExporter, partition_dataset_frames, export_image_extension,
+    copy_export_image, write_export_image, note_missing_source_image,
+    flush_missing_source_image_warnings,
+)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -25,6 +29,7 @@ class YoloClassificationExporter(BaseExporter):
     annotation_types = ["classification"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
 
@@ -62,6 +67,7 @@ class YoloClassificationExporter(BaseExporter):
                 src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
 
                 if not os.path.exists(src_img_path):
+                    note_missing_source_image(self, frame_info, base_name)
                     continue
 
                 annotations: AnnotationData = frame_info["annotations"]
@@ -100,6 +106,9 @@ class YoloClassificationExporter(BaseExporter):
                             os.makedirs(target_dir, exist_ok=True)
                             copy_export_image(src_img_path, os.path.join(target_dir, base_name))
 
+        flush_missing_source_image_warnings(
+            self, "YOLO classification",
+            detail="no image was copied (frame skipped)")
         # Only remove completely empty split directories; keep all class subdirs inside
         # non-empty splits so class-to-index mapping stays aligned across train/val/test.
         for split_name, _ in splits:

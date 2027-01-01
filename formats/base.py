@@ -359,6 +359,117 @@ def warn_label_whitespace(exporter: Any, original: Any, safe: str,
         f"{format_name} cannot represent; exported as {safe!r}.")
 
 
+def warn_label_rename_collisions(exporter: Any, pairs: Any,
+                                 format_name: str) -> None:
+    """Warn when distinct labels rename to the same exported label.
+
+    ``pairs`` is an iterable of (original, exported) label pairs.  A
+    rename such as 'big ship' -> 'big_ship' is lossy on its own; when
+    another class already is 'big_ship' the two classes silently merge
+    into one in the exported dataset, which must be explicit.
+    """
+    groups: Dict[str, List[str]] = {}
+    for original, safe in pairs:
+        originals = groups.setdefault(str(safe), [])
+        if str(original) not in originals:
+            originals.append(str(original))
+    for safe, originals in groups.items():
+        if len(originals) > 1:
+            _append_warning(
+                exporter,
+                f"Class labels {originals!r} all export as {safe!r} in "
+                f"{format_name}; they are merged into a single class "
+                f"in the exported dataset.")
+
+
+def _warn_numeric_fallback(exporter: Any, field: str, default: Any,
+                           format_name: Optional[str]) -> None:
+    if exporter is None:
+        return
+    where = f" during {format_name} export" if format_name else ""
+    _append_warning(
+        exporter,
+        f"Invalid or non-finite numeric value for '{field}'{where}; "
+        f"exported as default {default!r}.")
+
+
+def finite_float(value: Any, default: float, exporter: Any = None,
+                 field: str = "value",
+                 format_name: Optional[str] = None,
+                 warn_default: Any = None) -> float:
+    """Float(value) when finite, else ``default`` plus a deduped warning.
+
+    Numeric attributes can carry inf/nan either as floats or as strings
+    ('inf', '1e999') that survive upstream sanitizers; writing them out
+    corrupts the exported file (MOT/KITTI tokens, JSON Infinity), and
+    int(inf) crashes outright.  A missing value (None) is the caller's
+    default case and stays silent; a present-but-invalid one warns
+    once per field/format/default.
+    """
+    if value is None:
+        return float(default)
+    shown = default if warn_default is None else warn_default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        _warn_numeric_fallback(exporter, field, shown, format_name)
+        return float(default)
+    import math
+    if not math.isfinite(number):
+        _warn_numeric_fallback(exporter, field, shown, format_name)
+        return float(default)
+    return number
+
+
+def finite_int(value: Any, default: int, exporter: Any = None,
+               field: str = "value",
+               format_name: Optional[str] = None) -> int:
+    """Int(value) when finite, else ``default`` plus a deduped warning."""
+    if value is None:
+        return int(default)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        _warn_numeric_fallback(exporter, field, default, format_name)
+        return int(default)
+    import math
+    if not math.isfinite(number):
+        _warn_numeric_fallback(exporter, field, default, format_name)
+        return int(default)
+    return int(number)
+
+
+def clean_numeric_attributes(attrs: Optional[Dict[str, Any]],
+                             exporter: Any = None,
+                             format_name: Optional[str] = None
+                             ) -> Dict[str, Any]:
+    """Copy of an attribute dict without non-finite float values.
+
+    Attribute values are free-form, but an inf/nan float serializes as
+    the bare token ``inf`` in XML or invalid ``Infinity`` in JSON.
+    Such values are dropped (with one deduped warning per attribute
+    name) instead of corrupting the whole file; text values such as
+    the string 'inf' are legitimate and kept.
+    """
+    import math
+    cleaned: Dict[str, Any] = {}
+    for name, value in (attrs or {}).items():
+        if isinstance(value, float) and not math.isfinite(value):
+            where = f" during {format_name} export" if format_name else ""
+            if exporter is not None:
+                _append_warning(
+                    exporter,
+                    f"Non-finite numeric attribute '{name}'{where} was "
+                    f"dropped from the exported annotations.")
+            continue
+        cleaned[name] = value
+    return cleaned
+
+
 def warn_invalid_image_format(exporter: Any, options: Optional[Dict[str, Any]],
                               media_copied: int = 0) -> None:
     """Warn (accurately) about an unsupported explicit image format.

@@ -12,7 +12,12 @@ try:
 except ImportError:
     A = None
 
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (
+    BaseExporter, partition_dataset_frames, export_image_extension,
+    copy_export_image, write_export_image, missing_source_result,
+    unreadable_source_result, note_worker_skip,
+    flush_worker_skip_warnings,
+)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -117,11 +122,12 @@ def process_semantic_frame_worker(args):
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source frame not found: {src_img_path}")
-            return None
+            return missing_source_result(frame_info)
 
         image = cv2.imread(src_img_path)
         if image is None:
-            return None
+            logging.warning(f"Failed to read image at {src_img_path}")
+            return unreadable_source_result(frame_info)
         
         height, width = image.shape[:2]
         # Background is 0, class IDs are 1..N
@@ -178,6 +184,7 @@ class SemanticMaskExporter(BaseExporter):
     annotation_types = ["segmentation", "detection"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
         augmentation_options = options.get("augmentation_options", {})
@@ -227,7 +234,12 @@ class SemanticMaskExporter(BaseExporter):
         max_workers = int(settings.get('export_safe_workers', os.cpu_count() or 4))
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            list(executor.map(process_semantic_frame_worker, all_tasks))
+            results = list(executor.map(
+                process_semantic_frame_worker, all_tasks))
+        skipped_seen = set()
+        for result in results:
+            note_worker_skip(self, result, skipped_seen)
+        flush_worker_skip_warnings(self, "semantic mask")
 
         # Write classes.txt
         classes_txt_path = os.path.join(export_dir, 'classes.txt')

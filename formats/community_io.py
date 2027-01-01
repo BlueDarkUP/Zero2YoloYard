@@ -19,8 +19,11 @@ from .base import (
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
+    clean_numeric_attributes,
     copy_image_as,
     exported_image_size,
+    finite_float,
+    finite_int,
     flush_missing_source_image_warnings,
     frame_image_name,
     note_missing_source_image,
@@ -176,11 +179,12 @@ class ViaExporter(BaseFormatExporter):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
                 for obj in ann.sorted_objects():
-                    shape = _object_to_via_shape(obj)
+                    shape = _object_to_via_shape(obj, self)
                     if shape is None:
                         continue
                     region_attrs = {"label": obj.label}
-                    region_attrs.update(obj.attributes or {})
+                    region_attrs.update(clean_numeric_attributes(
+                        obj.attributes, self, "VIA"))
                     regions.append({
                         "shape_attributes": shape,
                         "region_attributes": region_attrs,
@@ -215,7 +219,8 @@ class ViaExporter(BaseFormatExporter):
         warn_invalid_image_format(self, options, media_copied)
 
 
-def _object_to_via_shape(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
+def _object_to_via_shape(obj: AnnotationObject,
+                         exporter=None) -> Optional[Dict[str, Any]]:
     if obj.type == "bbox" and obj.bbox:
         x1, y1, x2, y2 = obj.bbox
         return {"name": "rect", "x": float(x1), "y": float(y1),
@@ -234,7 +239,7 @@ def _object_to_via_shape(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
                 "cy": float(obj.ellipse.get("cy", 0)),
                 "rx": float(obj.ellipse.get("rx", 0)),
                 "ry": float(obj.ellipse.get("ry", 0)),
-                "theta": float(obj.ellipse.get("rotation", 0)) * 3.141592653589793 / 180.0}
+                "theta": finite_float(obj.ellipse.get("rotation", 0), 0.0, exporter, "rotation", "VIA") * 3.141592653589793 / 180.0}
     return None
 
 
@@ -391,7 +396,7 @@ class SuperviselyExporter(BaseFormatExporter):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
                 for obj in ann.sorted_objects():
-                    geom = _object_to_supervisely(obj)
+                    geom = _object_to_supervisely(obj, self)
                     if geom is None:
                         continue
                     objects.append(geom)
@@ -405,8 +410,11 @@ class SuperviselyExporter(BaseFormatExporter):
         warn_invalid_image_format(self, options, media_copied)
 
 
-def _object_to_supervisely(obj: AnnotationObject) -> Optional[Dict[str, Any]]:
-    attrs = {k: v for k, v in (obj.attributes or {}).items() if not isinstance(v, (dict, list))}
+def _object_to_supervisely(obj: AnnotationObject,
+                           exporter=None) -> Optional[Dict[str, Any]]:
+    attrs = {k: v for k, v in clean_numeric_attributes(
+        obj.attributes, exporter, "Supervisely").items()
+        if not isinstance(v, (dict, list))}
     base = {"classTitle": obj.label, "geometry": {"attributes": attrs}}
     if obj.type == "bbox" and obj.bbox:
         x1, y1, x2, y2 = obj.bbox
@@ -531,12 +539,22 @@ class CsvExporter(BaseFormatExporter):
             if isinstance(ann, AnnotationData):
                 for obj in ann.sorted_objects():
                     bbox = obj.get_bbox()
+                    z_order = finite_int(obj.z_order or 0, 0, self,
+                                         "z_order", "generic CSV")
                     if bbox:
+                        import math
+                        if not all(math.isfinite(float(v)) for v in bbox):
+                            warning = ("Skipped object(s) with non-finite "
+                                       "bbox coordinates during generic "
+                                       "CSV export.")
+                            if warning not in self.last_warnings:
+                                self.last_warnings.append(warning)
+                            continue
                         rows.append([name, obj.label, bbox[0], bbox[1], bbox[2], bbox[3],
-                                     obj.z_order or 0, 1 if obj.occluded else 0])
+                                     z_order, 1 if obj.occluded else 0])
                     elif obj.points:
                         rows.append([name, obj.label, "", "", "", "",
-                                     obj.z_order or 0, 1 if obj.occluded else 0,
+                                     z_order, 1 if obj.occluded else 0,
                                      json.dumps(obj.points)])
         with open(os.path.join(export_dir, "annotations.csv"), "w", encoding="utf-8", newline="") as fh:
             writer = csv.writer(fh)

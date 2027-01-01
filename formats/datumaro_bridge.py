@@ -30,10 +30,19 @@ from .base import (
     ImportedObject,
     ImportedSequence,
     UniqueNameAllocator,
+    clean_numeric_attributes,
+    copy_image_as,
+    exif_orientation,
+    exported_image_size,
+    finite_float,
+    finite_int,
     guess_annotation_type,
     image_size,
     natural_key,
+    space_delimited_label,
     warn_datumaro_image_format,
+    warn_label_rename_collisions,
+    warn_label_whitespace,
 )
 
 try:
@@ -358,16 +367,28 @@ def _category_attributes(frames_data: Sequence[Dict[str, Any]],
 
 def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
                                   annotation_type: str = "detection",
-                                  convert_rotated_to_polygon: bool = False):
-    attrs = dict(obj.attributes or {})
+                                  convert_rotated_to_polygon: bool = False,
+                                  exporter=None, format_name: str = "Datumaro"):
+    attrs = clean_numeric_attributes(obj.attributes, exporter, format_name)
     if obj.occluded:
         attrs["occluded"] = True
     if obj.outside:
         attrs["outside"] = True
     if obj.track_id is not None:
-        attrs["track_id"] = obj.track_id
-    common = dict(label=label_id, attributes=attrs, group=int(obj.group or 0),
-                  z_order=int(obj.z_order or 0))
+        track_id = obj.track_id
+        if isinstance(track_id, float):
+            import math
+            if not math.isfinite(track_id):
+                finite_float(track_id, 0.0, exporter, "track_id",
+                             format_name)
+                track_id = None
+        if track_id is not None:
+            attrs["track_id"] = track_id
+    common = dict(label=label_id, attributes=attrs,
+                  group=finite_int(obj.group or 0, 0, exporter, "group",
+                                   format_name),
+                  z_order=finite_int(obj.z_order or 0, 0, exporter,
+                                     "z_order", format_name))
     if obj.type == "bbox" and obj.bbox:
         x1, y1, x2, y2 = obj.bbox
         return Bbox(float(x1), float(y1), float(x2) - float(x1), float(y2) - float(y1), **common)
@@ -381,7 +402,9 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
         cx = float(obj.ellipse.get("cx", 0)); cy = float(obj.ellipse.get("cy", 0))
         rx = float(obj.ellipse.get("rx", 0)); ry = float(obj.ellipse.get("ry", 0))
         if obj.ellipse.get("rotation"):
-            attrs["rotation"] = float(obj.ellipse["rotation"])
+            attrs["rotation"] = finite_float(
+                obj.ellipse["rotation"], 0.0, exporter, "rotation",
+                format_name)
         return Ellipse(cx - rx, cy - ry, cx + rx, cy + ry, **common)
     if obj.type == "obb":
         import math
@@ -512,14 +535,41 @@ class DatumaroExporter(BaseFormatExporter):
                class_list: List[str], **options) -> None:
         _require_datumaro()
         os.makedirs(export_dir, exist_ok=True)
+        self.last_warnings: List[str] = []
         schemas = options.get("attribute_schemas") or {}
         cat = LabelCategories()
         attrs_by_class = _category_attributes(frames_data, class_list, schemas)
+        # DOTA label files are space-delimited
+        # (x1 y1 ... x4 y4 label difficulty): a class name with
+        # spaces would shift the difficulty field and truncate the
+        # label on re-import, so rename like KITTI/ImageNet TXT and
+        # warn; distinct labels renaming to the same name merge into
+        # one category, explicitly.
+        is_dota = self.datumaro_key == "dota"
+        label_pairs = []
+        exported_names: List[str] = []
+        exported_index: Dict[str, int] = {}
+        label_index: Dict[str, int] = {}
         for name in class_list:
-            declared = set(attrs_by_class.get(name, set()))
+            exported = name
+            if is_dota:
+                exported, changed = space_delimited_label(name)
+                label_pairs.append((name, exported))
+                if changed:
+                    warn_label_whitespace(self, name, exported, "DOTA")
+            if exported not in exported_index:
+                exported_index[exported] = len(exported_names)
+                exported_names.append(exported)
+            label_index[name] = exported_index[exported]
+        if is_dota:
+            warn_label_rename_collisions(self, label_pairs, "DOTA")
+        for exported in exported_names:
+            declared = set()
+            for name in class_list:
+                if label_index[name] == exported_index[exported]:
+                    declared.update(attrs_by_class.get(name, set()))
             declared.update({"occluded", "outside", "track_id"})
-            cat.add(name, attributes=declared)
-        label_index = {name: i for i, name in enumerate(class_list)}
+            cat.add(exported, attributes=declared)
         annotation_type = options.get("annotation_type", "detection")
         save_media = bool(options.get("save_media", True))
         split = options.get("split", True)
@@ -540,113 +590,172 @@ class DatumaroExporter(BaseFormatExporter):
             subset_map[id(moved)] = "val"
         effective_classification = self.classification_mode or annotation_type == "classification"
 
-        self.last_warnings: List[str] = []
         id_allocator = UniqueNameAllocator()
         items = []
         real_media_count = 0
         missing_media_count = 0
         skipped_invalid_objs = 0
-        for frame in frames_data:
-            ann = frame.get("annotations")
-            if isinstance(ann, dict):
-                ann = AnnotationData.from_dict(ann)
-            if not isinstance(ann, AnnotationData):
-                ann = AnnotationData.empty()
-            ann.sanitize_non_finite()
-            image_path = _frame_image_path(frame)
-            media_obj = None
-            if image_path and os.path.exists(image_path):
-                try:
-                    media_obj = Image.from_file(path=image_path)
-                    real_media_count += 1
-                except Exception:
-                    media_obj = None
-            if media_obj is None:
-                if save_media:
-                    missing_media_count += 1
-                    continue
-                width = int(frame.get("width") or 640)
-                height = int(frame.get("height") or 480)
-                media_obj = Image.from_numpy(np.zeros((height, width, 3), dtype=np.uint8))
-            annotations = []
-            if effective_classification:
-                labels = list(ann.classifications)
-                if not labels:
-                    labels = [o.label for o in ann.sorted_objects() if o.label][:1]
-                for cls in labels:
-                    if cls in label_index:
-                        annotations.append(Label(label_index[cls]))
-            elif self.mask_mode:
-                import cv2
-                mask = np.zeros((int(frame.get("height") or media_obj.height or 480),
-                                 int(frame.get("width") or media_obj.width or 640)), dtype=np.uint8)
-                for obj in ann.sorted_objects():
-                    label_id = label_index.get(obj.label)
-                    if label_id is None:
+        # EXIF orientation must be baked into the exported pixels:
+        # annotation coordinates are display-orientation, but Datumaro
+        # reads/copies the stored pixels and reports the stored size,
+        # so a rotated source would export sideways media with
+        # mismatched metadata.  Pre-transcode rotated sources to a
+        # temp file (same basename/extension) and hand Datumaro that;
+        # the temp dir lives until dataset.export() has consumed the
+        # media.  This applies with save_media=False too, since the
+        # media size still lands in the annotation metadata.
+        exif_temp_dir: Optional[str] = None
+        exif_baked: Dict[str, str] = {}
+        exif_failed: set = set()
+
+        def _media_path(image_path: str) -> str:
+            nonlocal exif_temp_dir
+            if exif_orientation(image_path) in (0, 1):
+                return image_path
+            if image_path in exif_baked:
+                return exif_baked[image_path]
+            if image_path in exif_failed:
+                return image_path
+            try:
+                if exif_temp_dir is None:
+                    exif_temp_dir = tempfile.mkdtemp(
+                        prefix="z2yy-datumaro-exif-")
+                slot = os.path.join(exif_temp_dir,
+                                    str(len(exif_baked)))
+                os.makedirs(slot, exist_ok=True)
+                basename = os.path.basename(image_path) or "frame.jpg"
+                if not os.path.splitext(basename)[1]:
+                    basename += ".jpg"
+                baked_path = os.path.join(slot, basename)
+                copy_image_as(image_path, baked_path)
+            except Exception:
+                exif_failed.add(image_path)
+                return image_path
+            exif_baked[image_path] = baked_path
+            return baked_path
+        try:
+            for frame in frames_data:
+                ann = frame.get("annotations")
+                if isinstance(ann, dict):
+                    ann = AnnotationData.from_dict(ann)
+                if not isinstance(ann, AnnotationData):
+                    ann = AnnotationData.empty()
+                ann.sanitize_non_finite()
+                image_path = _frame_image_path(frame)
+                media_obj = None
+                if image_path and os.path.exists(image_path):
+                    try:
+                        media_obj = Image.from_file(
+                            path=_media_path(image_path))
+                        real_media_count += 1
+                    except Exception:
+                        media_obj = None
+                if media_obj is None:
+                    if save_media:
+                        missing_media_count += 1
                         continue
-                    layer = np.zeros_like(mask)
-                    if obj.type == "polygon" and obj.points:
-                        pts = np.array(obj.get_effective_polygon(), dtype=np.int32)
-                        cv2.fillPoly(layer, [pts], 1)
-                    elif obj.type == "bbox" and obj.bbox:
-                        x1, y1, x2, y2 = [int(v) for v in obj.bbox]
-                        layer[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = 1
-                    elif obj.type == "ellipse" and obj.ellipse:
-                        cv2.ellipse(layer, (int(obj.ellipse.get("cx", 0)), int(obj.ellipse.get("cy", 0))),
-                                    (max(1, int(obj.ellipse.get("rx", 1))), max(1, int(obj.ellipse.get("ry", 1)))),
-                                    float(obj.ellipse.get("rotation", 0) or 0), 0, 360, 1, -1)
-                    elif obj.type == "cuboid" and obj.points and len(obj.points) >= 8:
-                        pts = np.array(obj.points[:8], dtype=np.int32)
-                        cv2.fillPoly(layer, [pts], 1)
-                    if layer.any():
-                        mask[layer > 0] = 1
-                        annotations.append(Mask(layer.astype(bool), label=label_id,
-                                                attributes=dict(obj.attributes or {}),
-                                                z_order=int(obj.z_order or 0)))
-            else:
-                for obj in ann.sorted_objects():
-                    label_id = label_index.get(obj.label)
-                    if label_id is None:
-                        continue
-                    dm_ann = annotation_object_to_datumaro(
-                        obj, label_id, annotation_type,
-                        convert_rotated_to_polygon=(self.datumaro_key in ("arrow", "datumaro")),
-                    )
-                    if dm_ann is not None:
-                        annotations.append(dm_ann)
-                    else:
-                        skipped_invalid_objs += 1
-                if self.caption_mode:
-                    for cls in ann.classifications:
-                        annotations.append(Caption(cls))
-            # Duplicate frame numbers (e.g. same-stem images from one
-            # sequence) would collide as Datumaro item ids / media
-            # names; suffix later collisions like native exporters do.
-            item_id, _ = id_allocator.claim(
-                str(frame.get("frame_number", 0)), "")
-            items.append(dm.DatasetItem(
-                id=item_id,
-                subset=subset_map.get(id(frame), "train"),
-                media=media_obj,
-                annotations=annotations,
-            ))
-        if save_media and frames_data and real_media_count == 0:
-            raise ValueError(f"No valid frame images found on disk for '{self.datumaro_key}' export.")
-        if missing_media_count > 0:
-            self.last_warnings.append(
-                f"Skipped {missing_media_count} frame(s) with missing image on disk during '{self.datumaro_key}' export."
-            )
-        if skipped_invalid_objs > 0:
-            self.last_warnings.append(
-                f"Skipped {skipped_invalid_objs} incomplete/invalid object(s) during '{self.datumaro_key}' export."
-            )
-        dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
-        export_opts = dict(self.exporter_options)
-        export_opts.update(options.get("datumaro_options", {}) or {})
-        dataset.export(export_dir, self.datumaro_key, save_media=save_media, **export_opts)
-        warn_datumaro_image_format(
-            self, options, self.key,
-            real_media_count if save_media else 0)
+                    width = int(frame.get("width") or 640)
+                    height = int(frame.get("height") or 480)
+                    media_obj = Image.from_numpy(np.zeros((height, width, 3), dtype=np.uint8))
+                annotations = []
+                if effective_classification:
+                    labels = list(ann.classifications)
+                    if not labels:
+                        labels = [o.label for o in ann.sorted_objects() if o.label][:1]
+                    for cls in labels:
+                        if cls in label_index:
+                            annotations.append(Label(label_index[cls]))
+                elif self.mask_mode:
+                    import cv2
+                    mask_width, mask_height = exported_image_size(
+                        frame, image_path)
+                    mask = np.zeros((mask_height or media_obj.height or 480,
+                                     mask_width or media_obj.width or 640), dtype=np.uint8)
+                    for obj in ann.sorted_objects():
+                        label_id = label_index.get(obj.label)
+                        if label_id is None:
+                            continue
+                        layer = np.zeros_like(mask)
+                        if obj.type == "polygon" and obj.points:
+                            pts = np.array(obj.get_effective_polygon(), dtype=np.int32)
+                            cv2.fillPoly(layer, [pts], 1)
+                        elif obj.type == "bbox" and obj.bbox:
+                            x1, y1, x2, y2 = [int(v) for v in obj.bbox]
+                            layer[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = 1
+                        elif obj.type == "ellipse" and obj.ellipse:
+                            cv2.ellipse(layer, (int(obj.ellipse.get("cx", 0)), int(obj.ellipse.get("cy", 0))),
+                                        (max(1, int(obj.ellipse.get("rx", 1))), max(1, int(obj.ellipse.get("ry", 1)))),
+                                        finite_float(obj.ellipse.get("rotation", 0) or 0, 0.0, self, "rotation", self.datumaro_key), 0, 360, 1, -1)
+                        elif obj.type == "cuboid" and obj.points and len(obj.points) >= 8:
+                            pts = np.array(obj.points[:8], dtype=np.int32)
+                            cv2.fillPoly(layer, [pts], 1)
+                        if layer.any():
+                            mask[layer > 0] = 1
+                            annotations.append(Mask(
+                                layer.astype(bool), label=label_id,
+                                attributes=clean_numeric_attributes(
+                                    obj.attributes, self,
+                                    self.datumaro_key),
+                                z_order=finite_int(
+                                    obj.z_order or 0, 0, self, "z_order",
+                                    self.datumaro_key)))
+                else:
+                    for obj in ann.sorted_objects():
+                        label_id = label_index.get(obj.label)
+                        if label_id is None:
+                            continue
+                        dm_ann = annotation_object_to_datumaro(
+                            obj, label_id, annotation_type,
+                            convert_rotated_to_polygon=(self.datumaro_key in ("arrow", "datumaro")),
+                            exporter=self, format_name=self.datumaro_key,
+                        )
+                        if dm_ann is not None:
+                            annotations.append(dm_ann)
+                        else:
+                            skipped_invalid_objs += 1
+                    if self.caption_mode:
+                        for cls in ann.classifications:
+                            annotations.append(Caption(cls))
+                # Duplicate frame numbers (e.g. same-stem images from one
+                # sequence) would collide as Datumaro item ids / media
+                # names; suffix later collisions like native exporters do.
+                item_id, _ = id_allocator.claim(
+                    str(frame.get("frame_number", 0)), "")
+                items.append(dm.DatasetItem(
+                    id=item_id,
+                    subset=subset_map.get(id(frame), "train"),
+                    media=media_obj,
+                    annotations=annotations,
+                ))
+            if save_media and frames_data and real_media_count == 0:
+                raise ValueError(f"No valid frame images found on disk for '{self.datumaro_key}' export.")
+            if missing_media_count > 0:
+                self.last_warnings.append(
+                    f"Skipped {missing_media_count} frame(s) with missing image on disk during '{self.datumaro_key}' export."
+                )
+            if skipped_invalid_objs > 0:
+                self.last_warnings.append(
+                    f"Skipped {skipped_invalid_objs} incomplete/invalid object(s) during '{self.datumaro_key}' export."
+                )
+            if exif_failed:
+                self.last_warnings.append(
+                    f"EXIF orientation could not be baked into "
+                    f"{len(exif_failed)} image(s) during "
+                    f"'{self.datumaro_key}' export; the exported media "
+                    f"may display rotated relative to the annotations "
+                    f"and its declared size may be the stored size.")
+            dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
+            export_opts = dict(self.exporter_options)
+            export_opts.update(options.get("datumaro_options", {}) or {})
+            dataset.export(export_dir, self.datumaro_key, save_media=save_media, **export_opts)
+            warn_datumaro_image_format(
+                self, options, self.key,
+                real_media_count if save_media else 0)
+
+        finally:
+            if exif_temp_dir is not None:
+                import shutil
+                shutil.rmtree(exif_temp_dir, ignore_errors=True)
 
 
 def _frame_image_path(frame: Dict[str, Any]) -> Optional[str]:

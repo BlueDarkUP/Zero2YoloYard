@@ -7,7 +7,8 @@ import numpy as np
 from ..base import (BaseExporter, partition_dataset_frames,
                     export_image_extension, copy_export_image,
                     write_export_image, note_missing_source_image,
-                    flush_missing_source_image_warnings)
+                    flush_missing_source_image_warnings,
+                    exported_frame_size)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -60,14 +61,20 @@ class YOLOPoseExporter(BaseExporter):
             for frame_info in split_frames:
                 video_uuid = frame_info['video_uuid']
                 frame_num = frame_info['frame_number']
-                width = frame_info['width']
-                height = frame_info['height']
 
                 base_name = f"{video_uuid}_{frame_num:05d}"
                 img_filename = f"{base_name}" + export_image_extension(options)
                 txt_filename = f"{base_name}.txt"
 
                 src_img_path = file_storage.get_frame_path(video_uuid, frame_num)
+                # Normalize by the display size the exported image is
+                # baked to, not possibly stored-orientation recorded
+                # dimensions.
+                width, height = exported_frame_size(
+                    frame_info,
+                    src_img_path if os.path.exists(src_img_path) else None)
+                width = width or frame_info['width']
+                height = height or frame_info['height']
                 dst_img_path = os.path.join(images_dir, split, img_filename)
                 dst_txt_path = os.path.join(labels_dir, split, txt_filename)
 

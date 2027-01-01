@@ -526,6 +526,41 @@ def cuboid_dimensions(cuboid: Optional[Dict[str, Any]]) -> Optional[List[float]]
     return None
 
 
+def _finite_number_or_none(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool) \
+            or isinstance(value, (list, tuple, dict)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def cuboid_rotation_y(cuboid: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Canonical cuboid yaw, or None when no usable value is present.
+
+    ``rotation_y`` itself must be a plain finite number (validate()
+    rejects a list there); the Euler ``rotation`` alias stays a list
+    for compatibility (Datumaro Cuboid3d), and its [1] component is
+    the yaw.  An invalid rotation_y falls back to that Euler yaw so
+    legacy/imported objects do not crash downstream consumers.
+    """
+    if not isinstance(cuboid, dict):
+        return None
+    yaw = _finite_number_or_none(cuboid.get("rotation_y"))
+    if yaw is not None:
+        return yaw
+    rotation = cuboid.get("rotation")
+    if isinstance(rotation, (list, tuple)):
+        if len(rotation) > 1:
+            return _finite_number_or_none(rotation[1])
+        if len(rotation) == 1:
+            return _finite_number_or_none(rotation[0])
+        return None
+    return _finite_number_or_none(rotation)
+
+
 def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     """Return the 8 projected 2D corners of a cuboid.
 
@@ -572,9 +607,13 @@ def cuboid3d_corners(cuboid: Dict[str, Any]) -> List[List[float]]:
     if center and dims:
         x, y, z = center
         l, w, h = (float(dims[0]), float(dims[1]), float(dims[2]))
+        ry = cuboid_rotation_y(cuboid)
+        if ry is None:
+            if cuboid.get("rotation_y") is not None \
+                    or cuboid.get("rotation") is not None:
+                return []  # present but unusable: validate() reports it
+            ry = 0.0
         try:
-            ry = float(cuboid.get("rotation_y",
-                                  cuboid.get("rotation", 0.0)) or 0.0)
             cam = cuboid.get("calib") or cuboid.get("camera") or {}
             if not isinstance(cam, dict):
                 cam = {}
@@ -1052,7 +1091,7 @@ class AnnotationObject:
         self.z_order = _to_int_or_none(z_order)
         self.occluded = bool(occluded)
         self.outside = bool(outside)
-        self.group = int(group or 0)
+        self.group = _to_int_or_none(group) or 0
         self.source = str(source or "")
         self.score = _to_float_or_none(score)
         self.track_id = track_id
@@ -1159,6 +1198,47 @@ class AnnotationObject:
                         self.cuboid["rotation_y"] = float(self.cuboid["rotation_y"])
                     except (TypeError, ValueError):
                         pass  # validate()/exporters guard non-numeric ry
+            # Canonicalize a malformed dimensions value that validation
+            # tolerates (a good scale/size alias carries the size, or
+            # 8 projected points carry the geometry): direct readers of
+            # cuboid["dimensions"] (merge signature, JSON payloads) must
+            # see the canonical value, not crash on the retained bad
+            # one.  Without points and without a good alias the bad
+            # value stays so validate() still rejects it.
+            _has_points = bool(self.points and len(self.points) >= 8) or \
+                _object_has_cuboid_points({"cuboid": self.cuboid})
+            _finite_dims = None
+            for _k in ("dimensions", "scale", "size"):
+                if self.cuboid.get(_k) is not None:
+                    _cand = _normalize_cuboid_dims(self.cuboid[_k])
+                    if _cand is not None and all(
+                            math.isfinite(_v) for _v in _cand):
+                        _finite_dims = _cand
+                        break
+            _dims_norm = _normalize_cuboid_dims(
+                self.cuboid.get("dimensions"))
+            _dims_bad = self.cuboid.get("dimensions") is not None and (
+                _dims_norm is None
+                or not all(math.isfinite(_v) for _v in _dims_norm))
+            if _finite_dims is not None and (
+                    self.cuboid.get("dimensions") is None
+                    or _dims_norm is None
+                    or (_has_points and _dims_bad)):
+                self.cuboid["dimensions"] = _finite_dims
+            elif _finite_dims is None and _has_points and any(
+                    self.cuboid.get(_k) is not None
+                    for _k in ("dimensions", "scale", "size")):
+                # No usable size anywhere: the KITTI unknown-size
+                # convention, matching cuboid_dimensions() consumers.
+                self.cuboid["dimensions"] = [0.0, 0.0, 0.0]
+            if _has_points and self.cuboid.get("center") is not None \
+                    and _parse_cuboid_center(
+                        self.cuboid["center"]) is None:
+                _loc = _parse_cuboid_center(self.cuboid.get("location"))
+                if _loc is not None:
+                    self.cuboid["center"] = _loc
+                else:
+                    del self.cuboid["center"]
         self.point_cloud = dict(point_cloud) if isinstance(point_cloud, dict) else None
 
         def _safe_float(value, default=None):
@@ -1354,23 +1434,30 @@ class AnnotationObject:
                 errors.append(
                     f"cuboid {center_key} must be three finite numbers "
                     f"([x, y, z] or {{x, y, z}})")
-            # rotation_y is read by the 3D exporters whenever present;
-            # a non-numeric value is a validation error, not a silent
-            # drop at export time.  The rotation alias is only judged
-            # when rotation_y is absent (cuboid3d_corners' fallback).
-            ry_key = "rotation_y" if cuboid.get("rotation_y") is not None \
-                else "rotation"
-            ry_raw = cuboid.get(ry_key)
-            if ry_raw is not None and not isinstance(ry_raw, (list, tuple)):
-                try:
-                    ry_value = float(ry_raw)
-                    ry_ok = not isinstance(ry_raw, bool) \
-                        and math.isfinite(ry_value)
-                except (TypeError, ValueError):
-                    ry_ok = False
-                if not ry_ok:
+            # rotation_y is read by the 3D exporters whenever present
+            # and must itself be a plain finite number: a list there
+            # (e.g. an Euler triple pasted into the wrong field) is a
+            # validation error, not a silent drop at export time.  The
+            # Euler rotation alias stays a list for compatibility
+            # (Datumaro Cuboid3d) and is only judged when rotation_y
+            # is absent (cuboid_rotation_y's fallback); its elements
+            # must still be finite numbers.
+            if cuboid.get("rotation_y") is not None:
+                if _finite_number_or_none(cuboid["rotation_y"]) is None:
                     errors.append(
-                        f"cuboid {ry_key} must be a finite number")
+                        "cuboid rotation_y must be a finite number")
+            elif cuboid.get("rotation") is not None:
+                rotation_raw = cuboid["rotation"]
+                if isinstance(rotation_raw, (list, tuple)):
+                    if not rotation_raw or any(
+                            _finite_number_or_none(v) is None
+                            for v in rotation_raw):
+                        errors.append(
+                            "cuboid rotation must be a finite number or "
+                            "a list of finite Euler angles")
+                elif _finite_number_or_none(rotation_raw) is None:
+                    errors.append(
+                        "cuboid rotation must be a finite number")
             if not has_points and not center_present:
                 errors.append("cuboid requires 8 projected points or 3D location/dimensions")
             if has_points:
@@ -1575,7 +1662,8 @@ def _to_int_or_none(value: Any) -> Optional[int]:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # int(inf) raises OverflowError; int(nan) ValueError.
         return None
 
 

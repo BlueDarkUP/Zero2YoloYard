@@ -7,7 +7,12 @@ import random
 import traceback
 import numpy as np
 from multiprocessing import Pool, cpu_count
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (
+    BaseExporter, partition_dataset_frames, export_image_extension,
+    copy_export_image, write_export_image, exported_frame_size,
+    missing_source_result, unreadable_source_result, note_worker_skip,
+    flush_worker_skip_warnings,
+)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, AnnotationObject
 from ..detection.yolo_detect import build_augmentation_pipeline_for_keypoints
@@ -38,7 +43,7 @@ def process_seg_frame_worker(args):
         src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
-            return None
+            return missing_source_result(frame_info)
 
         dst_img_path = os.path.join(target_img_dir, f"{base_filename}" + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         txt_filename = f"{base_filename}.txt"
@@ -47,12 +52,15 @@ def process_seg_frame_worker(args):
         image_bgr = cv2.imread(src_img_path)
         if image_bgr is None:
             logging.warning(f"Failed to read image at {src_img_path}")
-            return None
+            return unreadable_source_result(frame_info)
 
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
 
-        width = frame_info['width']
-        height = frame_info['height']
+        # Normalize by the display size the exported image is baked
+        # to, not possibly stored-orientation recorded dimensions.
+        width, height = exported_frame_size(frame_info, src_img_path)
+        width = width or image_rgb.shape[1]
+        height = height or image_rgb.shape[0]
 
         annotations: AnnotationData = frame_info["annotations"]
         polygons_data = []
@@ -132,6 +140,7 @@ class YoloSegmentationExporter(BaseExporter):
     annotation_types = ["segmentation", "detection"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         dataset_uuid = options.get("dataset_uuid")
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
@@ -192,13 +201,17 @@ class YoloSegmentationExporter(BaseExporter):
             )
 
         processed_count = 0
+        skipped_seen = set()
         with Pool(processes=safe_workers) as pool:
             for result in pool.imap_unordered(process_seg_frame_worker, all_tasks):
+                if note_worker_skip(self, result, skipped_seen):
+                    continue
                 if result:
                     processed_count += 1
                     if processed_count % 50 == 0 and dataset_uuid:
                         progress_msg = f"Processed {processed_count}/{len(all_tasks)} segmentation images..."
                         database.update_dataset_status(dataset_uuid, status="PROCESSING", message=progress_msg)
+        flush_worker_skip_warnings(self, "YOLO segmentation")
 
         if yaml:
             yaml_content = {

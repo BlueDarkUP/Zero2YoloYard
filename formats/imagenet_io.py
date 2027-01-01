@@ -16,6 +16,7 @@ from .base import (
     frame_image_name,
     note_missing_source_image,
     space_delimited_label,
+    warn_label_rename_collisions,
     warn_label_whitespace,
     warn_invalid_image_format,
     ImportBundle,
@@ -193,6 +194,7 @@ class ImageNetExporter(BaseFormatExporter):
         os.makedirs(export_dir, exist_ok=True)
         multi = is_multi_video(frames_data)
         classes_used = set()
+        label_pairs = []
         allocators: Dict[str, UniqueNameAllocator] = {}
         media_copied = 0
         for idx, frame_info in enumerate(frames_data):
@@ -200,6 +202,7 @@ class ImageNetExporter(BaseFormatExporter):
             if not cls:
                 continue
             safe_cls = _safe_path_segment(cls)
+            label_pairs.append((cls, safe_cls))
             classes_used.add(safe_cls)
             target_dir = _safe_join_under(export_dir, safe_cls)
             os.makedirs(target_dir, exist_ok=True)
@@ -228,6 +231,7 @@ class ImageNetExporter(BaseFormatExporter):
             else:
                 note_missing_source_image(self, frame_info,
                                           f"{safe_cls}/")
+        warn_label_rename_collisions(self, label_pairs, "ImageNet")
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
         flush_missing_source_image_warnings(
@@ -253,6 +257,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
         media_copied = 0
         lines = []
         classes = []
+        label_pairs = []
         for idx, frame_info in enumerate(frames_data):
             cls = _frame_class(frame_info)
             if not cls:
@@ -261,6 +266,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
             # importer (rsplit), so a spaced class name would be
             # truncated to its last word and corrupt the path.
             safe_cls, cls_changed = space_delimited_label(cls)
+            label_pairs.append((cls, safe_cls))
             if cls_changed:
                 warn_label_whitespace(self, cls, safe_cls, "ImageNet TXT")
             cls = safe_cls
@@ -288,6 +294,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
             elif save_media:
                 note_missing_source_image(self, frame_info, rel)
             lines.append(f"{rel} {cls}")
+        warn_label_rename_collisions(self, label_pairs, "ImageNet TXT")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))
         flush_missing_source_image_warnings(self, "ImageNet TXT")

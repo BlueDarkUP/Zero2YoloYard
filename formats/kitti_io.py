@@ -7,16 +7,21 @@ import os
 import shutil
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from annotation_model import cuboid3d_corners, cuboid_center, cuboid_dimensions
+from annotation_model import (
+    cuboid3d_corners, cuboid_center, cuboid_dimensions, cuboid_rotation_y,
+)
 from .base import (
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    finite_float,
+    finite_int,
     flush_missing_source_image_warnings,
     frame_image_name,
     note_missing_source_image,
     space_delimited_label,
+    warn_label_rename_collisions,
     warn_label_whitespace,
     warn_locked_image_format,
     ImportBundle,
@@ -338,6 +343,7 @@ class KittiExporter(BaseFormatExporter):
         if save_media:
             os.makedirs(image_dir, exist_ok=True)
         max_frame = 0
+        label_pairs = []
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
             max_frame = max(max_frame, idx if multi else frame_number)
@@ -352,10 +358,11 @@ class KittiExporter(BaseFormatExporter):
             if isinstance(ann, AnnotationData):
                 for obj in ann.sorted_objects():
                     safe_label, label_changed = space_delimited_label(obj.label)
+                    label_pairs.append((obj.label, safe_label))
                     if label_changed:
                         warn_label_whitespace(self, obj.label, safe_label,
                                               "KITTI")
-                    line = _object_to_kitti_line(obj, self.mode)
+                    line = _object_to_kitti_line(obj, self.mode, self)
                     if line:
                         lines.append(line)
                     else:
@@ -387,9 +394,11 @@ class KittiExporter(BaseFormatExporter):
         safe_classes = []
         for name in class_list:
             safe_name, name_changed = space_delimited_label(name)
+            label_pairs.append((name, safe_name))
             if name_changed:
                 warn_label_whitespace(self, name, safe_name, "KITTI")
             safe_classes.append(safe_name)
+        warn_label_rename_collisions(self, label_pairs, "KITTI")
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(safe_classes))
         flush_missing_source_image_warnings(self, "KITTI")
@@ -402,7 +411,7 @@ class Kitti3DExporter(KittiExporter):
     mode = "3d"
 
 
-def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
+def _object_to_kitti_line(obj, mode: str, exporter=None) -> Optional[str]:
     bbox = obj.get_bbox()
     if not bbox or len(bbox) != 4:
         return None
@@ -411,13 +420,25 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
         if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
             return None
         attrs = obj.attributes or {}
-        trunc = float(attrs.get("truncated", 0.0) or 0.0)
-        occ = int(float(attrs.get("occlusion", 1 if obj.occluded else 0) or 0))
-        alpha = float(attrs.get("alpha", -10.0) if attrs.get("alpha") is not None else -10.0)
+        # Numeric attributes may carry inf/nan (float or string form):
+        # fall back to the field defaults with a warning instead of
+        # dropping the whole object or crashing on int(inf).
+        trunc = finite_float(attrs.get("truncated") or 0.0, 0.0,
+                             exporter, "truncated", "KITTI")
+        occ = finite_int(
+            attrs.get("occlusion", 1 if obj.occluded else 0) or 0,
+            1 if obj.occluded else 0, exporter, "occlusion", "KITTI")
+        alpha = finite_float(attrs.get("alpha"), -10.0,
+                             exporter, "alpha", "KITTI")
         cuboid = obj.cuboid or {}
-        ry = float(cuboid.get("rotation_y", attrs.get("rotation_y", 0.0)) or 0.0)
-        if not all(math.isfinite(v) for v in (trunc, alpha, ry)):
-            return None
+        ry = cuboid_rotation_y(cuboid)
+        if ry is None:
+            ry = finite_float(attrs.get("rotation_y"), 0.0,
+                              exporter, "rotation_y", "KITTI")
+            if cuboid.get("rotation_y") is not None \
+                    and attrs.get("rotation_y") is None:
+                finite_float(cuboid.get("rotation_y"), 0.0,
+                             exporter, "rotation_y", "KITTI")
         if mode == "3d" and obj.type == "cuboid":
             # Canonical center/dimensions, honoring the location /
             # scale / size aliases; a malformed center (missing dict
@@ -433,11 +454,18 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
                     return None
                 loc = [0.0, 0.0, 0.0]
             dims = cuboid_dimensions(cuboid)
-            if dims is not None:
+            if dims is not None and all(math.isfinite(v) for v in dims):
                 l, w, h = dims
-            elif attrs.get("dimensions_hwl") and len(attrs["dimensions_hwl"]) >= 3:
-                h, w, l = float(attrs["dimensions_hwl"][0]), float(attrs["dimensions_hwl"][1]), float(attrs["dimensions_hwl"][2])
+            elif isinstance(attrs.get("dimensions_hwl"), (list, tuple)) \
+                    and len(attrs["dimensions_hwl"]) >= 3:
+                h, w, l = (
+                    finite_float(attrs["dimensions_hwl"][i], 0.0,
+                                 exporter, "dimensions_hwl", "KITTI")
+                    for i in range(3))
             else:
+                if dims is not None or attrs.get("dimensions_hwl"):
+                    finite_float(float("inf"), 0.0, exporter,
+                                 "dimensions", "KITTI")
                 h, w, l = 0.0, 0.0, 0.0
             x, y, z = loc
             if not all(math.isfinite(v) for v in (h, w, l, x, y, z)):
@@ -447,5 +475,5 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
                     f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
         return (f"{space_delimited_label(obj.label)[0]} {trunc:.2f} {occ} {alpha:.2f} "
                 f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")
-    except (TypeError, ValueError, IndexError, KeyError):
+    except (TypeError, ValueError, IndexError, KeyError, OverflowError):
         return None
