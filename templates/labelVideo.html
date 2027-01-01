@@ -175,7 +175,6 @@
         border: 1px solid var(--border-color);
         text-transform: uppercase;
         letter-spacing: 0.03em;
-        transition: all 0.2s;
         border-radius: var(--radius-sm);
     }
     .shortcut-key:hover {
@@ -206,7 +205,6 @@
         margin-bottom: 0;
         font-family: 'JetBrains Mono', monospace;
         font-size: 0.8rem;
-        transition: all 0.2s ease-out;
         padding: 0.5rem 0.75rem;
         border-left: 3px solid transparent;
     }
@@ -261,7 +259,6 @@
     }
     .btn {
         border-radius: var(--radius-sm) !important;
-        transition: all 0.2s ease;
     }
     .btn:hover {
         transform: translateY(-1px);
@@ -280,7 +277,6 @@
         background: var(--bg-surface-secondary);
         border: 1px solid var(--border-color);
         color: var(--text-main);
-        transition: all 0.2s ease;
         cursor: pointer;
         user-select: none;
     }
@@ -320,12 +316,9 @@
         color: var(--text-main);
         text-align: center;
         transform: scale(0.96);
-        animation: popIn 0.2s ease-out forwards;
+        
     }
-    @keyframes popIn {
-        to { transform: scale(1); }
-    }
-    .keybind-modal-header {
+        .keybind-modal-header {
         display: flex;
         align-items: center;
         font-family: 'Inter', sans-serif;
@@ -394,7 +387,6 @@
         border-radius: var(--radius-sm);
         font-family: 'JetBrains Mono', monospace;
         font-size: 0.85rem;
-        transition: all 0.2s;
     }
     .tool-input:focus {
         background: var(--bg-input);
@@ -436,7 +428,6 @@
         align-items: center;
         justify-content: space-between;
         padding: 4px 8px;
-        transition: all 0.2s ease;
     }
     .target-frame-box:focus-within {
         border-color: var(--color-success);
@@ -619,6 +610,7 @@
             </button>
         </div>
 
+        <div id="qa-banner-slot">
         {% if task_entity.review_status == 'REJECTED' %}
         <div class="alert alert-danger mx-3 my-2 d-flex align-items-center justify-content-between p-2 font-monospace" style="border-radius: var(--radius-sm); font-size: 0.8rem; background: var(--color-danger-bg); border: 1px solid var(--color-danger); color: var(--color-danger-text);">
             <div>
@@ -640,21 +632,22 @@
             <span class="badge badge-success">CERTIFIED</span>
         </div>
         {% endif %}
+        </div>
         <div class="ide-canvas-wrapper custom-scrollbar">
-            <div id="conflict-recovery-banner" class="position-absolute align-items-center justify-content-between px-3 py-2 border border-danger rounded" style="top: 20px; left: 50%; transform: translateX(-50%); z-index: 120; min-width: min(460px, 92vw); max-width: 92vw; flex-wrap: wrap; display: none; background: rgba(24, 16, 18, 0.96); gap: 12px;">
+            <div id="conflict-recovery-banner" class="position-absolute align-items-center justify-content-between px-3 py-2 border border-danger rounded" style="top: 20px; left: 50%; transform: translateX(-50%); z-index: 120; min-width: min(460px, 92vw); max-width: 92vw; flex-wrap: wrap; display: none; background: var(--bg-surface); border-left: 3px solid var(--color-danger); gap: 12px;">
                 <div class="d-flex align-items-center" style="gap: 10px;">
                     <i class="bi bi-exclamation-triangle-fill text-danger" style="font-size: 1.3rem;"></i>
                     <span id="conflict-recovery-text" class="text-main small font-monospace">Version conflict detected. Your edits are preserved.</span>
                 </div>
                 <div class="d-flex align-items-center" style="gap: 6px; flex-shrink: 0;">
-                    <label class="sr-only" for="conflict-history-select">Saved edit versions</label><select id="conflict-history-select" class="form-select form-select-sm bg-dark text-light border-secondary" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
+                    <label class="sr-only" for="conflict-history-select">Saved edit versions</label><select id="conflict-history-select" class="form-control form-control-sm" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
                     <button type="button" class="btn btn-xs btn-warning" onclick="if(window.annotationCore) window.z2yConfirm('Restore your local edits? This overwrites the server version and discards other saved versions.').then(function(ok){ if(ok) window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null); })">Restore My Edits</button>
                     <button type="button" class="btn btn-xs btn-outline-secondary" onclick="if(window.annotationCore) window.z2yConfirm('Keep server version? Your local edits will be discarded.').then(function(ok){ if(ok) window.annotationCore.dismissConflict(); })">Keep Server</button>
                 </div>
             </div>
             <div id="interpolation-banner" class="position-absolute" style="top: 20px; z-index: 100; min-width: 320px; display: none;">
                 <div class="d-flex align-items-center">
-                    <i class="bi bi-bezier2 mr-3" style="font-size: 1.8rem; text-shadow: 0 0 10px var(--color-warning);"></i>
+                    <i class="bi bi-bezier2 mr-3" style="font-size: 1.8rem; "></i>
                     <div>
                         <strong class="text-uppercase text-warning" style="letter-spacing: 0.1em; font-size: 1.1em;">Interpolation Active</strong><br>
                         <small class="text-monospace text-main">Go to the target frame, adjust the box, then click the interpolation icon in the object list to confirm; Esc to cancel.</small>
@@ -690,7 +683,7 @@
             </div>
             <div id="keyframe-timeline-track" class="position-relative w-100" style="height: 7px; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 4px; margin-bottom: 3px; overflow: hidden; cursor: pointer;" title="Keyframe track: click anywhere to jump">
                 <div id="keyframe-markers-container" class="position-absolute w-100 h-100" style="top: 0; left: 0;"></div>
-                <div id="timeline-current-playhead" class="position-absolute" style="top: 0; bottom: 0; width: 3px; background: var(--color-primary); transition: left 0.05s ease;"></div>
+                <div id="timeline-current-playhead" class="position-absolute" style="top: 0; bottom: 0; width: 3px; background: var(--color-primary); "></div>
             </div>
             <input type="range" class="custom-range" id="frame-slider" min="{{ task_entity.start_frame }}" max="{{ task_entity.end_frame }}" value="{{ task_entity.start_frame }}">
             <div class="shortcut-keys-container">
@@ -836,12 +829,13 @@
 {% endcall %}
 
 <!-- CLIP Zero-Shot Pre-Annotation Modal for labelVideo.html -->
+{% if video_entity.annotation_type == 'classification' %}
 <div class="modal fade" id="labelVideoClipModal" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
         <div class="modal-content border-info" style="background-color: var(--bg-surface);">
             <div class="modal-header bg-info-subtle border-info">
                 <h5 class="modal-title font-monospace font-weight-bold text-info"><i class="bi bi-magic mr-2"></i>CLIP ZERO-SHOT AUTOMATIC ANNOTATOR</h5>
-                <button type="button" class="close text-light" data-dismiss="modal" aria-label="Close">
+                <button type="button" class="close text-main" data-dismiss="modal" aria-label="Close">
                     <span aria-hidden="true">&times;</span>
                 </button>
             </div>
@@ -852,30 +846,30 @@
 
                 <div class="form-row">
                     <div class="form-group col-md-6">
-                        <label class="font-monospace text-light">VISION-LANGUAGE MODEL</label>
-                        <select class="form-control bg-dark text-light border-secondary font-monospace" id="clip-model-select">
+                        <label class="font-monospace text-main">VISION-LANGUAGE MODEL</label>
+                        <select class="form-control font-monospace" id="clip-model-select">
                             <!-- Populated via API -->
                         </select>
                     </div>
                     <div class="form-group col-md-6">
-                        <label class="font-monospace text-light">CONFIDENCE THRESHOLD: <span id="clip-conf-val" class="text-warning">0.40</span></label>
+                        <label class="font-monospace text-main">CONFIDENCE THRESHOLD: <span id="clip-conf-val" class="text-warning">0.40</span></label>
                         <input type="range" class="custom-range" id="clip-conf-threshold" min="0.10" max="0.95" step="0.05" value="0.40">
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label class="font-monospace text-light">PROMPT TEMPLATE</label>
-                    <input type="text" class="form-control bg-dark text-light border-secondary font-monospace" id="clip-prompt-template" value="a photo of a {}" placeholder="e.g. a photo of a {}">
+                    <label class="font-monospace text-main">PROMPT TEMPLATE</label>
+                    <input type="text" class="form-control font-monospace" id="clip-prompt-template" value="a photo of a {}" placeholder="e.g. a photo of a {}">
                     <small class="form-text text-muted">Use <code>{}</code> where the candidate class name should be inserted.</small>
                 </div>
 
                 <div class="form-group">
-                    <label class="font-monospace text-light mb-1">CANDIDATE CLASSES TO EVALUATE</label>
-                    <div id="clip-classes-container" class="p-2 border border-secondary rounded bg-dark" style="max-height: 120px; overflow-y: auto;">
+                    <label class="font-monospace text-main mb-1">CANDIDATE CLASSES TO EVALUATE</label>
+                    <div id="clip-classes-container" class="p-2 border rounded bg-surface-secondary" style="max-height: 120px; overflow-y: auto;">
                         <!-- Checkboxes populated dynamically -->
                     </div>
                     <div class="input-group input-group-sm mt-2">
-                        <input type="text" class="form-control bg-dark text-light border-secondary" id="clip-custom-class-input" placeholder="Add custom label query (e.g. damaged part)">
+                        <input type="text" class="form-control" id="clip-custom-class-input" placeholder="Add custom label query (e.g. damaged part)">
                         <div class="input-group-append">
                             <button class="btn btn-outline-info" type="button" id="clip-add-class-btn"><i class="bi bi-plus-lg"></i> Add Class</button>
                         </div>
@@ -911,7 +905,7 @@
         <div class="modal-content border-secondary" style="background-color: var(--bg-surface);">
             <div class="modal-header bg-surface-secondary border-secondary">
                 <h5 class="modal-title font-monospace font-weight-bold text-main"><i class="bi bi-grid-3x3-gap-fill mr-2 text-primary"></i>VISUAL FEATURE CLUSTERING</h5>
-                <button type="button" class="close text-light" data-dismiss="modal" aria-label="Close">
+                <button type="button" class="close text-main" data-dismiss="modal" aria-label="Close">
                     <span aria-hidden="true">&times;</span>
                 </button>
             </div>
@@ -922,13 +916,13 @@
 
                 <div class="form-row align-items-center mb-3">
                     <div class="col-md-4">
-                        <label class="font-monospace text-light small">EMBEDDING MODEL</label>
-                        <select class="form-control form-control-sm bg-dark text-light border-secondary font-monospace" id="lv-cluster-model-select">
+                        <label class="font-monospace text-main small">EMBEDDING MODEL</label>
+                        <select class="form-control form-control-sm font-monospace" id="lv-cluster-model-select">
                             <!-- Populated via API -->
                         </select>
                     </div>
                     <div class="col-md-3">
-                        <label class="font-monospace text-light small">NUMBER OF CLUSTERS (K): <span id="lv-cluster-k-val" class="text-primary font-weight-bold">6</span></label>
+                        <label class="font-monospace text-main small">NUMBER OF CLUSTERS (K): <span id="lv-cluster-k-val" class="text-primary font-weight-bold">6</span></label>
                         <input type="range" class="custom-range" id="lv-cluster-num-input" min="2" max="20" step="1" value="6" oninput="$('#lv-cluster-k-val').text(this.value)">
                     </div>
                     <div class="col-md-3 pt-3">
@@ -965,6 +959,7 @@
     </div>
 </div>
 
+{% endif %}
 <div id="keybind-modal" class="keybind-modal-backdrop" style="display: none;">
     <div class="keybind-modal-card">
         <div class="keybind-modal-header">
@@ -1035,10 +1030,16 @@
             }
 
             panel.css({ top: topPos + 'px', left: leftPos + 'px', visibility: 'visible', display: 'none' });
-            panel.stop(true, true).fadeIn(150);
+            panel.stop(true, true).show();
 
-        }).on('mouseleave', '.info-trigger', function() {
-            $('#sys-manual-panel').stop(true, true).fadeOut(150);
+        }).on('mouseleave blur', '.info-trigger', function() {
+            $('#sys-manual-panel').stop(true, true).hide();
+        });
+        $('.info-trigger').attr('tabindex', '0').attr('role', 'button').attr('aria-label', 'View help');
+        $(document).on('focus click', '.info-trigger', function() { $(this).trigger('mouseenter'); });
+        $(document).on('keydown', '.info-trigger', function(e) {
+            if (e.key === 'Escape') { $('#sys-manual-panel').hide(); $(this).blur(); }
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(this).trigger('mouseenter'); }
         });
 
         const isSamEnabled = {{ is_sam_enabled | tojson }};
@@ -1064,7 +1065,7 @@
         }
 
         if (!isPoseEnabled) {
-            $('#btn-toggle-gkdt-interactive, #btn-truelam-detect-current, #btn-truelam-apply-dataset, #btn-execute-interpolation').prop('disabled', true).attr('title', "Pose Estimation features are disabled in system settings.");
+            $('#btn-toggle-gkdt-interactive, #btn-truelam-pose-batch, #btn-truelam-pose-dataset-batch, #btn-exec-pose-interpolate').prop('disabled', true).attr('title', "Pose Estimation features are disabled in system settings.");
         }
 
         const settings = {{ settings | tojson }};
@@ -1238,7 +1239,7 @@
                             </div>
                         `;
                         if (res.predictions && res.predictions.length > 0) {
-                            html += '<div class="table-responsive" style="max-height: 200px; overflow-y: auto;"><table class="table table-sm table-dark small font-monospace"><thead><tr><th>Frame</th><th>Predicted Class</th><th>Confidence</th></tr></thead><tbody>';
+                            html += '<div class="table-responsive" style="max-height: 200px; overflow-y: auto;"><table class="table table-sm small font-monospace"><thead><tr><th>Frame</th><th>Predicted Class</th><th>Confidence</th></tr></thead><tbody>';
                             res.predictions.forEach(p => {
                                 html += `<tr><td>#${p.frame_number}</td><td><span class="badge badge-primary">${window.escapeHtmlText ? escapeHtmlText(p.top_class) : p.top_class}</span></td><td>${(p.confidence * 100).toFixed(1)}%</td></tr>`;
                             });
@@ -1261,6 +1262,7 @@
         });
 
         function loadClipModels() {
+            if ("{{ video_entity.annotation_type }}" !== 'classification') return;
             $.get('/api/getClipModels', function(res) {
                 if (res.success && res.models && res.models.length > 0) {
                     const sel = $('#clip-model-select');
@@ -1643,7 +1645,7 @@
             if (!isResizingSidebar) return;
             const containerWidth = $('.ide-layout').width();
             const newWidth = containerWidth - e.clientX;
-            if (newWidth >= 250 && newWidth <= (containerWidth * 0.5)) {
+            if (newWidth >= 280 && newWidth <= 480) {
                 $sidebar.css('width', newWidth + 'px');
                 resizeCanvas();
             }
@@ -1654,6 +1656,14 @@
                 $('body').css({ 'cursor': '', 'user-select': '' });
                 resizeCanvas();
             }
+        });
+
+        $('#sidebar-resizer').on('keydown', function(e) {
+            const cur = $sidebar.outerWidth();
+            let next = null;
+            if (e.key === 'ArrowLeft') next = Math.min(480, cur + 16);
+            else if (e.key === 'ArrowRight') next = Math.max(280, cur - 16);
+            if (next !== null) { e.preventDefault(); $sidebar.css('width', next + 'px'); resizeCanvas(); }
         });
 
         window.reloadClassifications = function() {
@@ -2112,13 +2122,13 @@
             const currentKey = getKeyForClass(className);
             $('#keybind-target-class-badge').text(className);
             $('#keybind-live-display').text(currentKey ? currentKey.toUpperCase() : '?').css('color', '#ffffff');
-            $('#keybind-modal').fadeIn(150);
+            $('#keybind-modal').show();
         }
         window.triggerKeybindPrompt = triggerKeybindPrompt;
 
         function closeKeybindModal() {
             keyBindingTargetClass = null;
-            $('#keybind-modal').fadeOut(150);
+            $('#keybind-modal').hide();
         }
 
         $(document).on('click', '#close-keybind-modal-btn, #cancel-keybind-btn', function() {
@@ -2473,8 +2483,8 @@
 
         function setTrackingUiState(isReview) {
             isReviewMode = isReview;
-            $("#track-controls").slideToggle(isReview);
-            $("#save-bboxes, #sam-toggle-btn, #sam2-track-wrapper, #interactive-mode-toggle, #lam-toggle-btn, #sam3-true-lam-toggle").slideToggle(!isReview);
+            $("#track-controls").toggle(isReview);
+            $("#save-bboxes, #sam-toggle-btn, #sam2-track-wrapper, #interactive-mode-toggle, #lam-toggle-btn, #sam3-true-lam-toggle").toggle(!isReview);
 
             if (!isReview) {
                 $("#track-progress-bar").css("width", "0%").text("0%").removeClass("bg-success bg-danger").addClass("progress-bar-animated");
@@ -2559,7 +2569,7 @@
             window.hoveredPreviewIndex = -1;
             overlappingCycleIndex = 0;
             lastClickPosForCycle = null;
-            $('#interactive-results-controls').slideUp();
+            $('#interactive-results-controls').hide();
             if (shouldRedraw) redrawStaticCanvas();
         }
 
@@ -2579,7 +2589,7 @@
                     success: res => {
                         if (res.success) {
                             interactivePreviewBboxes = res.results;
-                            $('#interactive-results-controls').slideDown();
+                            $('#interactive-results-controls').show();
                             $('#result-threshold').trigger('input');
                             redrawStaticCanvas();
                         } else { window.sysAlert('Prediction failed: ' + res.message, 'error'); }
@@ -2721,7 +2731,7 @@
 
         function resetInterpolationState(reloadFrame = false) {
             interpolationState = { isActive: false, objectId: null, startFrameData: null };
-            $('#interpolation-banner').slideUp();
+            $('#interpolation-banner').hide();
             if (reloadFrame) { frameSlider.trigger("input"); } else { renderBboxList(); redrawStaticCanvas(); }
         }
 
@@ -2748,7 +2758,7 @@
                 suggestions.forEach(sug => {
                     const color = stringToColor(sug.label);
                     suggestionList.append(`
-                        <button type="button" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center bg-transparent text-main border-bottom" style="transition: all 0.2s; border-color: var(--border-color) !important;" data-label="${sug.label}">
+                        <button type="button" class="list-group-item list-group-item-action d-flex justify-content-between align-items-center bg-transparent text-main border-bottom" style=" border-color: var(--border-color) !important;" data-label="${sug.label}">
                             <div><span class="color-swatch" style="background-color: ${color};"></span> ${sug.label}</div>
                             <span class="badge badge-primary rounded-0">${(sug.score * 100).toFixed(1)}%</span>
                         </button>
@@ -2844,6 +2854,7 @@
             }
 
             window.setFrameImage(newFrameNumber);
+            if (window.annotationCore) window.annotationCore.loadFrame(newFrameNumber, window.frameImageUrl(newFrameNumber));
             if (frameImage.complete) { loadBboxesForFrame(newFrameNumber); smartTriggerPreprocess(newFrameNumber); }
 
             const currentFrameThreshold = frameConfidence[newFrameNumber] ?? 0.50;
@@ -3355,7 +3366,8 @@
                     $btn.prop('disabled', false);
                     if (!res.success) { window.sysAlert('Error: ' + res.message, 'error'); return; }
                     const current = res.sam3_prompt || '';
-                    const next = await new Promise(resolve => { window.sysPrompt('SAM3 retrieval text for class [' + activeClass + '] (empty = use class name)', resolve, current, {allowEmpty: true, placeholder: 'e.g. a red plastic cube'}); });
+                    const next = await new Promise(resolve => { window.sysPrompt({ title: 'EDIT PROMPT', message: 'SAM3 retrieval text for class [' + activeClass + '] (empty = use class name)', defaultValue: current, allowEmpty: true, placeholder: 'e.g. a red plastic cube', onCancel: () => resolve(null) }, resolve); });
+                    if (next === null) return;
                     $.ajax({
                         url: '/api/setClassSam3Prompt', type: 'POST', contentType: 'application/json',
                         data: JSON.stringify({ class_name: activeClass, sam3_prompt: next, video_uuid: videoUuid }),
@@ -3410,7 +3422,7 @@
             isTrueLamModeActive = !isTrueLamModeActive;
             window.isTrueLamModeActive = isTrueLamModeActive;
             $(this).toggleClass('active', isTrueLamModeActive);
-            $('#sam3-true-lam-controls').slideToggle(isTrueLamModeActive);
+            $('#sam3-true-lam-controls').toggle(isTrueLamModeActive);
             
             if (isTrueLamModeActive) {
                 $(this).html('<i class="bi bi-chat-square-text-fill"></i> TRUE LAM ON').addClass('btn-warning text-dark').removeClass('btn-outline-warning');
@@ -3742,7 +3754,7 @@
             if (!interpolationState.isActive) {
                 interpolationState.isActive = true; interpolationState.objectId = clickedBox.id;
                 interpolationState.startFrameData = { frame_number: currentFrame, bbox: JSON.parse(JSON.stringify(clickedBox)) };
-                $('#interpolation-banner').slideDown(); showToast(`Keyframe 1 set. Move to target frame.`, 5000);
+                $('#interpolation-banner').show(); showToast(`Keyframe 1 set. Move to target frame.`, 5000);
             } else if (interpolationState.objectId === clickedBox.id) {
                 if (currentFrame === interpolationState.startFrameData.frame_number) { showToast("Move to different frame.", 3000); return; }
                 if (!(await window.z2yConfirm('Interpolate frames ' + interpolationState.startFrameData.frame_number + ' -> ' + currentFrame + '? Intermediate frames will be overwritten.'))) return;
@@ -3786,7 +3798,7 @@
             isInteractiveMode = !isInteractiveMode;
             window.isInteractiveMode = isInteractiveMode;
             $(this).toggleClass('active', isInteractiveMode);
-            $('#interactive-segment-controls').slideToggle(isInteractiveMode);
+            $('#interactive-segment-controls').toggle(isInteractiveMode);
             if (isInteractiveMode) {
                 $(this).html('<i class="bi bi-crosshair"></i> SMART SELECT ON').addClass('btn-info').removeClass('btn-outline-info');
                 if(isLamModeActive) $('#lam-toggle-btn').click();
@@ -3816,7 +3828,7 @@
                 success: function(res) {
                     if (res.success) {
                         interactivePreviewBboxes = res.results;
-                        $('#interactive-results-controls').slideDown(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
+                        $('#interactive-results-controls').show(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
                         showToast(`Found ${res.results.length} entities.`, 4000);
                         if (res.warning) { showToast(res.warning, 6000); }
                         setTimeout(() => {
@@ -4001,7 +4013,7 @@
             if (e.isComposing || e.keyCode === 229) return;
             if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
             if ($('.modal.show').length || $('#apply-scope-modal').is(':visible') || $('#keybind-modal').is(':visible')) return;
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveCurrentFrameAnnotations(); return; }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); $('#save-bboxes').click(); return; }
             const key = e.key.toLowerCase();
 
             if (key === 'c') { e.preventDefault(); isCKeyPressed = true; }
@@ -4110,7 +4122,6 @@
     });
 </script>
 <script src="{{ url_for('static', filename='js/annotation/annotation_core.js') }}?v=2"></script>
-<script src="{{ url_for('static', filename='js/annotation/annotator_detection.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/annotation/annotator_segmentation.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/annotation/annotator_classification.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/annotation/annotator_pose.js') }}?v=2"></script>
@@ -4191,12 +4202,6 @@
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('bbox');
             }
 
-            $('#frame-slider').on('input', function() {
-                const newFrameNumber = parseInt($(this).val());
-                window.setFrameImage(newFrameNumber);
-                window.annotationCore.loadFrame(newFrameNumber, window.frameImageUrl(newFrameNumber));
-            });
-
             const initialImageUrl = document.getElementById('frame-image').src;
             window.annotationCore.loadFrame(parseInt($('#frame-slider').val()), initialImageUrl);
 
@@ -4223,7 +4228,7 @@
         $('#btn-auto-interpolate-track').on('click', executeAutoTrackInterpolation);
 
         $('#btn-toggle-canvas-filters').on('click', function() {
-            $('#canvas-filters-panel').slideToggle(120);
+            $('#canvas-filters-panel').toggle();
         });
 
         try {
@@ -4362,7 +4367,7 @@
         $('#val-filter-saturation').text(s + '%');
 
         const filterCss = `brightness(${b}%) contrast(${c}%) saturate(${s}%) invert(${inv})`;
-        $('#frame-image, #static-canvas, #dynamic-canvas').css('filter', filterCss);
+        $('#frame-image').css('filter', filterCss);
     }
 
     async function simplifySelectedPolygon() {
@@ -4503,7 +4508,7 @@
     }
 
     let _qaReviewStatus = "{{ task_entity.review_status }}", _qaTaskStatus = "{{ task_entity.status }}";
-    function updateQaStatusUi(reviewStatus, taskStatus) {
+    function updateQaStatusUi(reviewStatus, taskStatus, notes, reviewer) {
         _qaReviewStatus = reviewStatus; _qaTaskStatus = taskStatus;
         const badge = document.getElementById('qa-status-badge');
         if (badge) {
@@ -4513,6 +4518,17 @@
                 PENDING_REVIEW: '<span class="badge badge-warning font-monospace ml-1" style="font-size: 0.62rem;"><i class="bi bi-hourglass-split mr-1"></i>AWAITING QA</span>'
             };
             badge.innerHTML = map[reviewStatus] || (taskStatus === 'SUBMITTED' ? map.PENDING_REVIEW : '');
+        }
+        const slot = document.getElementById('qa-banner-slot');
+        if (slot) {
+            const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+            if (reviewStatus === 'REJECTED') {
+                slot.innerHTML = '<div class="alert alert-danger mx-3 my-2 d-flex align-items-center justify-content-between p-2 font-monospace" style="border-radius: var(--radius-sm); font-size: 0.8rem;"><div><i class="bi bi-exclamation-octagon-fill mr-2"></i><strong>[QA REJECTION NOTE' + (reviewer ? ' from @' + esc(reviewer) : '') + ']:</strong> <span>' + esc(notes || 'Please revise bounding boxes and class labels to match dataset guidelines.') + '</span></div><span class="badge badge-danger">NEEDS REVISION</span></div>';
+            } else if (reviewStatus === 'APPROVED') {
+                slot.innerHTML = '<div class="alert alert-success mx-3 my-2 d-flex align-items-center justify-content-between p-2 font-monospace" style="border-radius: var(--radius-sm); font-size: 0.8rem;"><div><i class="bi bi-patch-check-fill mr-2"></i><strong>[QA CERTIFIED]:</strong> This task has been audited and approved.' + (notes ? ' <span class="ml-2 text-muted">Notes: ' + esc(notes) + '</span>' : '') + '</div><span class="badge badge-success">CERTIFIED</span></div>';
+            } else {
+                slot.innerHTML = '';
+            }
         }
         const submitBtn = document.getElementById('btn-submit-qa-review');
         if (submitBtn) {
@@ -4572,7 +4588,7 @@
             const data = await resp.json();
             if (data.success) {
                 if (window.showToast) window.showToast(`Task ${decision.toLowerCase()}!`, decision === 'APPROVED' ? 'success' : 'danger');
-                updateQaStatusUi(decision, decision === 'APPROVED' ? 'COMPLETED' : 'IN_PROGRESS');
+                updateQaStatusUi(decision, decision === 'APPROVED' ? 'COMPLETED' : 'IN_PROGRESS', notes);
             } else {
                 window.sysAlert(data.message || 'Action failed.','error');
             }
