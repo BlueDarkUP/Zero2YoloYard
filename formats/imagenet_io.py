@@ -12,7 +12,11 @@ from .base import (
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    flush_missing_source_image_warnings,
     frame_image_name,
+    note_missing_source_image,
+    space_delimited_label,
+    warn_label_whitespace,
     warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
@@ -221,8 +225,14 @@ class ImageNetExporter(BaseFormatExporter):
                 copy_image_as(image_path,
                               _safe_join_under(target_dir, filename))
                 media_copied += 1
+            else:
+                note_missing_source_image(self, frame_info,
+                                          f"{safe_cls}/")
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
+        flush_missing_source_image_warnings(
+            self, "ImageNet",
+            detail="class folders were written but no image was copied")
         warn_invalid_image_format(self, options, media_copied)
 
 
@@ -247,6 +257,13 @@ class ImageNetTxtExporter(BaseFormatExporter):
             cls = _frame_class(frame_info)
             if not cls:
                 continue
+            # labels.txt is "path class" split on whitespace by the
+            # importer (rsplit), so a spaced class name would be
+            # truncated to its last word and corrupt the path.
+            safe_cls, cls_changed = space_delimited_label(cls)
+            if cls_changed:
+                warn_label_whitespace(self, cls, safe_cls, "ImageNet TXT")
+            cls = safe_cls
             if cls not in classes:
                 classes.append(cls)
             image_path = frame_info.get("image_path")
@@ -268,7 +285,10 @@ class ImageNetTxtExporter(BaseFormatExporter):
                 copy_image_as(image_path,
                               _safe_join_under(export_dir, "images", filename))
                 media_copied += 1
+            elif save_media:
+                note_missing_source_image(self, frame_info, rel)
             lines.append(f"{rel} {cls}")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))
+        flush_missing_source_image_warnings(self, "ImageNet TXT")
         warn_invalid_image_format(self, options, media_copied)

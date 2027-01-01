@@ -2,7 +2,9 @@ import os
 import shutil
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
-from ..base import BaseExporter, export_image_extension, copy_export_image, write_export_image
+from ..base import (BaseExporter, export_image_extension, copy_export_image,
+                    write_export_image, note_missing_source_image,
+                    flush_missing_source_image_warnings, exported_frame_size)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -14,6 +16,7 @@ class PascalVOCExporter(BaseExporter):
     annotation_types = ["detection"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
@@ -31,13 +34,17 @@ class PascalVOCExporter(BaseExporter):
             dst_img_path = os.path.join(images_dir, img_filename)
             if os.path.exists(src_img_path):
                 copy_export_image(src_img_path, dst_img_path)
+            else:
+                note_missing_source_image(self, frame_info, img_filename)
 
             annotation_elem = ET.Element("annotation")
             ET.SubElement(annotation_elem, "filename").text = img_filename
 
+            img_width, img_height = exported_frame_size(
+                frame_info, src_img_path)
             size_elem = ET.SubElement(annotation_elem, "size")
-            ET.SubElement(size_elem, "width").text = str(frame_info['width'])
-            ET.SubElement(size_elem, "height").text = str(frame_info['height'])
+            ET.SubElement(size_elem, "width").text = str(img_width)
+            ET.SubElement(size_elem, "height").text = str(img_height)
             ET.SubElement(size_elem, "depth").text = "3"
 
             annotations: AnnotationData = frame_info["annotations"]
@@ -59,10 +66,10 @@ class PascalVOCExporter(BaseExporter):
                 x1, y1, x2, y2 = bbox
                 x_min, x_max = min(float(x1), float(x2)), max(float(x1), float(x2))
                 y_min, y_max = min(float(y1), float(y2)), max(float(y1), float(y2))
-                x1_c = max(0, min(frame_info['width'], int(x_min)))
-                y1_c = max(0, min(frame_info['height'], int(y_min)))
-                x2_c = max(0, min(frame_info['width'], int(x_max)))
-                y2_c = max(0, min(frame_info['height'], int(y_max)))
+                x1_c = max(0, min(img_width, int(x_min)))
+                y1_c = max(0, min(img_height, int(y_min)))
+                x2_c = max(0, min(img_width, int(x_max)))
+                y2_c = max(0, min(img_height, int(y_max)))
 
                 ET.SubElement(bndbox, "xmin").text = str(x1_c)
                 ET.SubElement(bndbox, "ymin").text = str(y1_c)
@@ -72,3 +79,4 @@ class PascalVOCExporter(BaseExporter):
             xml_str = minidom.parseString(ET.tostring(annotation_elem)).toprettyxml(indent="  ")
             with open(os.path.join(annotations_dir, xml_filename), "w", encoding="utf-8") as f:
                 f.write(xml_str)
+        flush_missing_source_image_warnings(self, "Pascal VOC")

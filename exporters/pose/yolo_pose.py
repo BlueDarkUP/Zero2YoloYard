@@ -4,7 +4,10 @@ import cv2
 import yaml
 import json
 import numpy as np
-from ..base import BaseExporter, partition_dataset_frames, export_image_extension, copy_export_image, write_export_image
+from ..base import (BaseExporter, partition_dataset_frames,
+                    export_image_extension, copy_export_image,
+                    write_export_image, note_missing_source_image,
+                    flush_missing_source_image_warnings)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -17,6 +20,7 @@ class YOLOPoseExporter(BaseExporter):
     annotation_types = ["pose"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
@@ -69,6 +73,9 @@ class YOLOPoseExporter(BaseExporter):
 
                 if os.path.exists(src_img_path):
                     copy_export_image(src_img_path, dst_img_path)
+                else:
+                    note_missing_source_image(self, frame_info,
+                                              img_filename)
 
                 annotations: AnnotationData = frame_info["annotations"]
                 lines = []
@@ -119,6 +126,7 @@ class YOLOPoseExporter(BaseExporter):
                 with open(dst_txt_path, 'w', encoding='utf-8') as f:
                     f.write("\n".join(lines))
 
+        flush_missing_source_image_warnings(self, "YOLO pose")
         # Generate data.yaml
         yaml_content = {
             'path': '.',

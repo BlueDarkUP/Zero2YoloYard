@@ -28,14 +28,16 @@ from .base import (
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    exported_image_size,
+    flush_missing_source_image_warnings,
     frame_image_name,
+    note_missing_source_image,
     warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
     ImportedObject,
     ImportedSequence,
     guess_annotation_type,
-    image_size,
     natural_key,
 )
 
@@ -663,17 +665,30 @@ class CvatXmlExporter(BaseFormatExporter):
         from .base import is_multi_video
         multi = is_multi_video(frames_data)
         frame_ids, had_dup_frames = _unique_frame_ids(frames_data, multi)
-        if had_dup_frames and not video_mode:
+        uniquified = multi or had_dup_frames
+        if video_mode and uniquified:
+            # Video mode has one frame axis: frames from several
+            # videos (or duplicate frame numbers) would otherwise
+            # land on the same frame and tracks sharing a track_id
+            # across videos would silently merge into one track.
+            self.last_warnings.append(
+                "Multiple videos or duplicate frame numbers in CVAT "
+                "video export; frame ids were uniquified by sequence "
+                "index instead of frame number and tracks are "
+                "distinguished per video.")
+        elif had_dup_frames:
             self.last_warnings.append(
                 "Duplicate frame numbers in export; CVAT image ids were "
                 "uniquified by sequence index instead of frame number.")
-        effective_frame_count = _frame_count(frames_data)
-        if not video_mode and had_dup_frames:
-            # Ids became sequence indices 0..n-1; count matches them.
+        if uniquified:
+            # Ids became sequence indices 0..n-1; size/stop_frame
+            # must match them, not the largest source frame number.
             effective_frame_count = len(frames_data)
-        elif not video_mode and frame_ids:
-            effective_frame_count = max(effective_frame_count,
-                                        max(frame_ids) + 1)
+        else:
+            effective_frame_count = _frame_count(frames_data)
+            if frame_ids:
+                effective_frame_count = max(effective_frame_count,
+                                            max(frame_ids) + 1)
         root = ET.Element("annotations")
         ET.SubElement(root, "version").text = "1.1"
         meta = ET.SubElement(root, "meta")
@@ -701,56 +716,67 @@ class CvatXmlExporter(BaseFormatExporter):
 
         media_copied = 0
         if video_mode:
-            tracks: Dict[str, ET.Element] = {}
-            used_track_ids = set()
-            for frame_info in frames_data:
-                for obj in _objects(frame_info):
-                    if obj.track_id is not None:
-                        try:
-                            used_track_ids.add(int(obj.track_id))
-                        except (TypeError, ValueError):
-                            pass
+            tracks: Dict[Any, ET.Element] = {}
+            # Output track ids must be unique per exported track: the
+            # first track claiming a source track_id keeps it, a
+            # distinct track reusing the same id (another video, or
+            # another label) gets a fresh allocated id instead of
+            # merging into / duplicating the first track element.
+            claimed_track_ids = set()
             next_generated_track = 1
 
-            def allocate_track_id():
+            def allocate_track_id(preferred=None):
                 nonlocal next_generated_track
-                while next_generated_track in used_track_ids:
+                if preferred is not None \
+                        and preferred not in claimed_track_ids:
+                    claimed_track_ids.add(preferred)
+                    return preferred
+                while next_generated_track in claimed_track_ids:
                     next_generated_track += 1
                 value = next_generated_track
-                used_track_ids.add(value)
+                claimed_track_ids.add(value)
                 next_generated_track += 1
                 return value
 
-            for frame_info in frames_data:
-                frame_number = int(frame_info.get("frame_number", 0))
+            for idx, frame_info in enumerate(frames_data):
+                out_frame_id = frame_ids[idx]
+                video_key = str(frame_info.get("video_uuid") or "")
                 for obj in _objects(frame_info):
-                    track_key = str(obj.track_id) if obj.track_id is not None else f"{obj.label}:{obj.id}"
+                    if obj.track_id is not None:
+                        track_key = (video_key, str(obj.track_id),
+                                     str(obj.label))
+                    else:
+                        track_key = (video_key, f"{obj.label}:{obj.id}")
                     track = tracks.get(track_key)
                     if track is None:
                         try:
-                            track_id = int(obj.track_id) if obj.track_id is not None else allocate_track_id()
+                            preferred = int(obj.track_id) \
+                                if obj.track_id is not None else None
                         except (TypeError, ValueError):
-                            track_id = allocate_track_id()
+                            preferred = None
+                        track_id = allocate_track_id(preferred)
                         track = ET.SubElement(root, "track", {
                             "id": str(track_id), "label": str(obj.label),
                             "group_id": str(int(obj.group or 0)), "source": obj.source or "manual",
                         })
                         _serialize_attributes(track, obj.attributes)
                         tracks[track_key] = track
-                    shape_elem = _object_to_xml_element(obj, include_frame=frame_number)
+                    shape_elem = _object_to_xml_element(obj, include_frame=out_frame_id)
                     if shape_elem is not None:
                         track.append(shape_elem)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
         else:
             allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
-                width = int(frame_info.get("width") or options.get("width") or 0)
-                height = int(frame_info.get("height") or options.get("height") or 0)
                 image_path = _frame_path(frame_info)
-                if image_path and (not width or not height):
-                    width, height = image_size(image_path)
+                sized = dict(frame_info)
+                if not sized.get("width"):
+                    sized["width"] = options.get("width") or 0
+                if not sized.get("height"):
+                    sized["height"] = options.get("height") or 0
+                width, height = exported_image_size(sized, image_path)
                 _stem, name = frame_image_name(
                     allocator, frame_info, idx, multi_video=multi,
                     image_path=image_path, save_media=save_media,
@@ -762,6 +788,8 @@ class CvatXmlExporter(BaseFormatExporter):
                 if save_media and image_path and os.path.exists(image_path):
                     copy_image_as(image_path, os.path.join(images_dir, name))
                     media_copied += 1
+                elif save_media:
+                    note_missing_source_image(self, frame_info, name)
                 for obj in _objects(frame_info):
                     elem = _object_to_xml_element(obj)
                     if elem is not None:
@@ -780,6 +808,7 @@ class CvatXmlExporter(BaseFormatExporter):
         except AttributeError:
             pass
         tree.write(os.path.join(export_dir, "annotations.xml"), encoding="utf-8", xml_declaration=True)
+        flush_missing_source_image_warnings(self, "CVAT XML")
         warn_invalid_image_format(self, options, media_copied)
 
 
@@ -803,17 +832,24 @@ class CvatJsonExporter(BaseFormatExporter):
         from .base import is_multi_video
         multi = is_multi_video(frames_data)
         frame_ids, had_dup_frames = _unique_frame_ids(frames_data, multi)
-        if had_dup_frames and not video_mode:
+        uniquified = multi or had_dup_frames
+        if video_mode and uniquified:
+            self.last_warnings.append(
+                "Multiple videos or duplicate frame numbers in CVAT "
+                "video export; frame ids were uniquified by sequence "
+                "index instead of frame number and tracks are "
+                "distinguished per video.")
+        elif had_dup_frames:
             self.last_warnings.append(
                 "Duplicate frame numbers in export; CVAT image ids were "
                 "uniquified by sequence index instead of frame number.")
-        effective_frame_count = _frame_count(frames_data)
-        if not video_mode and had_dup_frames:
-            # Ids became sequence indices 0..n-1; count matches them.
+        if uniquified:
             effective_frame_count = len(frames_data)
-        elif not video_mode and frame_ids:
-            effective_frame_count = max(effective_frame_count,
-                                        max(frame_ids) + 1)
+        else:
+            effective_frame_count = _frame_count(frames_data)
+            if frame_ids:
+                effective_frame_count = max(effective_frame_count,
+                                            max(frame_ids) + 1)
         payload: Dict[str, Any] = {
             "version": "1.1",
             "name": options.get("name") or "z2yy_export",
@@ -830,11 +866,15 @@ class CvatJsonExporter(BaseFormatExporter):
         }
         media_copied = 0
         if video_mode:
-            tracks: Dict[str, Dict[str, Any]] = {}
-            for frame_info in frames_data:
-                frame_number = int(frame_info.get("frame_number", 0))
+            tracks: Dict[Any, Dict[str, Any]] = {}
+            for idx, frame_info in enumerate(frames_data):
+                out_frame_id = frame_ids[idx]
+                video_key = str(frame_info.get("video_uuid") or "")
                 for obj in _objects(frame_info):
-                    key = str(obj.track_id) if obj.track_id is not None else f"{obj.label}:{obj.id}"
+                    if obj.track_id is not None:
+                        key = (video_key, str(obj.track_id), str(obj.label))
+                    else:
+                        key = (video_key, f"{obj.label}:{obj.id}")
                     track = tracks.get(key)
                     if track is None:
                         track = {"id": len(tracks) + 1, "label": obj.label,
@@ -844,10 +884,14 @@ class CvatJsonExporter(BaseFormatExporter):
                         tracks[key] = track
                     shape = _object_to_json(obj)
                     if shape is not None:
-                        shape["frame"] = frame_number
+                        shape["frame"] = out_frame_id
+                        # The exported track id, not the source one:
+                        # the same source track_id in another video
+                        # is a different exported track.
+                        shape["track_id"] = track["id"]
                         track["shapes"].append(shape)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
+                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
             payload["tracks"] = list(tracks.values())
         else:
             allocator = UniqueNameAllocator()
@@ -855,10 +899,7 @@ class CvatJsonExporter(BaseFormatExporter):
                 frame_number = int(frame_info.get("frame_number", idx))
                 out_frame_id = frame_ids[idx]
                 image_path = _frame_path(frame_info)
-                width = int(frame_info.get("width") or 0)
-                height = int(frame_info.get("height") or 0)
-                if image_path and (not width or not height):
-                    width, height = image_size(image_path)
+                width, height = exported_image_size(frame_info, image_path)
                 _stem, name = frame_image_name(
                     allocator, frame_info, idx, multi_video=multi,
                     image_path=image_path, save_media=save_media,
@@ -866,6 +907,8 @@ class CvatJsonExporter(BaseFormatExporter):
                 if save_media and image_path and os.path.exists(image_path):
                     copy_image_as(image_path, os.path.join(images_dir, name))
                     media_copied += 1
+                elif save_media:
+                    note_missing_source_image(self, frame_info, name)
                 payload["images"].append({
                     "id": out_frame_id,
                     "name": name,
@@ -889,6 +932,7 @@ class CvatJsonExporter(BaseFormatExporter):
                         payload["tags"].append({"label": cls, "frame": out_frame_id})
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        flush_missing_source_image_warnings(self, "CVAT JSON")
         warn_invalid_image_format(self, options, media_copied)
 
 

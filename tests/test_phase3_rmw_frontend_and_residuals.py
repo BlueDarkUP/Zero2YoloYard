@@ -993,12 +993,12 @@ console.log(JSON.stringify({ loaded: core._getFrameState(0).loaded }));
         }, role='annotator')
         self.assertNotIn('sneaky_cls', database.get_all_class_labels(video_uuid=vu))
 
-        # 3. attributes "1e999" -> 400
+        # 3. attributes "1e999" is OCR free text -> 200 (labels still reject non-finite literals)
         r_1e = self._post('/saveFrameAnnotations', {
             'video_uuid': vu, 'frame_number': 0, 'expected_version': 3,
             'annotations_json': {'objects': [{'id': 'o1', 'type': 'bbox', 'label': 'car', 'bbox': [10, 10, 50, 50], 'attributes': {'ocr': '1e999'}}]},
         }, role='admin')
-        self.assertEqual(r_1e.status_code, 400)
+        self.assertEqual(r_1e.status_code, 200)
 
         # 4. deleteDataset bogus -> 404, setClassSam3Prompt bogus video -> 404
         self.assertEqual(self._post('/deleteDataset', {'dataset_uuid': 'no_such_ds'}, role='admin').status_code, 404)

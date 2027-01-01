@@ -27,6 +27,7 @@ class MultiShapeAnnotator {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
             if (window.__z2yCKeyPressed && String(e.key || '').toLowerCase() === 'c') return;
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
+            if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
             if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
                 this.finishCurrent(true);
@@ -129,8 +130,11 @@ class MultiShapeAnnotator {
     }
 
     finishCurrent(force = false) {
+        // No selected class: never invent a ghost label; buffers stay
+        // intact so selecting a class and finishing again still works.
         const cls = this.requireClass();
-        if (!cls) return;
+        if (!cls) return false;
+        const objectCountBefore = (this.core.annotations.objects || []).length;
         if (this.polygonPoints.length >= 3) {
             // Degenerate ring (collinear / duplicate-collapsed): reject
             // and keep editing instead of committing a zero-area polygon.
@@ -150,7 +154,21 @@ class MultiShapeAnnotator {
                 this.polygonPoints = distinct.map(p => [p[0], p[1]]);
                 this.toast('Polygon rejected: points are collinear or degenerate (zero area). Keep editing or press Esc to cancel.', 3000);
                 this.core.render();
-                return;
+                return false;
+            }
+            // Same outer-ring rules as a vertex drag: no self-intersection
+            // (a bowtie can have non-zero signed area) or fold-back spike.
+            // Illegal rings keep editing and commit nothing.
+            const ringResult = this.validateOuterRing({
+                polygon: distinct.map(p => [p[0], p[1]]),
+                points: distinct.map(p => [p[0], p[1]]),
+                holes: []
+            });
+            if (!ringResult.ok) {
+                this.polygonPoints = distinct.map(p => [p[0], p[1]]);
+                this.toast(`Polygon rejected: ${ringResult.reason} Keep editing or press Esc to cancel.`, 3000);
+                this.core.render();
+                return false;
             }
             const obj = this.newObject('polygon', cls, { points: distinct.map(p => [p[0], p[1]]), polygon: distinct.map(p => [p[0], p[1]]) });
             this.commit(obj);
@@ -174,7 +192,7 @@ class MultiShapeAnnotator {
                 this.polylinePoints = pruned;
                 this.toast('Polyline rejected: duplicate consecutive points removed. Keep editing, then finish again, or press Esc to cancel.', 3000);
                 this.core.render();
-                return;
+                return false;
             }
             const obj = this.newObject('polyline', cls, { points: this.polylinePoints.map(p => [p[0], p[1]]) });
             this.commit(obj);
@@ -193,6 +211,7 @@ class MultiShapeAnnotator {
         this.previewEllipse = null;
         this.previewCuboid = null;
         this.core.render();
+        return (this.core.annotations.objects || []).length > objectCountBefore;
     }
 
     commit(obj) {

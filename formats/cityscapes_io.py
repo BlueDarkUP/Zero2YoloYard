@@ -12,6 +12,9 @@ from .base import (
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    exported_image_size,
+    flush_missing_source_image_warnings,
+    note_missing_source_image,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -169,21 +172,23 @@ class CityscapesExporter(BaseFormatExporter):
                         "label": obj.label,
                         "polygon": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in pts],
                     })
+            image_path = frame_info.get("image_path")
+            if not image_path:
+                try:
+                    import file_storage
+                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                except Exception:
+                    image_path = None
+            img_width, img_height = exported_image_size(frame_info,
+                                                        image_path)
             payload = {
-                "imgHeight": int(frame_info.get("height") or 0),
-                "imgWidth": int(frame_info.get("width") or 0),
+                "imgHeight": img_height,
+                "imgWidth": img_width,
                 "objects": objects,
             }
             with open(_safe_join_under(gt_dir, stem + "_gtFine_polygons.json"), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh)
             if save_media:
-                image_path = frame_info.get("image_path")
-                if not image_path:
-                    try:
-                        import file_storage
-                        image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
-                    except Exception:
-                        image_path = None
                 if image_path and os.path.exists(image_path):
                     # leftImg8bit is PNG by specification: transcode for
                     # real instead of copying JPEG bytes under a .png name.
@@ -191,10 +196,14 @@ class CityscapesExporter(BaseFormatExporter):
                         image_path,
                         _safe_join_under(img_dir, stem + "_leftImg8bit.png"))
                     media_copied += 1
+                else:
+                    note_missing_source_image(
+                        self, frame_info, stem + "_leftImg8bit.png")
         with open(_safe_join_under(export_dir, "label_colors.txt"), "w", encoding="utf-8") as fh:
             for name in class_list:
                 color = colors.get(name)
                 if color:
                     fh.write(f"{name}:{color[0]},{color[1]},{color[2]}\n")
+        flush_missing_source_image_warnings(self, "Cityscapes")
         warn_locked_image_format(self, options, ".png", "Cityscapes",
                                  media_copied)

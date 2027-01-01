@@ -133,22 +133,123 @@ def list_images(root: str, extensions: Optional[Sequence[str]] = None) -> List[s
     return result
 
 
-def image_size(path: Optional[str]) -> Tuple[int, int]:
+def exif_orientation(path: Optional[str]) -> int:
+    """EXIF orientation tag (274) of an image, 1 when absent/unreadable."""
     if not path or not os.path.exists(path):
-        return 0, 0
+        return 1
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            value = img.getexif().get(274, 1)
+        return int(value) if value else 1
+    except Exception:
+        return 1
+
+
+def stored_and_display_image_size(
+        path: Optional[str]) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+    """((stored w, h), (display w, h)) for an image file.
+
+    Display size applies the EXIF orientation (orientations 5-8 swap
+    width/height).  Annotation coordinates in Z2YY are in display
+    orientation (that is what the browser shows), and exported media
+    is baked to display orientation by copy_image_as, so display size
+    is the size export metadata must declare.
+    """
+    if not path or not os.path.exists(path):
+        return (0, 0), (0, 0)
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(path) as img:
+            stored = (int(img.width), int(img.height))
+            display_img = ImageOps.exif_transpose(img)
+            display = (int(display_img.width), int(display_img.height))
+        return stored, display
+    except Exception:
+        pass
     try:
         import cv2
         image = cv2.imread(path)
         if image is not None:
-            return int(image.shape[1]), int(image.shape[0])
+            size = (int(image.shape[1]), int(image.shape[0]))
+            return size, size
     except Exception:
         pass
-    try:
-        from PIL import Image
-        with Image.open(path) as img:
-            return int(img.width), int(img.height)
-    except Exception:
-        return 0, 0
+    return (0, 0), (0, 0)
+
+
+def image_size(path: Optional[str]) -> Tuple[int, int]:
+    """Display-orientation (width, height) of an image file."""
+    return stored_and_display_image_size(path)[1]
+
+
+def exported_image_size(frame_info: Dict[str, Any],
+                        image_path: Optional[str] = None) -> Tuple[int, int]:
+    """(width, height) to declare in export metadata for one frame.
+
+    Normally the frame's recorded dimensions.  When the source image
+    carries an EXIF orientation that swaps width/height, the exported
+    image is baked to display orientation (copy_image_as), so the
+    declared size must be the display size whether the recorded
+    dimensions were stored- or display-orientation.  Missing recorded
+    dimensions fall back to the source image's display size.
+    """
+    width = int(frame_info.get("width") or 0)
+    height = int(frame_info.get("height") or 0)
+    if image_path and os.path.exists(image_path):
+        stored, display = stored_and_display_image_size(image_path)
+        if display != (0, 0) and (display != stored or not width or not height):
+            return display
+    return width, height
+
+
+def note_missing_source_image(exporter: Any, frame_info: Dict[str, Any],
+                              reference: Optional[str] = None) -> None:
+    """Record one frame whose source image is missing at export time.
+
+    Callers write the annotation reference anyway (or, for Z2YY JSON,
+    drop the image reference); either way it must not be silent.
+    Entries are aggregated and turned into one summary warning by
+    flush_missing_source_image_warnings, so a dataset with thousands
+    of missing frames does not flood last_warnings.  The collector is
+    keyed to the exporter's current last_warnings list, which every
+    exporter resets at the start of export(), so stale entries from a
+    previous export on a reused instance cannot leak into the next.
+    """
+    warnings = getattr(exporter, "last_warnings", None)
+    if warnings is None:
+        warnings = exporter.last_warnings = []
+    state = getattr(exporter, "_missing_source_state", None)
+    if state is None or state[0] is not warnings:
+        state = [warnings, []]
+        exporter._missing_source_state = state
+    label = f"frame {frame_info.get('frame_number', '?')}"
+    if frame_info.get("video_uuid"):
+        label += f" (video {str(frame_info['video_uuid'])[:8]})"
+    if reference:
+        label += f" -> {reference}"
+    state[1].append(label)
+
+
+def flush_missing_source_image_warnings(
+        exporter: Any, format_name: str,
+        detail: str = "annotation references were written but no image "
+                      "was copied") -> None:
+    """Append the aggregated missing-source-image warning, if any."""
+    warnings = getattr(exporter, "last_warnings", None)
+    state = getattr(exporter, "_missing_source_state", None)
+    if warnings is None or state is None or state[0] is not warnings \
+            or not state[1]:
+        return
+    entries = state[1]
+    state[1] = []
+    shown = "; ".join(entries[:5])
+    if len(entries) > 5:
+        shown += f"; and {len(entries) - 5} more"
+    _append_warning(
+        exporter,
+        f"Source image missing for {len(entries)} frame(s) during "
+        f"{format_name} export; {detail} for: {shown}.")
 
 
 VALID_EXPORT_IMAGE_FORMATS = ("jpg", "png", "webp")
@@ -231,6 +332,31 @@ def _append_warning(exporter: Any, message: str) -> None:
         warnings = exporter.last_warnings = []
     if message not in warnings:
         warnings.append(message)
+
+
+def space_delimited_label(label: Any) -> Tuple[str, bool]:
+    """Label safe for a space-delimited format (KITTI, ImageNet TXT).
+
+    Those formats split fields on whitespace and their importers take
+    the first/last token as the class, so a class name containing
+    spaces would corrupt every field after it (KITTI) or be truncated
+    to its last word (ImageNet TXT).  Whitespace runs become single
+    underscores -- the same convention the ImageNet synset importer
+    already applies -- and the caller warns, since the rename is
+    lossy.  Returns (safe_label, changed).
+    """
+    import re
+    raw = str(label or "")
+    safe = re.sub(r"\s+", "_", raw.strip())
+    return safe, safe != raw
+
+
+def warn_label_whitespace(exporter: Any, original: Any, safe: str,
+                          format_name: str) -> None:
+    _append_warning(
+        exporter,
+        f"Class label {original!r} contains whitespace, which "
+        f"{format_name} cannot represent; exported as {safe!r}.")
 
 
 def warn_invalid_image_format(exporter: Any, options: Optional[Dict[str, Any]],
@@ -421,6 +547,17 @@ def copy_image_as(src: str, dst: str) -> None:
     atomic replace breaks the link instead of modifying src.  A
     transcoded dst keeps a pre-existing dst's permissions, or gets
     0o666 & ~umask when newly created.
+
+    EXIF orientation is always baked into the exported pixels, even
+    for a same-extension copy: annotation coordinates are in display
+    orientation, so the exported file must display correctly without
+    relying on the viewer honoring the tag, and its pixel dimensions
+    must match the display size declared in export metadata
+    (exported_image_size).  Only images whose orientation tag is
+    absent/1 are byte-copied; a rotated same-format image is
+    re-encoded once.  src == dst remains a no-op (the file keeps its
+    tag; display-size metadata still describes it correctly for
+    EXIF-aware viewers).
     """
     src_abs = os.path.abspath(src)
     dst_abs = os.path.abspath(dst)
@@ -433,7 +570,8 @@ def copy_image_as(src: str, dst: str) -> None:
     dst_mode = None
     if os.path.exists(dst_abs):
         try:
-            if same_format and os.path.samefile(src_abs, dst_abs):
+            if same_format and os.path.samefile(src_abs, dst_abs) \
+                    and exif_orientation(src_abs) in (0, 1):
                 return
         except OSError:
             pass
@@ -463,7 +601,7 @@ def copy_image_as(src: str, dst: str) -> None:
     if tmp is None:
         raise OSError(f"Failed to create temp file in {dst_dir}")
     try:
-        if same_format:
+        if same_format and exif_orientation(src_abs) in (0, 1):
             import shutil
             shutil.copy2(src_abs, tmp)
         else:

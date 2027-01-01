@@ -12,6 +12,9 @@ from .base import (
     BaseFormatExporter,
     BaseImporter,
     copy_image_as,
+    exported_image_size,
+    flush_missing_source_image_warnings,
+    note_missing_source_image,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -268,6 +271,10 @@ class MotExporter(BaseFormatExporter):
                         os.path.join(export_dir, "img1",
                                      f"{out_frame_num + 1:06d}.jpg"))
                     media_copied += 1
+                else:
+                    note_missing_source_image(
+                        self, frame_info,
+                        f"img1/{out_frame_num + 1:06d}.jpg")
         rows.sort(key=lambda r: (r[0], r[1]))
         with open(os.path.join(export_dir, "gt", "gt.txt"), "w", encoding="utf-8", newline="") as fh:
             writer = csv.writer(fh)
@@ -280,6 +287,18 @@ class MotExporter(BaseFormatExporter):
         width = 0
         height = 0
         for frame in frames_data:
+            if frame.get("width") and frame.get("height"):
+                image_path = frame.get("image_path")
+                if not image_path:
+                    try:
+                        import file_storage
+                        image_path = file_storage.get_frame_path(
+                            frame["video_uuid"],
+                            int(frame.get("frame_number", 0)))
+                    except Exception:
+                        image_path = None
+                width, height = exported_image_size(frame, image_path)
+                break
             width = width or int(frame.get("width") or 0)
             height = height or int(frame.get("height") or 0)
         with open(os.path.join(export_dir, "seqinfo.ini"), "w", encoding="utf-8") as fh:
@@ -292,5 +311,6 @@ class MotExporter(BaseFormatExporter):
             fh.write("imExt=.jpg\n")
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(class_list))
+        flush_missing_source_image_warnings(self, "MOTChallenge")
         warn_locked_image_format(self, options, ".jpg", "MOTChallenge",
                                  media_copied)

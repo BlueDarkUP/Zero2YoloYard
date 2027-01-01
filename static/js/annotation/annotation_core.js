@@ -1333,7 +1333,10 @@ class AnnotationCore {
             if (!allowed) { skipped.push(frameNum); continue; }
             const latest = st.dirtySnapshot || snap;
             latest.expectedVersion = st.version ?? latest.expectedVersion;
-            this._enqueueSaveSnapshot(frameNum, st, latest, false);
+            // Start the pump on enqueue, not after the loop: if a later
+            // frame's conflict gate times out and we return early, frames
+            // already enqueued must still be pumped, not left queued.
+            this._enqueueSaveSnapshot(frameNum, st, latest, true);
             enqueued.push(frameNum);
         }
         if (enqueued.length > 0) {
@@ -1588,6 +1591,18 @@ class AnnotationCore {
                 if (!this._saveAbortControllers) this._saveAbortControllers = new Map();
                 const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
                 if (controller) this._saveAbortControllers.set(saveFrame, controller);
+                // A hung save must not occupy the pump (and every queued
+                // frame behind it) forever: abort after 30s, land in
+                // failed, and let Retry resend the retained snapshot.
+                // saveTimedOut distinguishes this from a dismiss abort.
+                let saveTimedOut = false;
+                let saveTimeoutId = null;
+                if (controller) {
+                    saveTimeoutId = setTimeout(() => {
+                        saveTimedOut = true;
+                        try { controller.abort(); } catch (_e) {}
+                    }, 30000);
+                }
                 try {
                     const fetchOpts = {
                         method: 'POST',
@@ -1596,7 +1611,7 @@ class AnnotationCore {
                     };
                     if (controller) fetchOpts.signal = controller.signal;
                     const res = await fetch('/saveFrameAnnotations', fetchOpts);
-                    if (snapshot.fromConflictResolution && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
+                    if (snapshot.fromConflictResolution && !saveTimedOut && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
                         lastResult = { success: false, aborted: true, reason: 'dismissed' };
                         continue;
                     }
@@ -1746,23 +1761,28 @@ class AnnotationCore {
                     }
                     lastResult = data;
                 } catch (err) {
-                    if (snapshot.fromConflictResolution && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
+                    if (snapshot.fromConflictResolution && !saveTimedOut && ((st.dismissedGen && st.dismissedGen >= snapshot.editGen) || (controller && controller.signal && controller.signal.aborted))) {
                         lastResult = { success: false, aborted: true, reason: 'dismissed' };
                         continue;
                     }
                     console.error('[AnnotationCore] 标注保存失败:', err);
                     st.status = 'failed';
                         this._syncSaveBadge();
-                    st.lastError = String(err);
+                    st.lastError = saveTimedOut ? 'Save timed out after 30s' : String(err);
                     this._failedSaves.set(saveFrame, st.dirtySnapshot || snapshot);
                     this._pendingSaves.delete(saveFrame);
                     if (typeof window.showToast === 'function') {
-                        window.showToast('❌ Annotation save failed! Check network or reload page.', 5000);
+                        window.showToast(saveTimedOut
+                            ? '❌ Annotation save timed out after 30s; your edit is kept, please retry.'
+                            : '❌ Annotation save failed! Check network or reload page.', 5000);
                     } else {
-                        window.sysAlert('Annotation save failed, check network connection!', 'error');
+                        window.sysAlert(saveTimedOut
+                            ? 'Annotation save timed out after 30s; your edit is kept, please retry.'
+                            : 'Annotation save failed, check network connection!', 'error');
                     }
-                    lastResult = { success: false, error: err };
+                    lastResult = { success: false, error: err, timeout: saveTimedOut || undefined };
                 } finally {
+                    if (saveTimeoutId) clearTimeout(saveTimeoutId);
                     if (this._saveAbortControllers) this._saveAbortControllers.delete(saveFrame);
                     this._inFlightSaveFrame = null;
                     this._inFlightSaveSnapshot = null;

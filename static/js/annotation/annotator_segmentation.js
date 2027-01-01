@@ -124,13 +124,12 @@ class SegmentationAnnotator {
                                 return;
                             }
                         } else if (this.hoveredVertexTarget.ring === 'outer' && selectedObj.polygon) {
-                            if (selectedObj.polygon.length > 3) {
-                                selectedObj.polygon.splice(this.hoveredVertexTarget.index, 1);
+                            if (this.deleteOuterVertex(selectedObj, this.hoveredVertexTarget.index)) {
                                 this.hoveredVertexTarget = null;
                                 this.core.saveAnnotations();
-                                this.core.render();
-                                return;
                             }
+                            this.core.render();
+                            return;
                         }
                     }
                 }
@@ -188,6 +187,33 @@ class SegmentationAnnotator {
             obj.points.length === obj.polygon.length) {
             obj.points = obj.polygon.map(q => [q[0], q[1]]);
         }
+    }
+
+    // Delete one outer-ring vertex only if the remaining ring stays
+    // legal (validateOuterRing: area, self-intersection, holes still
+    // fitting). The candidate is checked before mutating, so an illegal
+    // deletion is a rollback by construction — nothing changes, nothing
+    // is saved. A points ring that mirrored the polygon before the
+    // deletion is re-mirrored after it (syncPointsMirror alone cannot:
+    // the lengths differ by one once spliced); a non-mirror points ring
+    // is data and is left alone.
+    deleteOuterVertex(obj, index) {
+        if (!obj || !Array.isArray(obj.polygon) || obj.polygon.length <= 3 ||
+            !Number.isInteger(index) || index < 0 || index >= obj.polygon.length) {
+            return false;
+        }
+        const candidate = obj.polygon.filter((_, i) => i !== index);
+        const result = this.validateOuterRing({ polygon: candidate, holes: obj.holes || [] });
+        if (!result.ok) {
+            this.toast(`Vertex deletion rejected: ${result.reason}`, 3000);
+            return false;
+        }
+        const wasMirror = Array.isArray(obj.points) &&
+            obj.points.length === obj.polygon.length;
+        obj.polygon.splice(index, 1);
+        if (wasMirror) obj.points = obj.polygon.map(q => [q[0], q[1]]);
+        this.invalidateBBoxCache(obj);
+        return true;
     }
 
     invalidateBBoxCache(obj) {
@@ -931,7 +957,7 @@ class SegmentationAnnotator {
         const imgW = this.core.image.naturalWidth;
         const imgH = this.core.image.naturalHeight;
         if (!imgW || !imgH) return false;
-        const currentClass = this.getSelectedClass() || 'object';
+        const currentClass = this.getSelectedClass();
         const r = this.px(this.brushRadius);
         const isEraser = this.activeTool === 'eraser';
 
@@ -950,6 +976,13 @@ class SegmentationAnnotator {
         if (target && this.strokeIntersectsPolygon(this.brushStrokePoints, r, target)) {
             mergeTarget = target;
         } else if (isEraser) {
+            return false;
+        }
+        // Brand-new brush objects need a real selected class (merging
+        // into / splitting an existing polygon inherits its label):
+        // never invent a ghost 'object' label.
+        if (!mergeTarget && !currentClass) {
+            this.toast('Please select a Class from the right sidebar first!', 3000);
             return false;
         }
 
@@ -1358,28 +1391,63 @@ class SegmentationAnnotator {
                         return;
                     }
                 } else if (this.hoveredVertexTarget.ring === 'outer' && selectedObj.polygon) {
-                    if (selectedObj.polygon.length > 3) {
-                        selectedObj.polygon.splice(this.hoveredVertexTarget.index, 1);
+                    if (this.deleteOuterVertex(selectedObj, this.hoveredVertexTarget.index)) {
                         this.hoveredVertexTarget = null;
                         this.core.saveAnnotations();
-                        this.core.render();
-                        return;
                     }
+                    this.core.render();
+                    return;
                 }
             }
         }
     }
 
     closePolygon() {
-        if (this.currentPolygonPoints.length < 3) return;
+        if (this.currentPolygonPoints.length < 3) return false;
 
-        const currentClass = this.getSelectedClass() || 'object';
+        // No selected class: never invent a ghost 'object' label. Keep
+        // the in-progress points so selecting a class and closing again
+        // still works.
+        const currentClass = this.getSelectedClass();
+        if (!currentClass) {
+            this.toast('Please select a Class from the right sidebar first!', 3000);
+            this.core.render();
+            return false;
+        }
+
+        // Prune consecutive/closing duplicates (double-clicks) so the
+        // ring that is validated is the ring that gets committed, and a
+        // rejected ring stays fixable instead of re-rejecting forever.
+        const distinct = [];
+        for (const p of this.currentPolygonPoints) {
+            const last = distinct[distinct.length - 1];
+            if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-6) {
+                distinct.push([p[0], p[1]]);
+            }
+        }
+        while (distinct.length > 1 &&
+               Math.hypot(distinct[0][0] - distinct[distinct.length - 1][0],
+                          distinct[0][1] - distinct[distinct.length - 1][1]) <= 1e-6) {
+            distinct.pop();
+        }
+
+        // Same outer-ring rules as a vertex drag: finite points, area
+        // above epsilon, no self-intersection / fold-back. Illegal
+        // rings keep editing and save nothing.
+        const result = this.validateOuterRing({ polygon: distinct, holes: [] });
+        if (!result.ok) {
+            this.currentPolygonPoints = distinct;
+            this.toast(`Polygon rejected: ${result.reason} Keep editing or press Esc to cancel.`, 3000);
+            this.core.render();
+            return false;
+        }
+
         const polyObj = {
             id: 'poly_' + Date.now(),
             type: 'polygon',
             label: currentClass,
-            polygon: this.currentPolygonPoints.map(q => [q[0], q[1]]),
-            points: this.currentPolygonPoints.map(q => [q[0], q[1]]),
+            polygon: distinct.map(q => [q[0], q[1]]),
+            points: distinct.map(q => [q[0], q[1]]),
             holes: [],
             z_order: typeof this.core.nextZOrder === 'function' ? this.core.nextZOrder() : 0,
             attributes: {},
@@ -1392,6 +1460,7 @@ class SegmentationAnnotator {
 
         this.core.saveAnnotations();
         this.core.render();
+        return true;
     }
 
     polygonSignedArea(points) {

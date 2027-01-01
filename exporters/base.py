@@ -59,6 +59,15 @@ def _write_image(dst, image):
 
 
 def copy_export_image(src, dst):
+    # EXIF orientation is baked into the exported pixels (annotation
+    # coordinates are display-orientation), even for a same-extension
+    # copy; formats.base.copy_image_as implements that policy.  The
+    # import is lazy: formats imports this module (Datumaro bridge),
+    # so a top-level import would cycle.
+    from formats.base import copy_image_as, exif_orientation
+    if exif_orientation(src) not in (0, 1):
+        copy_image_as(src, dst)
+        return
     src_ext = os.path.splitext(src)[1].lower()
     dst_ext = os.path.splitext(dst)[1].lower()
     if src_ext == dst_ext or (src_ext in (".jpg", ".jpeg") and dst_ext in (".jpg", ".jpeg")):
@@ -69,6 +78,23 @@ def copy_export_image(src, dst):
     if image is None:
         raise OSError(f"Failed to read source image for export conversion: {src}")
     _write_image(dst, image)
+
+
+def note_missing_source_image(exporter, frame_info, reference=None):
+    """Aggregate a missing-source-image warning (see formats.base)."""
+    from formats.base import note_missing_source_image as _note
+    _note(exporter, frame_info, reference)
+
+
+def flush_missing_source_image_warnings(exporter, format_name):
+    from formats.base import flush_missing_source_image_warnings as _flush
+    _flush(exporter, format_name)
+
+
+def exported_frame_size(frame_info, image_path=None):
+    """Metadata (width, height): display size when EXIF-rotated."""
+    from formats.base import exported_image_size
+    return exported_image_size(frame_info, image_path)
 
 
 def write_export_image(dst, image):

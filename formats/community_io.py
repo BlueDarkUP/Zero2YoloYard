@@ -20,7 +20,10 @@ from .base import (
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    exported_image_size,
+    flush_missing_source_image_warnings,
     frame_image_name,
+    note_missing_source_image,
     warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
@@ -165,6 +168,8 @@ class ViaExporter(BaseFormatExporter):
             if save_media and image_path and os.path.exists(image_path):
                 copy_image_as(image_path, dest)
                 media_copied += 1
+            elif save_media:
+                note_missing_source_image(self, frame_info, filename)
             regions = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -206,6 +211,7 @@ class ViaExporter(BaseFormatExporter):
         }
         with open(os.path.join(export_dir, "via_annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        flush_missing_source_image_warnings(self, "VIA")
         warn_invalid_image_format(self, options, media_copied)
 
 
@@ -376,10 +382,9 @@ class SuperviselyExporter(BaseFormatExporter):
                 # stale image from a previous export into the same dir.
                 copy_image_as(image_path, os.path.join(img_dir, filename))
                 media_copied += 1
-            width = int(frame_info.get("width") or 0)
-            height = int(frame_info.get("height") or 0)
-            if image_path and (not width or not height):
-                width, height = image_size(image_path)
+            elif save_media:
+                note_missing_source_image(self, frame_info, filename)
+            width, height = exported_image_size(frame_info, image_path)
             objects = []
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
@@ -396,6 +401,7 @@ class SuperviselyExporter(BaseFormatExporter):
             }
             with open(os.path.join(ann_dir, stem + ".json"), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2)
+        flush_missing_source_image_warnings(self, "Supervisely")
         warn_invalid_image_format(self, options, media_copied)
 
 
@@ -517,6 +523,8 @@ class CsvExporter(BaseFormatExporter):
                 copy_image_as(image_path,
                               os.path.join(export_dir, "images", name))
                 media_copied += 1
+            elif save_media:
+                note_missing_source_image(self, frame_info, name)
             ann = frame_info.get("annotations")
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
@@ -534,6 +542,7 @@ class CsvExporter(BaseFormatExporter):
             writer = csv.writer(fh)
             writer.writerow(["image", "label", "x1", "y1", "x2", "y2", "z_order", "occluded", "points"])
             writer.writerows(rows)
+        flush_missing_source_image_warnings(self, "generic CSV")
         warn_invalid_image_format(self, options, media_copied)
 
 
@@ -648,15 +657,22 @@ class Z2YYJsonExporter(BaseFormatExporter):
                     copy_image_as(image_path,
                                   os.path.join(export_dir, image_name))
                     media_copied += 1
+            else:
+                note_missing_source_image(self, frame_info)
+            frame_width, frame_height = exported_image_size(
+                frame_info, image_path)
             payload["frames"].append({
                 "frame_number": idx if multi else frame_number,
                 "source_frame_number": frame_number,
                 "video_uuid": frame_info.get("video_uuid"),
-                "width": int(frame_info.get("width") or 0),
-                "height": int(frame_info.get("height") or 0),
+                "width": frame_width,
+                "height": frame_height,
                 "image": image_name,
                 "annotations": ann.to_dict(),
             })
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, ensure_ascii=False)
+        flush_missing_source_image_warnings(
+            self, "Z2YY JSON",
+            detail="frames were exported without an image reference")
         warn_invalid_image_format(self, options, media_copied)

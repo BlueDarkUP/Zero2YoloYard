@@ -54,46 +54,89 @@ class ClassificationAnnotator {
         return classes;
     }
 
-    setClassification(className) {
+    // Frame-ready gate for chip clicks / clear (the keyboard path is
+    // gated in labelVideo, the chip and clear button were not): tagging
+    // the not-yet-loaded empty baseline would be replayed whole-frame
+    // after load and wipe the server's classifications.
+    frameReadyForEdit(actionLabel) {
+        if (typeof this.core.guardFrameReady === 'function') {
+            return this.core.guardFrameReady(actionLabel);
+        }
+        if (typeof this.core.isFrameReady === 'function' && !this.core.isFrameReady()) {
+            if (typeof window.showToast === 'function') {
+                window.showToast('⏳ Frame is still loading; wait for it to load before tagging.', 3000);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    async setClassification(className) {
+        className = (className || '').trim();
+        if (!className) return false;
+        if (!this.frameReadyForEdit('tag this frame')) return false;
+
         if (!this.core.annotations.classifications) {
             this.core.annotations.classifications = [];
         }
-
-        className = (className || '').trim();
-        if (!className) return;
-
+        const frameAtEdit = this.core.currentFrame;
         const idx = this.core.annotations.classifications.indexOf(className);
         let isAdding = false;
         if (idx !== -1) {
             this.core.annotations.classifications.splice(idx, 1);
-            if (typeof window.showToast === 'function') {
-                window.showToast(`🗑️ Removed [${className}]`, 1200);
-            }
         } else {
             this.core.annotations.classifications.push(className);
             isAdding = true;
-            if (typeof window.showToast === 'function') {
-                window.showToast(`🏷️ Classified as [${className}]`, 1200);
-            }
         }
 
-        this.core.saveAnnotations();
         this.renderSidebarTags();
         this.core.render();
 
-        if (isAdding && typeof window.triggerSpeedrunAutoNext === 'function') {
+        // A blocked/failed save must not be reported as tagged, and must
+        // not auto-advance: flushSaves() alone cannot be trusted here
+        // (a not-ready frame yields no failed/conflict blocker there),
+        // so check the save result and frame readiness on this side.
+        // The core already toasts the block/failure reason.
+        let result;
+        try {
+            result = await this.core.saveAnnotations();
+        } catch (_e) {
+            return false;
+        }
+        if (result && (result.blocked || result.success === false)) return false;
+
+        if (typeof window.showToast === 'function') {
+            window.showToast(isAdding
+                ? `🏷️ Classified as [${className}]`
+                : `🗑️ Removed [${className}]`, 1200);
+        }
+
+        if (isAdding && this.core.currentFrame === frameAtEdit &&
+            (typeof this.core.isFrameReady !== 'function' || this.core.isFrameReady()) &&
+            typeof window.triggerSpeedrunAutoNext === 'function') {
             window.triggerSpeedrunAutoNext();
         }
+        return true;
     }
 
-    clearClassification() {
+    async clearClassification() {
+        if (!this.core.annotations.classifications ||
+            this.core.annotations.classifications.length === 0) return false;
+        if (!this.frameReadyForEdit('clear the tag')) return false;
         this.core.annotations.classifications = [];
-        this.core.saveAnnotations();
         this.renderSidebarTags();
         this.core.render();
+        let result;
+        try {
+            result = await this.core.saveAnnotations();
+        } catch (_e) {
+            return false;
+        }
+        if (result && (result.blocked || result.success === false)) return false;
         if (typeof window.showToast === 'function') {
             window.showToast(`🗑️ Cleared classification`, 1200);
         }
+        return true;
     }
 
     renderSidebarTags() {

@@ -23,13 +23,59 @@ def parse_strict_expected_version(raw: Any, required: bool = True) -> Optional[i
 def is_valid_class_label(label: Any) -> bool:
     """A class label must be a non-blank string and not a non-finite numeric
     literal ('1e999', '-1e999', 'nan', 'inf', 'Infinity', ...). Such labels
-    silently become inf/NaN when parsed downstream (exports, bboxes_text)."""
+    silently become inf/NaN when parsed downstream (exports, bboxes_text).
+    Free-text attributes (OCR text etc.) are not labels and are not checked
+    this way."""
     if not isinstance(label, str) or not label.strip():
         return False
     try:
         return math.isfinite(float(label.strip()))
     except ValueError:
         return True
+
+
+def _cuboid_checked_items(cuboid: Dict[str, Any],
+                          has_points: bool = False) -> List[Tuple[str, Any]]:
+    """Cuboid entries that validation should actually judge.
+
+    Only the canonical value exporters use is checked: ``center`` wins
+    over the ``location`` alias, and dimensions are the first of
+    dimensions/scale/size that normalizes (``cuboid_dimensions``).  A
+    stale, malformed alias sitting next to a good canonical value must
+    not reject the object.  With 8 projected points the points carry
+    the geometry, so center/dimensions are not judged at all.
+    """
+    center_key = "center" if cuboid.get("center") is not None else "location"
+    dims_key = None
+    for key in ("dimensions", "scale", "size"):
+        if cuboid.get(key) is not None:
+            if dims_key is None:
+                dims_key = key
+            if _normalize_cuboid_dims(cuboid[key]) is not None:
+                dims_key = key
+                break
+    items = []
+    for key, value in cuboid.items():
+        if key in ("center", "location") and (has_points or key != center_key):
+            continue
+        if key in ("dimensions", "scale", "size") and (
+                has_points or key != dims_key):
+            continue
+        items.append((key, value))
+    return items
+
+
+def _object_has_cuboid_points(obj: Dict[str, Any]) -> bool:
+    points = obj.get("points") or obj.get("polygon")
+    if isinstance(points, (list, tuple)) and len(points) >= 8:
+        return True
+    cuboid = obj.get("cuboid")
+    if isinstance(cuboid, dict):
+        for key in ("points", "corners_2d", "points2d"):
+            pts = cuboid.get(key)
+            if isinstance(pts, (list, tuple)) and len(pts) >= 8:
+                return True
+    return False
 
 
 def _reject_non_finite(token: str) -> Any:
@@ -58,12 +104,15 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
     if not isinstance(obj, dict):
         return
 
-    def _check_val(root: Any, root_path: str) -> None:
+    def _check_val(root: Any, root_path: str,
+                   cuboid_has_points: Optional[bool] = None) -> None:
         # Iterative: deeply nested holes/geometry must not blow the stack.
-        stack = [(root, root_path)]
+        # cuboid_has_points is set only for the cuboid dict itself: its
+        # stale aliases / point-carried center+dims are not judged.
+        stack = [(root, root_path, cuboid_has_points)]
         seen_containers = set()
         while stack:
-            val, p = stack.pop()
+            val, p, cuboid_ctx = stack.pop()
             if isinstance(val, bool):
                 raise ValueError(f"Boolean is not allowed as a numeric coordinate at {p}.")
             if isinstance(val, str):
@@ -84,10 +133,12 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
                 seen_containers.add(id(val))
             if isinstance(val, (list, tuple)):
                 for idx in range(len(val) - 1, -1, -1):
-                    stack.append((val[idx], f"{p}[{idx}]"))
+                    stack.append((val[idx], f"{p}[{idx}]", None))
             elif isinstance(val, dict):
+                items = (_cuboid_checked_items(val, bool(cuboid_ctx))
+                         if cuboid_ctx is not None else val.items())
                 children = [
-                    (v, f"{p}.{k}") for k, v in val.items()
+                    (v, f"{p}.{k}", None) for k, v in items
                     if k in ("cx", "cy", "rx", "ry", "x", "y", "w", "h", "v",
                              "rotation", "rotation_y", "angle_deg", "score",
                              "points", "corners", "corners_2d", "points2d",
@@ -97,7 +148,11 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
 
     for field in ("bbox", "points", "polygon", "holes", "angle_deg", "rotation", "score", "ellipse", "cuboid", "obb", "keypoints"):
         if field in obj:
-            _check_val(obj[field], f"{path}.{field}")
+            if field == "cuboid" and isinstance(obj[field], dict):
+                _check_val(obj[field], f"{path}.{field}",
+                           cuboid_has_points=_object_has_cuboid_points(obj))
+            else:
+                _check_val(obj[field], f"{path}.{field}")
 
     def _check_attr_strings(root: Any, root_path: str) -> None:
         stack = [(root, root_path)]
@@ -107,16 +162,11 @@ def assert_no_bool_numbers(obj: Any, path: str = "$") -> None:
             if isinstance(val, float) and not math.isfinite(val):
                 raise ValueError(f"Non-finite float (NaN/Infinity) is not allowed at {p}.")
             if isinstance(val, str):
-                low = val.strip().lower()
-                if low in ("nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
-                    raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-                try:
-                    fval = float(low)
-                    if not math.isfinite(fval):
-                        raise ValueError(f"Non-finite numeric string '{val}' is not allowed at {p}.")
-                except ValueError as ve:
-                    if "Non-finite" in str(ve):
-                        raise
+                # Attribute values are text (OCR text, plate numbers,
+                # ...): 'inf' / 'Infinity' / '1e999' as strings are
+                # legitimate text, not numbers.  Only actual non-finite
+                # floats (above) are rejected here; numeric-string
+                # checks belong to numeric geometry fields.
                 continue
             if isinstance(val, (list, tuple, dict)):
                 if id(val) in seen_containers:
@@ -154,8 +204,18 @@ def assert_finite_numbers(obj: Any, path: str = "$") -> None:
                 continue
             seen_containers.add(id(val))
         if isinstance(val, dict):
-            stack.extend(reversed(
-                [(v, f"{p}.{k}") for k, v in val.items()]))
+            children = []
+            for k, v in val.items():
+                if k == "cuboid" and isinstance(v, dict) and \
+                        normalize_object_type(val.get("type")) == "cuboid":
+                    # Judge only the canonical center/dimensions the
+                    # exporters use (and neither when 8 projected
+                    # points carry the geometry): a stale alias holding
+                    # 1e999 must not reject an otherwise valid cuboid.
+                    v = dict(_cuboid_checked_items(
+                        v, _object_has_cuboid_points(val)))
+                children.append((v, f"{p}.{k}"))
+            stack.extend(reversed(children))
         elif isinstance(val, (list, tuple)):
             for idx in range(len(val) - 1, -1, -1):
                 stack.append((val[idx], f"{p}[{idx}]"))
@@ -1002,8 +1062,16 @@ class AnnotationObject:
         if ellipse is None and self.type == "ellipse" and self.points:
             ellipse = _ellipse_from_legacy_points(self.points, rotation)
         if isinstance(ellipse, (list, tuple)) and len(ellipse) >= 4:
-            ellipse = ellipse_from_points(ellipse[0], ellipse[1], ellipse[2], ellipse[3],
-                                          rotation if rotation is not None else 0.0)
+            try:
+                ellipse = ellipse_from_points(
+                    ellipse[0], ellipse[1], ellipse[2], ellipse[3],
+                    rotation if rotation is not None else 0.0)
+            except (TypeError, ValueError):
+                # Keep the raw values; validate() reports them instead
+                # of construction raising TypeError/ValueError.
+                ellipse = {"cx": ellipse[0], "cy": ellipse[1],
+                           "rx": ellipse[2], "ry": ellipse[3],
+                           "rotation": rotation if rotation is not None else 0.0}
         self.ellipse = dict(ellipse) if isinstance(ellipse, dict) else None
         if self.ellipse is not None and self.type == "ellipse":
             self.ellipse.setdefault("cx", 0.0)
@@ -1011,13 +1079,16 @@ class AnnotationObject:
             self.ellipse.setdefault("rx", 0.0)
             self.ellipse.setdefault("ry", 0.0)
             if rotation is not None:
-                self.ellipse["rotation"] = float(rotation)
+                self.ellipse["rotation"] = rotation
             for _k in ("cx", "cy", "rx", "ry", "rotation"):
                 if _k in self.ellipse and self.ellipse[_k] is not None:
                     if isinstance(self.ellipse[_k], bool):
                         self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.ellipse.{_k}."
                     else:
-                        self.ellipse[_k] = float(self.ellipse[_k])
+                        try:
+                            self.ellipse[_k] = float(self.ellipse[_k])
+                        except (TypeError, ValueError):
+                            pass  # validate() reports the raw value
 
         if self.obb and isinstance(self.obb, dict):
             self.obb = dict(self.obb)
@@ -1026,7 +1097,10 @@ class AnnotationObject:
                     if isinstance(self.obb[_k], bool):
                         self._bool_coord_error = f"Boolean is not allowed as a numeric coordinate at $.obb.{_k}."
                     else:
-                        self.obb[_k] = float(self.obb[_k])
+                        try:
+                            self.obb[_k] = float(self.obb[_k])
+                        except (TypeError, ValueError):
+                            pass  # validate()/exporters guard raw values
 
         if cuboid is None and self.type == "cuboid":
             cuboid = {"points": self.points} if self.points and len(self.points) >= 8 else {}
@@ -1087,18 +1161,24 @@ class AnnotationObject:
                         pass  # validate()/exporters guard non-numeric ry
         self.point_cloud = dict(point_cloud) if isinstance(point_cloud, dict) else None
 
+        def _safe_float(value, default=None):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return default
+
         if angle_deg is not None:
-            self.angle_deg = float(angle_deg)
+            self.angle_deg = _safe_float(angle_deg)
         elif obb and 'angle_deg' in obb:
-            self.angle_deg = float(obb['angle_deg'])
+            self.angle_deg = _safe_float(obb['angle_deg'])
         elif rotation is not None:
-            self.angle_deg = float(rotation)
+            self.angle_deg = _safe_float(rotation)
         else:
             self.angle_deg = None
         if rotation is not None:
-            self.rotation = float(rotation)
+            self.rotation = _safe_float(rotation, 0.0)
         elif self.ellipse and "rotation" in self.ellipse:
-            self.rotation = float(self.ellipse.get("rotation") or 0.0)
+            self.rotation = _safe_float(self.ellipse.get("rotation") or 0.0, 0.0)
         else:
             self.rotation = 0.0
 
@@ -1126,10 +1206,13 @@ class AnnotationObject:
         if self.bbox and len(self.bbox) == 4:
             return self.bbox
         if self.type == "ellipse" and self.ellipse:
-            return ellipse_bbox(
-                float(self.ellipse.get("cx", 0.0)), float(self.ellipse.get("cy", 0.0)),
-                float(self.ellipse.get("rx", 0.0)), float(self.ellipse.get("ry", 0.0)),
-                float(self.ellipse.get("rotation", 0.0) or 0.0))
+            try:
+                return ellipse_bbox(
+                    float(self.ellipse.get("cx", 0.0)), float(self.ellipse.get("cy", 0.0)),
+                    float(self.ellipse.get("rx", 0.0)), float(self.ellipse.get("ry", 0.0)),
+                    float(self.ellipse.get("rotation", 0.0) or 0.0))
+            except (TypeError, ValueError):
+                return None
         if self.type == "cuboid":
             corners = self.points or cuboid3d_corners(self.cuboid or {})
             if corners and len(corners) >= 4:
@@ -1193,11 +1276,58 @@ class AnnotationObject:
         elif t == "ellipse":
             if not self.ellipse:
                 errors.append("ellipse requires cx, cy, rx, ry")
-            elif float(self.ellipse.get("rx", 0)) <= 0 or float(self.ellipse.get("ry", 0)) <= 0:
-                errors.append("ellipse radii must be positive")
+            else:
+                # Never raise here: a non-numeric/None radius is a
+                # validation error, not a TypeError.  Negative radii
+                # are accepted via abs(), matching the exporters
+                # (CVAT writes abs(rx)/abs(ry)).
+                values = {}
+                for _k in ("cx", "cy", "rx", "ry", "rotation"):
+                    raw = self.ellipse.get(_k, 0.0 if _k == "rotation" else None)
+                    if isinstance(raw, bool) or raw is None:
+                        values[_k] = None
+                        continue
+                    try:
+                        values[_k] = float(raw)
+                    except (TypeError, ValueError):
+                        values[_k] = None
+                if any(values[_k] is None or not math.isfinite(values[_k])
+                       for _k in ("cx", "cy", "rx", "ry")):
+                    errors.append(
+                        "ellipse cx, cy, rx, ry must be finite numbers")
+                elif abs(values["rx"]) <= 0 or abs(values["ry"]) <= 0:
+                    errors.append("ellipse radii must be non-zero")
+                if values["rotation"] is None or \
+                        not math.isfinite(values["rotation"]):
+                    errors.append("ellipse rotation must be a finite number")
         elif t == "polygon":
             if not self.points or len(self.points) < 3:
                 errors.append("polygon requires at least 3 points")
+            else:
+                # Outer ring, same structural bar as holes: only
+                # clearly-illegal rings are rejected (bowtie
+                # self-intersection, collinear/zero-area), judged on
+                # the effective ring after dropping consecutive
+                # duplicates and a repeated closing point, so
+                # historical frames with benign quirks (pinch lobes,
+                # duplicate vertices) stay savable.
+                ring = _parse_ring(self.points)
+                if ring is None:
+                    errors.append(
+                        "polygon points must be finite numeric coordinates")
+                else:
+                    ring = _clean_ring(ring)
+                    if len(ring) < 3:
+                        errors.append("polygon requires at least 3 points")
+                    elif _ring_self_intersects(ring):
+                        errors.append("polygon must not self-intersect")
+                    elif _ring_effective_area2(ring) <= 1e-9 * max(
+                            1.0,
+                            (max(p[0] for p in ring)
+                             - min(p[0] for p in ring)) ** 2
+                            + (max(p[1] for p in ring)
+                               - min(p[1] for p in ring)) ** 2):
+                        errors.append("polygon must have positive area")
             if self.holes is not None and self.holes != []:
                 errors.extend(_validate_holes(self.holes))
         elif t == "polyline":
@@ -1208,23 +1338,49 @@ class AnnotationObject:
                 errors.append("points requires at least 1 point")
         elif t == "cuboid":
             cuboid = self.cuboid if isinstance(self.cuboid, dict) else {}
-            # Center integrity: a present center/location must be a
-            # complete [x, y, z] / {x, y, z} of finite numbers.  A dict
-            # missing a key, a short list, or a None value is an error
-            # here, not a crash in construction or export.
-            center_present = any(cuboid.get(k) is not None
-                                 for k in ("center", "location"))
-            for _k in ("center", "location"):
-                if cuboid.get(_k) is not None \
-                        and _parse_cuboid_center(cuboid[_k]) is None:
+            has_points = bool(self.points and len(self.points) >= 8) or \
+                _object_has_cuboid_points({"cuboid": cuboid})
+            # Center integrity, canonical value only: exporters read
+            # center, falling back to location only when center is
+            # absent (cuboid_center), so a stale malformed alias next
+            # to a good canonical value must not reject the object.
+            # With 8 projected points the points carry the geometry
+            # and a bad center does not reject either.
+            center_key = "center" if cuboid.get("center") is not None \
+                else "location"
+            center_present = cuboid.get(center_key) is not None
+            if center_present and not has_points \
+                    and _parse_cuboid_center(cuboid[center_key]) is None:
+                errors.append(
+                    f"cuboid {center_key} must be three finite numbers "
+                    f"([x, y, z] or {{x, y, z}})")
+            # rotation_y is read by the 3D exporters whenever present;
+            # a non-numeric value is a validation error, not a silent
+            # drop at export time.  The rotation alias is only judged
+            # when rotation_y is absent (cuboid3d_corners' fallback).
+            ry_key = "rotation_y" if cuboid.get("rotation_y") is not None \
+                else "rotation"
+            ry_raw = cuboid.get(ry_key)
+            if ry_raw is not None and not isinstance(ry_raw, (list, tuple)):
+                try:
+                    ry_value = float(ry_raw)
+                    ry_ok = not isinstance(ry_raw, bool) \
+                        and math.isfinite(ry_value)
+                except (TypeError, ValueError):
+                    ry_ok = False
+                if not ry_ok:
                     errors.append(
-                        f"cuboid {_k} must be three finite numbers "
-                        f"([x, y, z] or {{x, y, z}})")
-            has_points = bool(self.points and len(self.points) >= 8)
+                        f"cuboid {ry_key} must be a finite number")
             if not has_points and not center_present:
                 errors.append("cuboid requires 8 projected points or 3D location/dimensions")
             if has_points:
-                ring = _parse_ring(self.points[:8])
+                ring_source = self.points if self.points \
+                    and len(self.points) >= 8 else next(
+                        (cuboid[k] for k in ("points", "corners_2d",
+                                             "points2d")
+                         if isinstance(cuboid.get(k), (list, tuple))
+                         and len(cuboid[k]) >= 8), [])
+                ring = _parse_ring(ring_source[:8])
                 if ring is None:
                     errors.append("cuboid points must be finite numeric coordinates")
                 elif len(set(ring)) < 3 or _hull_area_is_degenerate(ring):
@@ -1232,13 +1388,15 @@ class AnnotationObject:
                     # edge-on front face (degenerate first 4) is fine
                     # when the cuboid as a whole encloses area.
                     errors.append("cuboid must have positive area")
-            dims = None
-            for _k in ("dimensions", "scale", "size"):
-                if cuboid.get(_k):
-                    dims = cuboid[_k]
-                    break
-            normalized = _normalize_cuboid_dims(dims) if dims else None
-            if dims:
+            # Dimensions, canonical value only: cuboid_dimensions()
+            # returns the first of dimensions/scale/size that
+            # normalizes, skipping malformed aliases, so validation
+            # judges exactly that value.  With 8 projected points a
+            # bad dimensions value does not reject the object.
+            dims_present = any(cuboid.get(k) not in (None, [], {})
+                               for k in ("dimensions", "scale", "size"))
+            normalized = cuboid_dimensions(cuboid)
+            if dims_present and not has_points:
                 if normalized is None or not all(
                         math.isfinite(v) for v in normalized):
                     errors.append(

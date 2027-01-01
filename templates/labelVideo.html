@@ -1960,6 +1960,34 @@
         const failedSaves = {};
         const detectionSaveChains = {};
         const latestDetectionPayload = {};
+        // Latest server version known per frame (incl. from a 409's
+        // current_version): new-content saves CAS against this, so a
+        // conflict never wedges later edits on a stale cached version.
+        const detectionKnownVersions = {};
+        // Frame whose server content the canvas actually shows. Null while
+        // a frame switch / initial load is still in flight: autosave and
+        // edit entries are gated on it, so the previous frame's boxes (or
+        // the empty canvas after image load) are never saved into a frame
+        // that has not loaded yet.
+        let detectionLoadedFrame = null;
+        let detectionLoadSeq = 0;
+        // Saves enqueued but not settled (queued behind a chain counts):
+        // while any other frame is in flight, dirty must stay set, the
+        // badge must not claim Saved, and beforeunload must intercept.
+        let detectionPendingSaveCount = 0;
+        const detectionPendingByFrame = {};
+        function detectionFrameLoaded(frameNum) {
+            return detectionLoadedFrame !== null
+                && detectionLoadedFrame === parseInt(frameNum);
+        }
+        function detectionReadyOrToast(actionLabel) {
+            if (window.annotationCore || isReviewMode) return true;
+            const curFrame = parseInt(frameSlider.val());
+            if (detectionFrameLoaded(curFrame)) return true;
+            showToast('Frame #' + curFrame + ' is still loading; please wait for it to load before you '
+                + (actionLabel || 'edit') + '.', 3000);
+            return false;
+        }
         // Upper bound for flush/retry waiting on save chains: a hung or
         // endlessly re-enqueued chain must report failure, not livelock.
         const DETECTION_SAVE_WAIT_TIMEOUT_MS = 30000;
@@ -1977,15 +2005,63 @@
             ]).finally(() => { if (timer) clearTimeout(timer); });
         }
         // Interpolation ghost currently sitting on the canvas (pushed, not
-        // real frame data): retry's current-frame sync must not persist it.
+        // real frame data): no canvas sync (autosave / retry / clean
+        // check) may persist it. The marker alone decides, even after
+        // interpolationState went inactive (cancelled / aborted): a
+        // leftover marked box is still not real frame data. Only the
+        // explicit interpolation-confirm save includes it, and that path
+        // unmarks the box once the endpoint save succeeds.
         function interpolationGhostOnCanvas(frameNum) {
-            return Boolean(interpolationState.isActive && interpolationState.startFrameData
-                && frameNum !== interpolationState.startFrameData.frame_number);
+            return bboxes.some(b => b && b._interpolationGhost);
         }
         function currentCanvasPayloadForSync(frameNum) {
-            return formatBboxesToString({
-                excludeInterpolationGhost: interpolationGhostOnCanvas(frameNum)
-            });
+            return formatBboxesToString({ excludeInterpolationGhost: true });
+        }
+
+        // A 409 tells us the server's current version: write it back to
+        // the cache, mark the cached content stale, and (for the visible
+        // frame) refetch the server content. The local failed payload is
+        // kept and restored onto the canvas by processFrameDataAndUpdateUI,
+        // so neither Retry (CAS against conflictVersion) nor editing the
+        // canvas and saving again (CAS against the refreshed cache) wedges
+        // on the stale base version, and local edits are never lost.
+        function noteDetectionConflict(frameNum, currentVersion) {
+            frameNum = parseInt(frameNum);
+            const ver = Number.isInteger(currentVersion) ? currentVersion : null;
+            if (ver) {
+                detectionKnownVersions[frameNum] = Math.max(
+                    detectionKnownVersions[frameNum] || 0, ver);
+            }
+            if (window.cachedFrames) {
+                let fd = window.cachedFrames.find(f => f.frame_number == frameNum);
+                if (!fd) {
+                    fd = { video_uuid: videoUuid, frame_number: frameNum, bboxes_text: '', suggested_bboxes_text: '' };
+                    window.cachedFrames.push(fd);
+                }
+                if (ver) fd.version = ver;
+                fd._stale = true;
+            }
+            if (!window.annotationCore && !isReviewMode
+                && frameNum === parseInt(frameSlider.val())) {
+                // Keep the stale cache entry: loadBboxesForFrame refetches
+                // because of _stale, and falls back to it (restoring the
+                // failed payload) if the refetch fails.
+                detectionLoadedFrame = null;
+                loadBboxesForFrame(frameNum);
+            }
+        }
+        function recordDetectionFailure(frameNum, bboxesString, expVer, conflict, currentVersion) {
+            const prior = failedSaves[frameNum];
+            failedSaves[frameNum] = {
+                bboxesString: bboxesString,
+                expectedVersion: expVer,
+                conflict: Boolean(conflict),
+                conflictVersion: (conflict && Number.isInteger(currentVersion))
+                    ? currentVersion
+                    : (prior && prior.bboxesString === bboxesString
+                        ? (prior.conflictVersion || null) : null)
+            };
+            if (conflict) noteDetectionConflict(frameNum, currentVersion);
         }
 
         // Provably clean = canvas equals the cached server text for the
@@ -1994,13 +2070,14 @@
         // save must not clear the current frame's dirty flag.
         function detectionCurrentFrameClean() {
             const curFrame = parseInt(frameSlider.val());
+            if (!detectionFrameLoaded(curFrame)) return false;
             if (failedSaves[curFrame]) return false;
-            const payload = formatBboxesToString();
+            const payload = currentCanvasPayloadForSync(curFrame);
             const latest = latestDetectionPayload[curFrame];
             if (latest !== undefined && latest !== payload) return false;
             const cached = window.cachedFrames
                 ? window.cachedFrames.find(f => f.frame_number == curFrame) : null;
-            if (!cached) return false;
+            if (!cached || cached._stale) return false;
             return (cached.bboxes_text || '') === payload;
         }
 
@@ -2018,7 +2095,11 @@
                 const finish = () => {
                     if (settled) return;
                     settled = true;
-                    try { $('#save-bboxes').prop('disabled', false); } catch (_e) {}
+                    // Other frames may still be in flight: keep the button
+                    // disabled until the last pending save settles.
+                    try {
+                        if (detectionPendingSaveCount <= 1) $('#save-bboxes').prop('disabled', false);
+                    } catch (_e) {}
                     resolve(outcome);
                 };
                 const curFrameObj = window.cachedFrames ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
@@ -2031,30 +2112,42 @@
                 //   conflict is surfaced instead.
                 // - Saving new/current-canvas content: the latest known
                 //   cached version wins, or a stale capture 409s forever.
+                const knownVer = detectionKnownVersions[frameNum] || null;
                 const expVer = (opts.pinExpectedVersion && opts.expectedVersion != null)
                     ? opts.expectedVersion
                     : (Math.max(
                         opts.expectedVersion != null ? opts.expectedVersion : 0,
-                        cachedVer != null ? cachedVer : 0) || 1);
+                        cachedVer != null ? cachedVer : 0,
+                        knownVer != null ? knownVer : 0) || 1);
                 try {
                     setSaveBadge('badge-info', 'Saving...');
                     $('#save-bboxes').prop('disabled', true);
                     $.ajax({
                     url: "/storeVideoFrameBboxesText",
                     type: "POST",
+                    timeout: 30000,
                     contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: frameNum, bboxes_text: bboxesString, expected_version: expVer }),
                     success: function(response) {
                       try {
                         if (!response.success) {
-                            failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                            recordDetectionFailure(frameNum, bboxesString, expVer,
+                                Boolean(response.conflict), response.current_version);
                             outcome = { success: false, conflict: Boolean(response.conflict), version: response.current_version };
                             setSaveBadge('badge-danger', response.conflict ? 'Conflict v' + (response.current_version || expVer) : 'Save Failed');
                             window.__z2yDirty = true;
-                            window.sysAlert('Save failed: ' + (response.message || 'Rejected by server'), 'error');
+                            window.sysAlert(response.conflict
+                                ? 'Save conflict: frame ' + frameNum + ' was changed elsewhere'
+                                    + (response.current_version ? ' (now v' + response.current_version + ')' : '')
+                                    + '; your edits are kept. Press Retry Save to overwrite that version with your edits, or re-apply them on the latest frame content.'
+                                : 'Save failed: ' + (response.message || 'Rejected by server'), 'error');
                             return;
                         }
                         outcome = { success: true, version: response.version };
+                        if (response.version) {
+                            detectionKnownVersions[frameNum] = Math.max(
+                                detectionKnownVersions[frameNum] || 0, response.version);
+                        }
                         // This payload supersedes any older failed record for
                         // the frame (saves are serialized per frame, so a
                         // failed record present now predates this save; the
@@ -2081,14 +2174,24 @@
                             if (isLatest) {
                                 fd.bboxes_text = bboxesString;
                                 fd.suggested_bboxes_text = "";
+                                fd._stale = false;
                             }
                         }
                         const _sameFrame = parseInt(frameSlider.val()) === frameNum;
+                        // Saves for other frames still in flight (this one
+                        // included in the count until it settles): their
+                        // outcome is unknown, so dirty stays set and the
+                        // badge must not claim Saved yet.
+                        const pendingOthers = Math.max(0, detectionPendingSaveCount - 1);
                         if (Object.keys(failedSaves).length > 0) {
                             window.__z2yDirty = true;
                             setSaveBadge('badge-danger', 'Save Failed');
+                        } else if (pendingOthers > 0) {
+                            window.__z2yDirty = true;
+                            setSaveBadge('badge-info', 'Saving...');
                         } else if (_sameFrame) {
-                            window.__z2yDirty = formatBboxesToString() !== bboxesString
+                            window.__z2yDirty = (currentCanvasPayloadForSync(frameNum) !== bboxesString
+                                    && formatBboxesToString() !== bboxesString)
                                 || latestDetectionPayload[frameNum] !== bboxesString;
                             setSaveBadge(window.__z2yDirty ? 'badge-warning' : 'badge-success',
                                 window.__z2yDirty ? 'Unsaved' : 'Saved v' + (response.version || ''));
@@ -2108,18 +2211,21 @@
                         finish();
                       }
                     },
-                    error: function(xhr) {
+                    error: function(xhr, textStatus) {
                       try {
-                        failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
                         const conflictVer = (xhr.responseJSON && xhr.responseJSON.current_version) || null;
-                        outcome = { success: false, conflict: xhr.status === 409, status: xhr.status, version: conflictVer };
+                        recordDetectionFailure(frameNum, bboxesString, expVer,
+                            xhr.status === 409, conflictVer);
+                        outcome = { success: false, conflict: xhr.status === 409, status: xhr.status, version: conflictVer, timeout: textStatus === 'timeout' };
                         window.__z2yDirty = true;
                         setSaveBadge('badge-danger', xhr.status === 409 ? 'Conflict v' + (conflictVer || expVer) : 'Save Failed');
                         window.sysAlert(xhr.status === 409
                             ? 'Save conflict (HTTP 409): frame ' + frameNum + ' was changed elsewhere'
                                 + (conflictVer ? ' (now v' + conflictVer + ')' : '')
-                                + '; your edits were not saved and did not overwrite it. Reload the frame or re-apply your edits, then save.'
-                            : 'Save failed (HTTP ' + xhr.status + '); edits were not saved, please retry.', 'error');
+                                + '; your edits were not saved and did not overwrite it, but they are kept. Press Retry Save to overwrite that version with your edits, or re-apply them on the latest frame content.'
+                            : (textStatus === 'timeout'
+                                ? 'Save timed out after 30s; edits were not confirmed saved, please retry.'
+                                : 'Save failed (HTTP ' + xhr.status + '); edits were not saved, please retry.'), 'error');
                       } finally {
                         finish();
                       }
@@ -2128,14 +2234,22 @@
                 } catch (_e) {
                     // Synchronous ajax/setup failure must still settle the
                     // chain, or every later save/flush hangs forever.
-                    failedSaves[frameNum] = { bboxesString: bboxesString, expectedVersion: expVer };
+                    recordDetectionFailure(frameNum, bboxesString, expVer, false, null);
                     outcome = { success: false, error: String(_e) };
                     window.__z2yDirty = true;
                     finish();
                 }
             });
+            detectionPendingSaveCount += 1;
+            detectionPendingByFrame[frameNum] = (detectionPendingByFrame[frameNum] || 0) + 1;
             const chained = (detectionSaveChains[frameNum] || Promise.resolve()).then(run, run);
             detectionSaveChains[frameNum] = chained;
+            const settlePending = () => {
+                detectionPendingSaveCount = Math.max(0, detectionPendingSaveCount - 1);
+                detectionPendingByFrame[frameNum] = (detectionPendingByFrame[frameNum] || 1) - 1;
+                if (detectionPendingByFrame[frameNum] <= 0) delete detectionPendingByFrame[frameNum];
+            };
+            chained.then(settlePending, settlePending);
             return chained;
         }
 
@@ -2159,16 +2273,21 @@
             };
             const frames = Object.keys(failedSaves).map(Number);
             const currentFrameNum = parseInt(frameSlider.val());
-            const currentPayload = currentCanvasPayloadForSync(currentFrameNum);
+            // An unloaded canvas does not hold this frame's content:
+            // never sync it (previous frame / empty) into the frame.
+            // Failed records for it are still retried from their payload.
+            const currentLoaded = detectionFrameLoaded(currentFrameNum);
+            const currentPayload = currentLoaded
+                ? currentCanvasPayloadForSync(currentFrameNum) : null;
             // Sync the current frame's unsaved edits too, even when the
             // failures are all on other frames: Retry must not report
             // success while the visible frame was never saved.
             const cachedCurrent = window.cachedFrames
                 ? window.cachedFrames.find(f => f.frame_number == currentFrameNum) : null;
-            const currentClean = Boolean(cachedCurrent
+            const currentClean = Boolean(currentLoaded && cachedCurrent && !cachedCurrent._stale
                 && (cachedCurrent.bboxes_text || '') === currentPayload
                 && !failedSaves[currentFrameNum]);
-            if (!frames.includes(currentFrameNum)
+            if (currentLoaded && !frames.includes(currentFrameNum)
                 && latestDetectionPayload[currentFrameNum] !== currentPayload
                 && !currentClean
                 && (cachedCurrent || window.__z2yDirty || currentPayload !== '')) {
@@ -2193,11 +2312,20 @@
                 return { success: failedFrames.length === 0, failedFrames: failedFrames };
             }
             if (frames.length === 0) {
+                if (!currentLoaded) {
+                    showToast('Frame #' + currentFrameNum + ' is still loading; please wait for it to load before saving.', 3000);
+                    return { success: false, blocked: true, reason: 'frame_not_loaded', failedFrames: [] };
+                }
                 // Plain current-frame save; it queues behind any in-flight
                 // chain for the frame, so awaiting it also awaits that.
+                // A conflicted payload retries CAS-pinned to the server
+                // version the user was warned about (conflictVersion), so
+                // Retry recovers instead of 409ing on its stale base.
                 const failed = failedSaves[currentFrameNum];
                 const opts = (failed && failed.bboxesString === currentPayload)
-                    ? { expectedVersion: failed.expectedVersion, pinExpectedVersion: true }
+                    ? { expectedVersion: (failed.conflict && failed.conflictVersion)
+                            ? failed.conflictVersion : failed.expectedVersion,
+                        pinExpectedVersion: true }
                     : {};
                 const waited = await detectionWaitWithDeadline(
                     performSave(currentFrameNum, currentPayload, false, opts), deadline);
@@ -2205,17 +2333,24 @@
                 const res = waited.value || { success: false };
                 return { success: Boolean(res.success), failedFrames: Object.keys(failedSaves).map(Number) };
             }
+            // Only frames in this snapshot are attempted; a timeout or
+            // skip leaves every unattempted failed record untouched.
             for (const frameNum of frames) {
                 const failed = failedSaves[frameNum];
-                const isCurrent = parseInt(frameSlider.val()) === frameNum;
+                const isCurrent = detectionFrameLoaded(frameNum)
+                    && parseInt(frameSlider.val()) === frameNum;
                 if (!failed && !isCurrent) continue;
                 // Current frame: latest canvas (ghost excluded) wins over
-                // the failed payload; other frames resend exactly what
-                // failed, pinned to its base version.
+                // the failed payload; other frames (and an unloaded
+                // current frame) resend exactly what failed, pinned to
+                // its base version -- or, after a conflict warning, to
+                // the conflictVersion the user chose to overwrite.
                 const payload = isCurrent ? currentCanvasPayloadForSync(frameNum) : failed.bboxesString;
                 const isFailedPayloadRetry = Boolean(failed && payload === failed.bboxesString);
                 const opts = isFailedPayloadRetry
-                    ? { expectedVersion: failed.expectedVersion, pinExpectedVersion: true }
+                    ? { expectedVersion: (failed.conflict && failed.conflictVersion)
+                            ? failed.conflictVersion : failed.expectedVersion,
+                        pinExpectedVersion: true }
                     : {};
                 const waited = await detectionWaitWithDeadline(
                     performSave(frameNum, payload, false, opts), deadline);
@@ -2237,11 +2372,12 @@
             // waiting (edit during the in-flight save): sync that new
             // content once instead of reporting the older save as success.
             if (parseInt(frameSlider.val()) === currentFrameNum
+                && detectionFrameLoaded(currentFrameNum)
                 && !failedSaves[currentFrameNum]) {
                 const payloadNow = currentCanvasPayloadForSync(currentFrameNum);
                 const cachedNow = window.cachedFrames
                     ? window.cachedFrames.find(f => f.frame_number == currentFrameNum) : null;
-                const cleanNow = Boolean(cachedNow
+                const cleanNow = Boolean(cachedNow && !cachedNow._stale
                     && (cachedNow.bboxes_text || '') === payloadNow);
                 if (!cleanNow && latestDetectionPayload[currentFrameNum] !== payloadNow
                     && (cachedNow || window.__z2yDirty || payloadNow !== '')) {
@@ -2745,7 +2881,8 @@
 
         function saveStateToHistory() {
             window.__z2yDirty = true;
-            $('#save-state-badge').text('Unsaved').removeClass('badge-secondary badge-success badge-danger').addClass('badge-warning');
+            if (Object.keys(failedSaves).length > 0) setSaveBadge('badge-danger', 'Save Failed');
+            else setSaveBadge('badge-warning', 'Unsaved');
             history = history.slice(0, historyIndex + 1);
             history.push(JSON.parse(JSON.stringify(bboxes)));
             historyIndex = history.length - 1;
@@ -2756,10 +2893,14 @@
                 window.annotationCore.undo();
                 return;
             }
+            if (!detectionReadyOrToast('undo')) return;
             if (historyIndex > 0) {
                 historyIndex--;
                 bboxes = JSON.parse(JSON.stringify(history[historyIndex]));
                 selectedBboxIndex = -1;
+                window.__z2yDirty = true;
+                if (Object.keys(failedSaves).length > 0) setSaveBadge('badge-danger', 'Save Failed');
+                else setSaveBadge('badge-warning', 'Unsaved');
                 redrawStaticCanvas();
                 renderBboxList();
                 renderClassList();
@@ -2771,10 +2912,14 @@
                 window.annotationCore.redo();
                 return;
             }
+            if (!detectionReadyOrToast('redo')) return;
             if (historyIndex < history.length - 1) {
                 historyIndex++;
                 bboxes = JSON.parse(JSON.stringify(history[historyIndex]));
                 selectedBboxIndex = -1;
+                window.__z2yDirty = true;
+                if (Object.keys(failedSaves).length > 0) setSaveBadge('badge-danger', 'Save Failed');
+                else setSaveBadge('badge-warning', 'Unsaved');
                 redrawStaticCanvas();
                 renderBboxList();
                 renderClassList();
@@ -2907,38 +3052,84 @@
         }
 
         function loadBboxesForFrame(frameNumber) {
+            frameNumber = parseInt(frameNumber);
+            const seq = ++detectionLoadSeq;
             if (isReviewMode) {
                 const bboxesText = trackedBboxCache[frameNumber] || "";
-                processFrameDataAndUpdateUI({ bboxes_text: bboxesText });
+                processFrameDataAndUpdateUI({ bboxes_text: bboxesText }, frameNumber);
                 return;
             }
-            if (window.cachedFrames) {
-                const frameData = window.cachedFrames.find(f => f.frame_number == frameNumber);
-                processFrameDataAndUpdateUI(frameData);
-            } else {
-                $.ajax({
-                    url: "/retrieveVideoFrames",
-                    type: "POST",
-                    contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid }),
-                    success: function(response) {
-                        if (response.success) {
-                            window.cachedFrames = response.frames;
-                            const frameData = window.cachedFrames.find(f => f.frame_number == frameNumber);
-                            processFrameDataAndUpdateUI(frameData);
-                        }
-                    }
-                });
+            const cached = window.cachedFrames
+                ? window.cachedFrames.find(f => f.frame_number == frameNumber) : null;
+            if (cached && !cached._stale) {
+                processFrameDataAndUpdateUI(cached, frameNumber);
+                return;
             }
+            // No cache (initial load) or stale cache (a 409 invalidated
+            // it): refetch. A response for a frame the user already left
+            // must never replace the canvas; it only refreshes the cache.
+            $.ajax({
+                url: "/retrieveVideoFrames",
+                type: "POST",
+                timeout: 30000,
+                contentType: "application/json",
+                data: JSON.stringify({ video_uuid: videoUuid }),
+                success: function(response) {
+                    if (response.success) {
+                        window.cachedFrames = response.frames;
+                        if (seq !== detectionLoadSeq
+                            || parseInt(frameSlider.val()) !== frameNumber) return;
+                        const frameData = window.cachedFrames.find(f => f.frame_number == frameNumber);
+                        processFrameDataAndUpdateUI(frameData, frameNumber);
+                    } else if (seq === detectionLoadSeq
+                        && parseInt(frameSlider.val()) === frameNumber) {
+                        showToast('Failed to load frame #' + frameNumber + '; edits are blocked until it loads.', 4000);
+                        if (cached) processFrameDataAndUpdateUI(cached, frameNumber);
+                    }
+                },
+                error: function() {
+                    if (seq !== detectionLoadSeq
+                        || parseInt(frameSlider.val()) !== frameNumber) return;
+                    showToast('Failed to load frame #' + frameNumber + '; edits are blocked until it loads.', 4000);
+                    // Stale cache still restores the local failed payload
+                    // onto the canvas instead of leaving it wedged empty.
+                    if (cached) processFrameDataAndUpdateUI(cached, frameNumber);
+                }
+            });
         }
 
-        function processFrameDataAndUpdateUI(frameData) {
+        function processFrameDataAndUpdateUI(frameData, frameNumber) {
+            const targetFrame = frameNumber != null
+                ? parseInt(frameNumber) : parseInt(frameSlider.val());
+            // Expired async response for another frame: never touch canvas.
+            if (targetFrame !== parseInt(frameSlider.val())) return false;
             hoveredBoxIndex = -1;
             hoveredHandle = null;
             hoveredSuggestionIndex = -1;
             window.hoveredSuggestionIndex = -1;
-            const currentFrameNum = parseInt(frameSlider.val());
-            bboxes = parseBboxesFromString(frameData ? frameData.bboxes_text : '');
+            const currentFrameNum = targetFrame;
+            const serverText = frameData ? (frameData.bboxes_text || '') : '';
+            // Local unsaved content wins over the server copy: a failed
+            // payload (incl. after a 409 refetch) is restored to the
+            // canvas, and a still-pending save's payload is shown rather
+            // than the stale cache. The failed record itself is kept
+            // until a save actually succeeds.
+            const failed = isReviewMode ? null : failedSaves[targetFrame];
+            const pendingPayload = (!isReviewMode && detectionPendingByFrame[targetFrame] > 0)
+                ? latestDetectionPayload[targetFrame] : undefined;
+            const restoreText = failed ? failed.bboxesString
+                : (pendingPayload !== undefined ? pendingPayload : serverText);
+            // Conflict refetch landing after the user already edited past
+            // the failed payload: keep the newer canvas, don't roll back.
+            const canvasPayloadBefore = detectionFrameLoaded(targetFrame)
+                ? currentCanvasPayloadForSync(targetFrame) : null;
+            const keepNewerCanvas = Boolean(failed && canvasPayloadBefore !== null
+                && canvasPayloadBefore !== ''
+                && canvasPayloadBefore !== failed.bboxesString
+                && canvasPayloadBefore !== serverText);
+            if (!keepNewerCanvas) {
+                bboxes = parseBboxesFromString(restoreText);
+            }
             suggestionBboxes = parseSuggestionsFromString(frameData ? frameData.suggested_bboxes_text : '');
 
             // Suggestions stay pending review: never auto-merge or auto-save on navigation.
@@ -2957,8 +3148,8 @@
                 if (!existingBox) {
                     const ghostBox = JSON.parse(JSON.stringify(interpolationState.startFrameData.bbox));
                     // Mark it as the pushed ghost (not real frame data) so
-                    // retry's current-frame sync can exclude it; a box that
-                    // already existed on this frame stays unmarked.
+                    // every canvas sync can exclude it; a box that already
+                    // existed on this frame stays unmarked.
                     ghostBox._interpolationGhost = true;
                     bboxes.push(ghostBox);
                     selectedBboxIndex = bboxes.length - 1;
@@ -2971,9 +3162,23 @@
 
             history = [JSON.parse(JSON.stringify(bboxes))];
             historyIndex = 0;
+            detectionLoadedFrame = targetFrame;
+            if (failed) {
+                window.__z2yDirty = true;
+                setSaveBadge('badge-danger', failed.conflict
+                    ? 'Conflict v' + (failed.conflictVersion || failed.expectedVersion || '')
+                    : 'Save Failed');
+            } else if (Object.keys(failedSaves).length > 0) {
+                window.__z2yDirty = true;
+                setSaveBadge('badge-danger', 'Save Failed');
+            } else if (detectionPendingSaveCount > 0) {
+                window.__z2yDirty = true;
+                setSaveBadge('badge-info', 'Saving...');
+            }
             redrawStaticCanvas();
             renderBboxList();
             renderClassList();
+            return true;
         }
 
         function addClass(className) {
@@ -3269,9 +3474,18 @@
         }
 
         function resetInterpolationState(reloadFrame = false) {
+            if (reloadFrame) {
+                // Cancel (Esc): remove the pushed ghost box from the
+                // canvas, keeping every other (unsaved) edit. A same-frame
+                // slider trigger would early-return and leave it behind.
+                const selectedBox = selectedBboxIndex >= 0 ? bboxes[selectedBboxIndex] : null;
+                bboxes = bboxes.filter(b => !b._interpolationGhost);
+                selectedBboxIndex = (selectedBox && !selectedBox._interpolationGhost)
+                    ? bboxes.indexOf(selectedBox) : -1;
+            }
             interpolationState = { isActive: false, objectId: null, startFrameData: null };
             $('#interpolation-banner').hide();
-            if (reloadFrame) { frameSlider.trigger("input"); } else { renderBboxList(); redrawStaticCanvas(); }
+            renderBboxList(); redrawStaticCanvas();
         }
 
         function showLamSuggestions(bbox, suggestions, clickX, clickY) {
@@ -3362,7 +3576,9 @@
         }
 
         frameImage.onload = function() {
-            bboxes = []; selectedBboxIndex = -1; resizeCanvas();
+            bboxes = []; selectedBboxIndex = -1;
+            if (!window.annotationCore) detectionLoadedFrame = null;
+            resizeCanvas();
             const frameNumber = frameSlider.val();
             if (!window.annotationCore) loadBboxesForFrame(frameNumber);
             smartTriggerPreprocess(frameNumber);
@@ -3374,7 +3590,10 @@
         window.onresize = resizeCanvas;
 
         window.addEventListener('beforeunload', function(e) {
-            if (window.__z2yDirty) { e.preventDefault(); e.returnValue = ''; }
+            if (window.__z2yDirty || detectionPendingSaveCount > 0
+                || Object.keys(failedSaves).length > 0) {
+                e.preventDefault(); e.returnValue = '';
+            }
         });
         $('#frame-jump-input').on('keydown', function(e) {
             if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
@@ -3387,7 +3606,8 @@
         frameSlider.on("input", async function() {
             const newFrameNumber = parseInt($(this).val());
             if (newFrameNumber === currentEditingFrame) return;
-            if (!settings.autosave_enabled && window.__z2yDirty) {
+            if (!settings.autosave_enabled && window.__z2yDirty
+                && (window.annotationCore || detectionFrameLoaded(currentEditingFrame))) {
                 if (!(await window.z2yConfirm('Current frame has unsaved changes that will be lost. Switch frame anyway?'))) {
                     $(this).val(currentEditingFrame); return;
                 }
@@ -3401,12 +3621,18 @@
             if (settings.autosave_enabled) {
                 if (window.annotationCore) {
                     window.annotationCore.saveAnnotations();
-                } else {
-                    performSave(currentEditingFrame, formatBboxesToString(), true);
+                } else if (detectionFrameLoaded(currentEditingFrame)) {
+                    // Ghost-excluded sync payload; an unloaded frame is
+                    // never autosaved (canvas holds the previous frame or
+                    // is empty -- saving it would wipe this frame). Its
+                    // failed/pending records are preserved as-is.
+                    performSave(currentEditingFrame,
+                        currentCanvasPayloadForSync(currentEditingFrame), true);
                 }
             }
 
             currentEditingFrame = newFrameNumber;
+            detectionLoadedFrame = null;
             $("#frame-number-display").text(newFrameNumber);
 
             const endInput = $('#sam2-end-frame-input');
@@ -3426,6 +3652,7 @@
 
         canvasContainer.on('mousedown', function(e) {
             if (e.button === 1 || (e.button === 0 && window.annotationCore && window.annotationCore.isSpacePressed)) return;
+            if (!window.annotationCore && !detectionReadyOrToast('edit')) return;
             if ("{{ video_entity.annotation_type }}" !== "detection" && !isInteractiveMode && !isSamModeActive && !isLamModeActive) return;
             if (repeatMode.isActive) {
                 e.preventDefault();
@@ -3992,6 +4219,7 @@
 
         $("#bbox-list").on("click", ".delete-bbox-btn", function(e) {
             e.stopPropagation();
+            if (!detectionReadyOrToast('delete boxes')) return;
             bboxes.splice(parseInt($(this).data("index")), 1);
             saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList();
         });
@@ -4238,8 +4466,9 @@
         $('#sam2-track-btn').on('click', function() {
             let currentBboxes = "";
             if ("{{ video_entity.annotation_type }}" === "detection") {
+                if (!detectionReadyOrToast('start tracking')) return;
                 if (bboxes.length === 0) { window.sysAlert("Label at least one object first.", 'error'); return; }
-                currentBboxes = formatBboxesToString();
+                currentBboxes = currentCanvasPayloadForSync(parseInt(frameSlider.val()));
             } else {
                 const objs = (window.annotationCore && window.annotationCore.annotations && window.annotationCore.annotations.objects) ? window.annotationCore.annotations.objects : [];
                 if (objs.length === 0) { window.sysAlert("Label at least one object on this keyframe first.", 'error'); return; }
@@ -4279,7 +4508,7 @@
             const objCount = currentBboxes.split('\n').filter(l => l.trim()).length;
             window.sysConfirm(`Track frames ${startFrame} to ${userEndFrame} (${userEndFrame - startFrame + 1} frames, ${objCount} objects)? The start frame will be saved first.`, function() {
                 $.ajax({
-                    url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
+                    url: "/storeVideoFrameBboxesText", type: "POST", timeout: 30000, contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer }),
                     success: function(res) {
                         if (!res.success) { window.sysAlert('Failed to save start frame: ' + (res.message || ''), 'error'); return; }
@@ -4398,7 +4627,7 @@
                             const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
                                 const fnInt = parseInt(frame_number);
                                 return $.ajax({
-                                    url: "/storeVideoFrameBboxesText", type: "POST", contentType: "application/json",
+                                    url: "/storeVideoFrameBboxesText", type: "POST", timeout: 30000, contentType: "application/json",
                                     data: JSON.stringify({ video_uuid: videoUuid, frame_number: fnInt, bboxes_text: bboxes_text, expected_version: verMap[String(fnInt)] || 1 })
                                 });
                             });
@@ -4419,6 +4648,7 @@
 
         $('#bbox-list').on('click', '.interpolate-btn', async function(e) {
             e.stopPropagation();
+            if (!detectionReadyOrToast('interpolate')) return;
             const clickedBox = bboxes[parseInt($(this).closest('li').data('index'))];
             const currentFrame = parseInt(frameSlider.val());
 
@@ -4459,6 +4689,13 @@
                     (endFailed && endFailed.bboxesString === endPayload)
                         ? { expectedVersion: endFailed.expectedVersion, pinExpectedVersion: true }
                         : {});
+                if (endSave.success) {
+                    // Endpoint confirmed and saved: the ghost box is real
+                    // frame data now, so later autosaves must include it.
+                    bboxes.forEach(b => {
+                        if (b.id === interpolationState.objectId) delete b._interpolationGhost;
+                    });
+                }
                 const flushed = await flushDetectionSaves();
                 if (!endSave.success || !flushed.success) {
                     window.sysAlert('Interpolation aborted: pending saves failed or conflicted on frame(s) '
@@ -4601,6 +4838,8 @@
 
         $('#accept-all-suggestions-btn').on('click', async function() {
             if (suggestionBboxes.length === 0) { showToast('No pending suggestions.', 2000); return; }
+            if ("{{ video_entity.annotation_type }}" === "detection"
+                && !detectionReadyOrToast('accept suggestions')) return;
             if ("{{ video_entity.annotation_type }}" !== "detection"
                 && !coreReadyOrToast('accept suggestions')) return;
             const threshold = parseFloat($('#suggestion-threshold').val());
@@ -4763,7 +5002,7 @@
             } else if ((e.ctrlKey || e.metaKey) && key === "y") {
                 e.preventDefault(); redo();
             } else if ((e.key === "Delete" || e.key === "Backspace") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (selectedBboxIndex !== -1) { e.preventDefault(); bboxes.splice(selectedBboxIndex, 1); saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList(); showToast('Selected box deleted (Ctrl+Z to undo)', 2000); }
+                if (selectedBboxIndex !== -1 && detectionReadyOrToast('delete boxes')) { e.preventDefault(); bboxes.splice(selectedBboxIndex, 1); saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList(); showToast('Selected box deleted (Ctrl+Z to undo)', 2000); }
             } else if (e.key === "Escape") {
                 e.preventDefault();
                 if (interpolationState.isActive) { resetInterpolationState(true); showToast("Interpolation aborted.", 2000); }
@@ -4836,6 +5075,7 @@
                     window.sysAlert('Failed to load class list. Please refresh.', 'error');
                     $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button type="button" class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                     resizeCanvas(); frameSlider.trigger('input');
+                    if (!window.annotationCore) loadBboxesForFrame(parseInt(frameSlider.val()));
                     return;
                 }
                 if (response.success) {
@@ -4864,6 +5104,7 @@
                 window.sysAlert('Failed to load class list. Please refresh.', 'error');
                 $('#class-list').html('<li class="list-group-item text-danger small">Load failed <button type="button" class="btn btn-xs btn-outline-danger" onclick="location.reload()">Retry</button></li>');
                 resizeCanvas(); frameSlider.trigger('input');
+                if (!window.annotationCore) loadBboxesForFrame(parseInt(frameSlider.val()));
             });
         }
 
@@ -5192,9 +5433,16 @@
     function refreshVersionCacheOnly(frameNumber, data) {
         if (window.annotationCore && data && Number.isInteger(data.version)) {
             const st = window.annotationCore._getFrameState(frameNumber);
-            st.version = data.version;
-            if (window.annotationCore._frameVersions) {
-                window.annotationCore._frameVersions.set(frameNumber, data.version);
+            // A queued/held dirtySnapshot was based on the older version:
+            // refreshing st.version here would let the pump CAS against
+            // the new server version and silently overwrite the server-side
+            // op's content. Keep the snapshot's base so it 409s into the
+            // conflict flow instead; the version refreshes on next load.
+            if (!st.dirtySnapshot) {
+                st.version = data.version;
+                if (window.annotationCore._frameVersions) {
+                    window.annotationCore._frameVersions.set(frameNumber, data.version);
+                }
             }
         }
         window.cachedFrames = null;

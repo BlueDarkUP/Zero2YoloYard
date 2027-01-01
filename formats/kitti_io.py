@@ -13,7 +13,11 @@ from .base import (
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    flush_missing_source_image_warnings,
     frame_image_name,
+    note_missing_source_image,
+    space_delimited_label,
+    warn_label_whitespace,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -347,6 +351,10 @@ class KittiExporter(BaseFormatExporter):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
                 for obj in ann.sorted_objects():
+                    safe_label, label_changed = space_delimited_label(obj.label)
+                    if label_changed:
+                        warn_label_whitespace(self, obj.label, safe_label,
+                                              "KITTI")
                     line = _object_to_kitti_line(obj, self.mode)
                     if line:
                         lines.append(line)
@@ -373,8 +381,18 @@ class KittiExporter(BaseFormatExporter):
                     copy_image_as(image_path,
                                   os.path.join(image_dir, f"{stem}.png"))
                     media_copied += 1
+                else:
+                    note_missing_source_image(self, frame_info,
+                                              f"image_2/{stem}.png")
+        safe_classes = []
+        for name in class_list:
+            safe_name, name_changed = space_delimited_label(name)
+            if name_changed:
+                warn_label_whitespace(self, name, safe_name, "KITTI")
+            safe_classes.append(safe_name)
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
-            fh.write("\n".join(class_list))
+            fh.write("\n".join(safe_classes))
+        flush_missing_source_image_warnings(self, "KITTI")
         warn_locked_image_format(self, options, ".png", "KITTI", media_copied)
 
 
@@ -424,10 +442,10 @@ def _object_to_kitti_line(obj, mode: str) -> Optional[str]:
             x, y, z = loc
             if not all(math.isfinite(v) for v in (h, w, l, x, y, z)):
                 return None
-            return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
+            return (f"{space_delimited_label(obj.label)[0]} {trunc:.2f} {occ} {alpha:.2f} "
                     f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} "
                     f"{h:.2f} {w:.2f} {l:.2f} {x:.2f} {y:.2f} {z:.2f} {ry:.2f}")
-        return (f"{obj.label} {trunc:.2f} {occ} {alpha:.2f} "
+        return (f"{space_delimited_label(obj.label)[0]} {trunc:.2f} {occ} {alpha:.2f} "
                 f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} 0.00 0.00 0.00 0.00 0.00 0.00 0.00")
     except (TypeError, ValueError, IndexError, KeyError):
         return None

@@ -1,7 +1,9 @@
 import os
 import json
 import shutil
-from ..base import BaseExporter, export_image_extension, copy_export_image, write_export_image
+from ..base import (BaseExporter, export_image_extension, copy_export_image,
+                    write_export_image, note_missing_source_image,
+                    flush_missing_source_image_warnings, exported_frame_size)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -13,6 +15,7 @@ class COCOPoseExporter(BaseExporter):
     annotation_types = ["pose"]
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
@@ -61,9 +64,10 @@ class COCOPoseExporter(BaseExporter):
 
             if os.path.exists(src_img_path):
                 copy_export_image(src_img_path, dst_img_path)
+            else:
+                note_missing_source_image(self, frame_info, file_name)
 
-            width = frame_info['width']
-            height = frame_info['height']
+            width, height = exported_frame_size(frame_info, src_img_path)
 
             coco_pose_data["images"].append({
                 "id": img_id,
@@ -100,5 +104,6 @@ class COCOPoseExporter(BaseExporter):
                 })
                 ann_id += 1
 
+        flush_missing_source_image_warnings(self, "COCO pose")
         with open(os.path.join(export_dir, "person_keypoints.json"), 'w', encoding='utf-8') as f:
             json.dump(coco_pose_data, f, indent=2, ensure_ascii=False)
