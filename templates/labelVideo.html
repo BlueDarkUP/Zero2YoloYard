@@ -651,7 +651,8 @@
                     <span id="conflict-recovery-text" class="text-main small font-monospace">Version conflict detected. Your edits are preserved.</span>
                 </div>
                 <div class="d-flex align-items-center" style="gap: 6px; flex-shrink: 0;">
-                    <button type="button" class="btn btn-xs btn-warning" onclick="window.annotationCore && window.annotationCore.restoreConflictEdits()">Restore My Edits</button>
+                    <select id="conflict-history-select" class="form-select form-select-sm bg-dark text-light border-secondary" style="display: none; width: auto; font-size: 0.75rem; padding: 2px 6px;"></select>
+                    <button type="button" class="btn btn-xs btn-warning" onclick="window.annotationCore && window.annotationCore.restoreConflictEdits(window.annotationCore.currentFrame, (document.getElementById('conflict-history-select') && document.getElementById('conflict-history-select').value !== '') ? parseInt(document.getElementById('conflict-history-select').value, 10) : null)">Restore My Edits</button>
                     <button type="button" class="btn btn-xs btn-outline-secondary" onclick="window.annotationCore && window.annotationCore.dismissConflict()">Keep Server Version</button>
                 </div>
             </div>

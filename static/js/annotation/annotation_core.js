@@ -305,8 +305,12 @@ class AnnotationCore {
         if (prevFrame !== undefined && prevFrame !== null && this._canvasFrame === prevFrame) {
             const prevSt = this._getFrameState(prevFrame);
             if (prevSt.status === 'failed' && prevSt.dirtySnapshot) {
+                const curStr = JSON.stringify(this.annotations);
+                if (curStr !== prevSt.dirtySnapshot.annotationsJson) {
+                    prevSt.dirtySnapshot.fromConflictResolution = false;
+                }
                 prevSt.editGen += 1;
-                prevSt.dirtySnapshot.annotationsJson = JSON.stringify(this.annotations);
+                prevSt.dirtySnapshot.annotationsJson = curStr;
                 prevSt.dirtySnapshot.editGen = prevSt.editGen;
             }
         }
@@ -348,7 +352,29 @@ class AnnotationCore {
             banner.style.display = 'flex';
             const textEl = document.getElementById('conflict-recovery-text');
             if (textEl) {
-                textEl.textContent = `Conflict on Frame #${this.currentFrame}: modified by ${cs.lastModifiedBy || 'another user'} (v${cs.serverVersion || '?'}). Your edits are preserved.`;
+                const histCount = Array.isArray(cs.previousMines) ? cs.previousMines.length : 0;
+                const histNote = histCount > 0 ? ` (+${histCount} older)` : '';
+                textEl.textContent = `Conflict on Frame #${this.currentFrame}: modified by ${cs.lastModifiedBy || 'another user'} (v${cs.serverVersion || '?'}). Your edits are preserved${histNote}.`;
+            }
+            const histSel = document.getElementById('conflict-history-select');
+            if (histSel && histSel.style) {
+                const hist = Array.isArray(cs.previousMines) ? cs.previousMines : [];
+                if (hist.length > 0) {
+                    histSel.style.display = 'inline-block';
+                    histSel.innerHTML = '';
+                    const latestOpt = document.createElement('option');
+                    latestOpt.value = '';
+                    latestOpt.textContent = `Latest conflict`;
+                    histSel.appendChild(latestOpt);
+                    hist.forEach((item, idx) => {
+                        const opt = document.createElement('option');
+                        opt.value = String(idx);
+                        opt.textContent = `Older #${idx + 1} (v${item.serverVersion || '?'})`;
+                        histSel.appendChild(opt);
+                    });
+                } else {
+                    histSel.style.display = 'none';
+                }
             }
         } else {
             banner.style.display = 'none';
@@ -460,8 +486,7 @@ class AnnotationCore {
         }
         const isFailedRestore = (st.status === 'failed' && st.dirtySnapshot && st.dirtySnapshot.fromConflictResolution);
         const hasNewerCanvasAfterFailedRestore = Boolean(
-            isFailedRestore && frameNum === this.currentFrame && this._canvasFrame === frameNum &&
-            JSON.stringify(this.annotations) !== st.dirtySnapshot.annotationsJson
+            isFailedRestore && st.dirtySnapshot && st.editGen > st.dirtySnapshot.editGen
         );
         if (st.status === 'saving' || st.status === 'queued' || (st.status === 'failed' && (!isFailedRestore || hasNewerCanvasAfterFailedRestore))) {
             if (typeof window.showToast === 'function') {
@@ -470,8 +495,12 @@ class AnnotationCore {
             return { success: false, blocked: true, reason: 'newer_edit_pending' };
         }
         let targetSnap = cs;
-        if (historyIndex !== null && historyIndex !== undefined && Array.isArray(cs.previousMines) && cs.previousMines[historyIndex]) {
-            targetSnap = cs.previousMines[historyIndex];
+        if (historyIndex !== null && historyIndex !== undefined && historyIndex !== '') {
+            const idxNum = typeof historyIndex === 'string' ? Number(historyIndex) : historyIndex;
+            if (!Number.isInteger(idxNum) || !Array.isArray(cs.previousMines) || idxNum < 0 || idxNum >= cs.previousMines.length) {
+                return { success: false, reason: 'invalid_history_index' };
+            }
+            targetSnap = cs.previousMines[idxNum];
         }
         let parsed = null;
         try {
@@ -483,6 +512,7 @@ class AnnotationCore {
             this.annotations = parsed;
             if (!this.annotations.objects) this.annotations.objects = [];
             if (!this.annotations.classifications) this.annotations.classifications = [];
+            this._canvasFrame = frameNum;
             this.updateSidebarList();
             this.render();
         }
@@ -493,7 +523,7 @@ class AnnotationCore {
         st.editGen += 1;
         const snapshot = {
             frameNumber: frameNum,
-            annotationsJson: cs.annotationsJson,
+            annotationsJson: targetSnap.annotationsJson,
             editGen: st.editGen,
             expectedVersion: st.version ?? this.currentVersion,
             fromConflictResolution: true

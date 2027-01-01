@@ -1368,12 +1368,34 @@ st.loaded = true; st.version = 2; core._canvasFrame = 0;
 core.annotations = { objects: [{ id: 'mine2', type: 'bbox', label: 'car', bbox: [2,2,6,6] }], classifications: [] };
 await core.saveAnnotations(false);
 const hist = core.getConflictHistory(0);
-sandbox.fetch = async () => ({ ok: true, status: 200, json: async () => ({ success: true, version: 4 }) });
-await core.restoreConflictEdits(0, 0);
-console.log(JSON.stringify({ histLen: hist.length, restoredIds: core.annotations.objects.map(o => o.id) }));
+const invalidIdxRes = await core.restoreConflictEdits(0, 99);
+let restoreCalls = 0;
+let restorePostedIds = [];
+sandbox.fetch = async (_url, opts) => {
+  restoreCalls++;
+  if (restoreCalls === 1) {
+    return { ok: false, status: 500, json: async () => ({ success: false, message: 'boom' }) };
+  }
+  const body = JSON.parse((opts && opts.body) || '{}');
+  const parsed = JSON.parse(body.annotations_json || '{}');
+  restorePostedIds = (parsed.objects || []).map(o => o.id);
+  return { ok: true, status: 200, json: async () => ({ success: true, version: 4 }) };
+};
+await core.restoreConflictEdits(0, 0); // hits 500
+const retryRes = await core.restoreConflictEdits(0, 0); // retry after 500 MUST NOT deadlock and MUST POST mine1!
+console.log(JSON.stringify({
+  histLen: hist.length,
+  invalidReason: invalidIdxRes && invalidIdxRes.reason,
+  retryBlocked: Boolean(retryRes && retryRes.blocked),
+  restoredIds: core.annotations.objects.map(o => o.id),
+  restorePostedIds,
+}));
 """)
         self.assertEqual(out_pm['histLen'], 1, out_pm)
+        self.assertEqual(out_pm['invalidReason'], 'invalid_history_index', out_pm)
+        self.assertFalse(out_pm['retryBlocked'], out_pm)
         self.assertEqual(out_pm['restoredIds'], ['mine1'], out_pm)
+        self.assertEqual(out_pm['restorePostedIds'], ['mine1'], out_pm)
 
         # 2d. interpolation laundering blocked: annotator plants unregistered track on endpoints, admin interpolates across -> NOT auto-registered
         vu_il = self._mk_video(frames=3, annotation_type='detection')
