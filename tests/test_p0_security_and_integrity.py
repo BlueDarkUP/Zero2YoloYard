@@ -175,12 +175,17 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
         with self.assertRaises(ValueError):
             cache._path('../../evil', 0)
 
-        # ImageNet class name traversal
+        # ImageNet class name traversal (folder format is
+        # media-is-label, so export with a real image)
+        from PIL import Image as _PILImage
+        _im_path = os.path.join(self.tmp, 'real.jpg')
+        _PILImage.new('RGB', (10, 10)).save(_im_path)
         out_im = os.path.join(self.tmp, 'imagenet_out')
         exp = get_exporter('imagenet')
         frames = [{'video_uuid': self.video_a, 'frame_number': 0,
+                   'image_path': _im_path,
                    'annotations': AnnotationData(classifications=['../../evil_cls']).to_dict()}]
-        exp.export(out_im, frames, ['../../evil_cls'], save_media=False)
+        exp.export(out_im, frames, ['../../evil_cls'], save_media=True)
         self.assertFalse(os.path.exists(os.path.abspath(os.path.join(out_im, '..', '..', 'evil_cls'))))
 
         # Cityscapes split/city traversal
@@ -198,12 +203,13 @@ class TestP0SecurityAndIntegrity(unittest.TestCase):
 
     # ---------- P0-06: Formats multi-video filename collision ----------
     def test_p0_06_formats_multi_video_distinct_filenames(self):
+        # Real images: exporters transcode media and strictly reject
+        # non-image bytes, so fake 1-byte files are not valid fixtures.
+        from PIL import Image
         img_a = os.path.join(self.tmp, 'a.jpg')
         img_b = os.path.join(self.tmp, 'b.jpg')
-        with open(img_a, 'wb') as f:
-            f.write(b'A')
-        with open(img_b, 'wb') as f:
-            f.write(b'B')
+        Image.new('RGB', (100, 100), (255, 0, 0)).save(img_a)
+        Image.new('RGB', (100, 100), (0, 0, 255)).save(img_b)
         ann = AnnotationData(objects=[
             AnnotationObject(id='o1', type='bbox', label='car', bbox=[1, 2, 30, 40])
         ], classifications=['car']).to_dict()

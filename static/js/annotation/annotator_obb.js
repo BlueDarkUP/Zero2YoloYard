@@ -676,6 +676,12 @@ class ObbAnnotator {
         if (countSpan) countSpan.textContent = obbObjects.length;
 
         listDiv.innerHTML = '';
+        if (!obbObjects.length) {
+            const empty = document.createElement('div');
+            empty.className = 'text-muted small p-2';
+            empty.textContent = 'No objects on this frame';
+            listDiv.appendChild(empty);
+        }
         obbObjects.forEach((obj, idx) => {
             const isSelected = obj.id === this.core.selectedObjectId;
             const item = document.createElement('div');
@@ -708,7 +714,13 @@ class ObbAnnotator {
                     this.core.render();
                 }
             };
-            item.appendChild(delBtn);
+            const controls = document.createElement('span');
+            controls.className = 'd-flex align-items-center';
+            if (this.core && typeof this.core.appendObjectActionButtons === 'function') {
+                this.core.appendObjectActionButtons(controls, obj);
+            }
+            controls.appendChild(delBtn);
+            item.appendChild(controls);
 
             item.onclick = () => {
                 this.core.selectedObjectId = obj.id;

@@ -535,10 +535,8 @@
     .manual-text.highlight-tune { color: var(--color-info-text); }
     .manual-text.highlight-when { color: var(--color-warning-text); }
     .toolbar-aux-label { display: inline; }
-    .annotation-object-list, #bbox-list, #segmentation-object-list, #obb-object-list, #pose-object-list { overflow-y: auto; }
-    #bbox-list { min-height: 140px; max-height: 260px; }
-    #segmentation-object-list, #pose-object-list { max-height: 220px; }
-    #obb-object-list { max-height: 200px; }
+    .annotation-object-list, #bbox-list, #segmentation-object-list, #obb-object-list, #pose-object-list { overflow-y: auto; max-height: 260px; }
+    #bbox-list { min-height: 120px; }
     #class-list { max-height: 200px !important; }
     #shape-toolbar { display: flex; flex-wrap: wrap; gap: 4px; }
     #shape-toolbar .btn { min-height: 26px; }
@@ -731,13 +729,24 @@
                 <span class="shortcut-key">[H] CROSSHAIR</span>
                 {% if video_entity.annotation_type != 'detection' %}<span class="shortcut-key">[SPACE+DRAG] PAN [WHEEL] ZOOM</span>{% endif %}
                 <span class="shortcut-key">[CTRL+SHIFT+Z] REDO</span>
+                {% if video_entity.annotation_type == 'classification' %}
+                <span class="shortcut-key">[CTRL+SHIFT+ARROWS] COPY TAGS PREV/NEXT</span>
+                <span class="shortcut-key">[C] CLEAR TAG</span>
+                {% else %}
+                <span class="shortcut-key">[CTRL+D] DUPLICATE</span>
+                <span class="shortcut-key">[CTRL+SHIFT+ARROWS] COPY PREV/NEXT FRAME</span>
                 <span class="shortcut-key">[ESC] CANCEL</span>
+                {% endif %}
                 {% if video_entity.annotation_type == 'pose' %}
                 <span class="shortcut-key">[0/1/2] KPT VISIBILITY</span>
                 <span class="shortcut-key">[CTRL+Z] UNDO</span>
                 <span class="shortcut-key">[DEL] DELETE</span>
-                {% else %}
-                <span class="shortcut-key">[C] CYCLE OVERLAP</span>
+                {% elif video_entity.annotation_type in ['mixed', 'points'] %}
+                <span class="shortcut-key">[C] POINTS TOOL</span>
+                <span class="shortcut-key">[CTRL+Z] UNDO</span>
+                <span class="shortcut-key">[DEL] DELETE</span>
+                {% elif video_entity.annotation_type != 'classification' %}
+                <span class="shortcut-key">[C+CLICK] CYCLE OVERLAP</span>
                 <span class="shortcut-key">[CTRL+Z] UNDO</span>
                 <span class="shortcut-key">[DEL] DELETE</span>
                 {% endif %}
@@ -1474,7 +1483,10 @@
                             }),
                             success: function(res) {
                                 if (res.success) {
-                                    window.showToast(`Tagged ${res.updated_count} / ${images.length} images [${tagName}]${(res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''}`, 6000);
+                                    window.showToast(`Tagged ${res.updated_count} / ${images.length} images [${tagName}]`, 4000);
+                                    if (res.warnings && res.warnings.length && typeof window.sysWarnings === 'function') {
+                                        window.sysWarnings('Batch tag warnings', res.warnings);
+                                    }
                                     card.find('.cluster-img-item').addClass(res.updated_count >= images.length ? 'border-success' : 'border-warning');
                                     card.find('.cluster-tag-select').after('<span class="badge badge-success ml-1">Tagged ' + res.updated_count + '/' + images.length + '</span>');
                                     if (typeof window.reloadClassifications === 'function') window.reloadClassifications();
@@ -1720,16 +1732,46 @@
         let hoveredClass = null;
         let bboxes = [];
         let selectedBboxIndex = -1;
+        let detAttrById = {};
+        let detAttrFrame = null;
+        let detAttrFetchFrame = null;
 
+        // Single keys already owned by tools/navigation, including the
+        // punctuation keyframe keys [ ] (and their shifted forms).
+        const RESERVED_CLASS_KEYS = ['s','a','d','h','r','c','b','p','l','e','k','v','o','g','u',
+            '0','1','2','3','4','5','6','7','8','9','[',']','{','}'];
+        function isBindableClassKey(key) {
+            return typeof key === 'string' && key.length === 1 && key !== ' ' &&
+                !RESERVED_CLASS_KEYS.includes(key.toLowerCase());
+        }
         let customKeybindings = {};
         function initCustomKeybindings() {
             try {
                 const stored = localStorage.getItem('class_keybindings_{{ video_entity.dataset_uuid }}');
                 if (stored) customKeybindings = JSON.parse(stored);
             } catch(e) {}
+            if (!customKeybindings || typeof customKeybindings !== 'object' ||
+                Array.isArray(customKeybindings)) {
+                customKeybindings = {};
+            }
+            // Filter stored bindings that are reserved/invalid or
+            // duplicate another class's key (older builds allowed
+            // binding [ ] etc., which then fought keyframe jumps).
+            const seenKeys = new Set();
+            let cleaned = false;
+            Object.keys(customKeybindings).forEach(cls => {
+                const key = String(customKeybindings[cls] || '').toLowerCase();
+                if (!isBindableClassKey(key) || seenKeys.has(key)) {
+                    delete customKeybindings[cls];
+                    cleaned = true;
+                } else {
+                    customKeybindings[cls] = key;
+                    seenKeys.add(key);
+                }
+            });
             window.customKeybindings = customKeybindings;
+            if (cleaned) saveCustomKeybindings();
         }
-        initCustomKeybindings();
 
         function saveCustomKeybindings() {
             try {
@@ -1737,6 +1779,7 @@
             } catch(e) {}
             window.customKeybindings = customKeybindings;
         }
+        initCustomKeybindings();
 
         function getKeyForClass(clsName) {
             if (customKeybindings[clsName]) return customKeybindings[clsName];
@@ -1776,6 +1819,8 @@
         let sam2EventSource = null;
         let isReviewMode = false;
         let trackedBboxCache = {};
+        let trackedObjectCache = {};
+        let trackedTypeById = {};
 
         window.positiveExampleBboxes = [];
         window.negativeExampleBboxes = [];
@@ -2315,6 +2360,12 @@
                             delete failedSaves[frameNum];
                         }
                         const isLatest = latestDetectionPayload[frameNum] === bboxesString;
+                        // Server returns the canonical projection; the
+                        // raw command may carry seed/duplicate/id-less
+                        // rows that are not frame content.
+                        const canonicalText = (typeof response.bboxes_text === 'string')
+                            ? response.bboxes_text : bboxesString;
+                        if (isLatest) latestDetectionPayload[frameNum] = canonicalText;
                         if (window.cachedFrames) {
                             let fd = window.cachedFrames.find(f => f.frame_number == frameNum);
                             if (!fd) {
@@ -2325,7 +2376,7 @@
                             // A newer edit is already queued for this frame: do
                             // not roll the cache back to this older payload.
                             if (isLatest) {
-                                fd.bboxes_text = bboxesString;
+                                fd.bboxes_text = canonicalText;
                                 fd.suggested_bboxes_text = "";
                                 fd._stale = false;
                             }
@@ -2343,9 +2394,9 @@
                             window.__z2yDirty = true;
                             setSaveBadge('badge-info', 'Saving...');
                         } else if (_sameFrame) {
-                            window.__z2yDirty = (currentCanvasPayloadForSync(frameNum) !== bboxesString
-                                    && formatBboxesToString() !== bboxesString)
-                                || latestDetectionPayload[frameNum] !== bboxesString;
+                            window.__z2yDirty = (currentCanvasPayloadForSync(frameNum) !== canonicalText
+                                    && formatBboxesToString() !== canonicalText)
+                                || latestDetectionPayload[frameNum] !== canonicalText;
                             setSaveBadge(window.__z2yDirty ? 'badge-warning' : 'badge-success',
                                 window.__z2yDirty ? 'Unsaved' : 'Saved v' + (response.version || ''));
                         } else if (detectionCurrentFrameClean()) {
@@ -2950,6 +3001,8 @@
 
         function renderBboxList() {
             const list = $("#bbox-list");
+            const countSpan = document.getElementById('detection-count');
+            if (countSpan) countSpan.textContent = bboxes.length;
             list.empty();
             if (!bboxes.length) list.html('<li class="list-group-item text-muted small">No objects on this frame</li>');
             bboxes.forEach((box, index) => {
@@ -2964,6 +3017,20 @@
                 $(template).find(".bbox-label").text(box.label);
                 $(template).find(".bbox-id").text((box.id ? `ID:${box.id.substring(0, 4)} ` : 'Unsaved ') + `(${Math.round(box.x1)},${Math.round(box.y1)})-(${Math.round(box.x2)},${Math.round(box.y2)})`);
                 $(template).find(".delete-bbox-btn").attr("data-index", index);
+                const controls = $(template).find(".bbox-controls");
+                const mkAction = (icon, title, fn) => {
+                    const b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'btn btn-xs btn-link text-muted p-0 mr-1';
+                    b.style.width = '22px'; b.style.height = '22px';
+                    b.innerHTML = '<i class="bi ' + icon + '" style="font-size: 13px;"></i>';
+                    b.title = title;
+                    b.onclick = (e) => { e.stopPropagation(); fn(); };
+                    controls.prepend(b);
+                };
+                mkAction('bi-box-arrow-right', 'Copy to next frame, same ID (Ctrl+Shift+Right)', () => copyBboxToAdjacentFrame(index, 1));
+                mkAction('bi-box-arrow-left', 'Copy to previous frame, same ID (Ctrl+Shift+Left)', () => copyBboxToAdjacentFrame(index, -1));
+                mkAction('bi-files', 'Duplicate (Ctrl+D)', () => duplicateSelectedBbox(index));
                 const interpolateBtn = $(template).find(".interpolate-btn");
                 if (interpolationState.isActive) {
                     if (interpolationState.objectId === box.id) {
@@ -2976,7 +3043,456 @@
                 }
                 list.append(template);
             });
+            if (typeof syncDetAttributePanel === 'function') syncDetAttributePanel();
         }
+
+        // ---- Detection duplicate / copy-to-frame / attributes ----
+        // Box geometry lives in bboxes_text; occluded / z-order /
+        // custom attributes persist in annotations_json (the backend
+        // preserves them across bboxes_text saves by object id).
+
+        function duplicateSelectedBbox(index) {
+            const idx = (typeof index === 'number') ? index : selectedBboxIndex;
+            if (idx < 0 || !bboxes[idx]) { showToast('Select a box first to duplicate it (Ctrl+D).', 2200); return; }
+            if (!detectionReadyOrToast('duplicate boxes')) return;
+            const src = bboxes[idx];
+            const copy = JSON.parse(JSON.stringify(src));
+            copy.id = generateUUID();
+            const off = 12;
+            copy.x1 += off; copy.y1 += off; copy.x2 += off; copy.y2 += off;
+            bboxes.push(copy);
+            if (src.id && detAttrById[src.id]) {
+                detAttrById[copy.id] = JSON.parse(JSON.stringify(detAttrById[src.id]));
+            }
+            selectedBboxIndex = bboxes.length - 1;
+            saveStateToHistory();
+            renderBboxList(); renderClassList(); redrawStaticCanvas();
+            showToast('Duplicated [' + copy.label + ']', 1600);
+            // Persist copied attributes under the new id right away.
+            if (detAttrById[copy.id]) saveDetAttributes();
+        }
+
+        async function copyBboxToAdjacentFrame(index, delta) {
+            const idx = (typeof index === 'number') ? index : selectedBboxIndex;
+            if (idx < 0 || !bboxes[idx]) { showToast('Select a box first to copy it to an adjacent frame.', 2200); return false; }
+            if (!detectionReadyOrToast('copy boxes')) return false;
+            const src = bboxes[idx];
+            if (!src.id) src.id = generateUUID();
+            const currentFrame = parseInt(frameSlider.val());
+            const targetFrame = currentFrame + delta;
+            if (targetFrame < task.start_frame || targetFrame >= frameCount) {
+                showToast(delta < 0 ? 'Already at the first frame.' : 'Already at the last frame.', 2200);
+                return false;
+            }
+            if (failedSaves[targetFrame]) {
+                showToast('Frame #' + targetFrame + ' has unsaved/conflicted edits; resolve them before copying onto it.', 3500);
+                return false;
+            }
+            // Snapshot everything the copy needs BEFORE any await: the
+            // user may switch frames while flushing/fetching, and the
+            // copy must still be the box from the source frame.
+            const srcSnapshot = JSON.parse(JSON.stringify(src));
+            const metaSnapshot = JSON.parse(JSON.stringify(
+                detAttrById[src.id] || {}));
+            try {
+                // Flush first so the source geometry/attrs are on the
+                // server, then read-modify-write the target frame
+                // through annotations_json (same ID = track seed).
+                const flushed = await flushDetectionSaves();
+                if (!flushed || !flushed.success) {
+                    const frames = (flushed && flushed.failedFrames) || [];
+                    showToast('Copy aborted: pending saves failed or conflicted'
+                        + (frames.length ? ' on frame(s) ' + frames.map(f => '#' + f).join(', ') : '')
+                        + '; resolve them first, then copy again.', 4000);
+                    return false;
+                }
+                const res = await fetch('/getFrameAnnotations?video_uuid=' +
+                    encodeURIComponent(videoUuid) + '&frame_number=' + targetFrame);
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error(data.message || ('HTTP ' + res.status));
+                let ann = data.annotations;
+                if (typeof ann === 'string') ann = JSON.parse(ann);
+                if (!ann || typeof ann !== 'object') ann = { objects: [], classifications: [] };
+                if (!Array.isArray(ann.objects)) ann.objects = [];
+                const obj = Object.assign({}, metaSnapshot, {
+                    id: srcSnapshot.id, type: 'bbox', label: srcSnapshot.label,
+                    bbox: [srcSnapshot.x1, srcSnapshot.y1, srcSnapshot.x2, srcSnapshot.y2],
+                    occluded: Boolean(metaSnapshot.occluded),
+                    attributes: metaSnapshot.attributes || {}
+                });
+                const existing = ann.objects.findIndex(o => o.id === srcSnapshot.id);
+                if (existing >= 0) {
+                    // Whole-object replacement is never silent.
+                    if (typeof window.z2yConfirm !== 'function' ||
+                        !(await window.z2yConfirm(
+                            'Frame #' + targetFrame + ' already has this box (same ID). Replace it entirely with the copy from frame #' + currentFrame + '?'))) {
+                        return false;
+                    }
+                    if (ann.objects[existing].z_order !== undefined) {
+                        obj.z_order = ann.objects[existing].z_order;
+                    }
+                    ann.objects[existing] = obj;
+                } else {
+                    let maxZ = -1;
+                    ann.objects.forEach(o => {
+                        const z = Number(o && o.z_order);
+                        if (Number.isFinite(z) && z > maxZ) maxZ = z;
+                    });
+                    obj.z_order = maxZ + 1;
+                    ann.objects.push(obj);
+                }
+                const saveRes = await fetch('/saveFrameAnnotations', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        video_uuid: videoUuid, frame_number: targetFrame,
+                        annotations_json: JSON.stringify(ann),
+                        expected_version: data.version
+                    })
+                });
+                const saveData = await saveRes.json();
+                if (!saveRes.ok || !saveData.success) {
+                    if (saveRes.status === 409) {
+                        showToast('Copy failed: frame #' + targetFrame + ' changed elsewhere (conflict); nothing was overwritten.', 4000);
+                        return false;
+                    }
+                    throw new Error(saveData.message || ('HTTP ' + saveRes.status));
+                }
+                noteDetectionServerWrite(targetFrame, saveData.version);
+                showToast('Box [' + srcSnapshot.label + '] ' + (existing >= 0 ? 'updated' : 'copied') +
+                    ' on frame #' + targetFrame + ' (same ID, interpolation seed).', 2800);
+                return true;
+            } catch (err) {
+                showToast('Copy to frame #' + targetFrame + ' failed: ' + ((err && err.message) || err), 4000);
+                return false;
+            }
+        }
+
+        async function fetchDetAttributes(frameNum) {
+            if (detAttrFetchFrame === frameNum) return;
+            detAttrFetchFrame = frameNum;
+            try {
+                const res = await fetch('/getFrameAnnotations?video_uuid=' +
+                    encodeURIComponent(videoUuid) + '&frame_number=' + frameNum);
+                const data = await res.json();
+                if (!res.ok || !data.success) return;
+                if (parseInt(frameSlider.val()) !== frameNum) return;
+                let ann = data.annotations;
+                if (typeof ann === 'string') ann = JSON.parse(ann);
+                const byId = {};
+                ((ann && ann.objects) || []).forEach(o => {
+                    if (o && o.type === 'bbox' && o.id) {
+                        byId[o.id] = {
+                            occluded: Boolean(o.occluded),
+                            z_order: o.z_order,
+                            attributes: o.attributes || {}
+                        };
+                    }
+                });
+                detAttrById = byId;
+                detAttrFrame = frameNum;
+                bboxes.forEach(box => {
+                    if (box.id && byId[box.id]) box.occluded = byId[box.id].occluded;
+                });
+                syncDetAttributePanel();
+                redrawStaticCanvas();
+            } catch (_e) {
+                // Mark the frame attempted so list renders do not
+                // refetch in a loop; switching frames retries.
+                if (parseInt(frameSlider.val()) === frameNum) detAttrFrame = frameNum;
+            }
+            finally {
+                if (detAttrFetchFrame === frameNum) detAttrFetchFrame = null;
+            }
+        }
+
+        function detSelectedMeta() {
+            const box = bboxes[selectedBboxIndex];
+            if (!box) return null;
+            if (!box.id) box.id = generateUUID();
+            if (!detAttrById[box.id]) {
+                detAttrById[box.id] = { occluded: Boolean(box.occluded), attributes: {} };
+            }
+            return detAttrById[box.id];
+        }
+
+        // Persist attributes through annotations_json: snapshot the
+        // source frame's boxes/attrs BEFORE any await (switching
+        // frames mid-flight must not write another frame's boxes into
+        // this one), flush geometry saves and check the result (a
+        // failed/conflicted flush must not be bypassed by fetching a
+        // fresh version and force-overwriting), then read-modify-write
+        // preserving non-bbox objects / classifications / frame attrs.
+        async function saveDetAttributes() {
+            const frameNum = parseInt(frameSlider.val());
+            if (!detectionReadyOrToast('edit attributes')) return false;
+            bboxes.forEach(box => { if (!box.id) box.id = generateUUID(); });
+            const boxesSnapshot = JSON.parse(JSON.stringify(
+                bboxes.filter(b => !b._interpolationGhost)));
+            const attrsSnapshot = JSON.parse(JSON.stringify(detAttrById || {}));
+            const payloadSnapshot = formatBboxesToString({ excludeInterpolationGhost: true });
+            try {
+                const flushed = await flushDetectionSaves();
+                if (!flushed || !flushed.success) {
+                    showToast('Saving attributes aborted: pending saves on frame #'
+                        + frameNum + ' failed or conflicted; resolve the save conflict first (attributes were not force-written).', 4500);
+                    return false;
+                }
+                const res = await fetch('/getFrameAnnotations?video_uuid=' +
+                    encodeURIComponent(videoUuid) + '&frame_number=' + frameNum);
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error(data.message || ('HTTP ' + res.status));
+                let ann = data.annotations;
+                if (typeof ann === 'string') ann = JSON.parse(ann);
+                if (!ann || typeof ann !== 'object') ann = { objects: [], classifications: [] };
+                const fetchedById = {};
+                (ann.objects || []).forEach(o => { if (o && o.id) fetchedById[o.id] = o; });
+                const nonBbox = (ann.objects || []).filter(o => o && o.type !== 'bbox');
+                const bboxObjects = boxesSnapshot.map((box, i) => {
+                    const fetched = fetchedById[box.id] || {};
+                    const meta = attrsSnapshot[box.id] || {};
+                    return Object.assign({}, fetched, {
+                        id: box.id, type: 'bbox', label: box.label,
+                        bbox: [box.x1, box.y1, box.x2, box.y2],
+                        occluded: meta.occluded !== undefined
+                            ? Boolean(meta.occluded) : Boolean(fetched.occluded),
+                        _detLayer: i,
+                        attributes: meta.attributes || fetched.attributes || {}
+                    });
+                });
+                // Unique z_order across bbox + non-bbox objects: bbox
+                // layer is the panel order, non-bbox keep their stored
+                // layer as the sort key, then renumber sequentially.
+                const merged = bboxObjects.concat(nonBbox.map(o => {
+                    const copy = Object.assign({}, o);
+                    const z = Number(o.z_order);
+                    copy._detLayer = Number.isFinite(z) ? z : bboxObjects.length;
+                    return copy;
+                }));
+                merged.sort((a, b) => a._detLayer - b._detLayer);
+                merged.forEach((o, i) => { o.z_order = i; delete o._detLayer; });
+                ann.objects = merged;
+                if (!Array.isArray(ann.classifications)) ann.classifications = [];
+                const saveRes = await fetch('/saveFrameAnnotations', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        video_uuid: videoUuid, frame_number: frameNum,
+                        annotations_json: JSON.stringify(ann),
+                        expected_version: data.version
+                    })
+                });
+                const saveData = await saveRes.json();
+                if (!saveRes.ok || !saveData.success) {
+                    if (saveRes.status === 409) {
+                        showToast('Saving attributes failed: frame #' + frameNum
+                            + ' changed elsewhere (conflict); nothing was overwritten. Reload the frame and re-apply.', 4500);
+                        return false;
+                    }
+                    throw new Error(saveData.message || ('HTTP ' + saveRes.status));
+                }
+                if (Number.isInteger(saveData.version)) {
+                    detectionKnownVersions[frameNum] = Math.max(
+                        detectionKnownVersions[frameNum] || 0, saveData.version);
+                    const fd = window.cachedFrames
+                        ? window.cachedFrames.find(f => f.frame_number == frameNum) : null;
+                    if (fd) {
+                        fd.version = Math.max(fd.version || 0, saveData.version);
+                        fd.bboxes_text = payloadSnapshot;
+                        fd._stale = false;
+                    }
+                    latestDetectionPayload[frameNum] = payloadSnapshot;
+                }
+                if (parseInt(frameSlider.val()) === frameNum) {
+                    detAttrFrame = frameNum;
+                }
+                return true;
+            } catch (err) {
+                showToast('Saving attributes failed: ' + ((err && err.message) || err), 4000);
+                return false;
+            }
+        }
+
+        // Typed attribute values keep their type across panel edits.
+        function detCoerceLikeValue(original, text) {
+            if (typeof original === 'number') {
+                const n = Number(text);
+                return Number.isFinite(n) && String(text).trim() !== '' ? n : text;
+            }
+            if (typeof original === 'boolean') {
+                const t = String(text).trim().toLowerCase();
+                if (['true', '1', 'yes', 'on'].includes(t)) return true;
+                if (['false', '0', 'no', 'off'].includes(t)) return false;
+                return text;
+            }
+            if (original && typeof original === 'object') {
+                try { return JSON.parse(text); } catch (_e) { return text; }
+            }
+            return text;
+        }
+
+        function syncDetAttributePanel() {
+            const empty = document.getElementById('det-attribute-empty');
+            const body = document.getElementById('det-attribute-body');
+            if (!empty || !body) return;
+            const frameNum = parseInt(frameSlider.val());
+            if (detAttrFrame !== frameNum) {
+                fetchDetAttributes(frameNum);
+                empty.style.display = '';
+                body.style.display = 'none';
+                return;
+            }
+            const box = bboxes[selectedBboxIndex];
+            if (!box) {
+                empty.style.display = '';
+                body.style.display = 'none';
+                return;
+            }
+            empty.style.display = 'none';
+            body.style.display = '';
+            const meta = detSelectedMeta();
+            $('#det-attribute-title').text((box.label || 'object') + ' · ' + String(box.id || '').slice(0, 18));
+            $('#det-attribute-occluded').prop('checked', Boolean(meta.occluded));
+            const zInput = $('#det-attribute-zorder');
+            if (document.activeElement !== zInput[0]) zInput.val(selectedBboxIndex);
+            // Preserve focus + in-progress typing across the rebuild
+            // (renderBboxList re-syncs this panel on every list render).
+            let focusState = null;
+            const active = document.activeElement;
+            const fieldsEl = document.getElementById('det-attribute-fields');
+            if (active && fieldsEl && fieldsEl.contains(active) &&
+                active.getAttribute && active.getAttribute('data-det-attr-field')) {
+                focusState = {
+                    field: active.getAttribute('data-det-attr-field'),
+                    value: active.value,
+                    selectionStart: (typeof active.selectionStart === 'number')
+                        ? active.selectionStart : null,
+                    selectionEnd: (typeof active.selectionEnd === 'number')
+                        ? active.selectionEnd : null
+                };
+            }
+            const fields = $('#det-attribute-fields').empty();
+            const attrs = meta.attributes || {};
+            const names = Object.keys(attrs);
+            if (!names.length) {
+                fields.append($('<div class="small text-muted font-monospace mb-2"></div>')
+                    .text('No custom fields yet. Use ADD below (e.g. ocr_text).'));
+            }
+            names.forEach(name => {
+                const row = $('<div class="form-group mb-2"></div>');
+                const header = $('<div class="d-flex justify-content-between align-items-center mb-1"></div>');
+                header.append($('<label class="small font-weight-bold text-muted font-monospace mb-0"></label>').text(name));
+                const remove = $('<button type="button" class="btn btn-xs btn-link text-danger p-0" title="Remove field">&times;</button>');
+                remove.on('click', function () {
+                    if (!detectionReadyOrToast('edit attributes')) return;
+                    const m = detSelectedMeta();
+                    if (!m) return;
+                    delete m.attributes[name];
+                    saveDetAttributes().then(() => syncDetAttributePanel());
+                });
+                header.append(remove);
+                row.append(header);
+                const original = attrs[name];
+                const input = $('<input type="text" class="form-control form-control-sm tool-input">')
+                    .val(original === null || original === undefined ? ''
+                        : (typeof original === 'object' ? JSON.stringify(original)
+                            : String(original)))
+                    .attr('aria-label', 'Attribute ' + name)
+                    .attr('data-det-attr-field', name);
+                input.on('change', function () {
+                    if (!detectionReadyOrToast('edit attributes')) {
+                        syncDetAttributePanel();
+                        return;
+                    }
+                    const m = detSelectedMeta();
+                    if (!m) return;
+                    m.attributes[name] = detCoerceLikeValue(original, input.val());
+                    saveDetAttributes();
+                });
+                row.append(input);
+                fields.append(row);
+            });
+            if (focusState) {
+                const el = fieldsEl.querySelector('[data-det-attr-field="' +
+                    String(focusState.field).replace(/"/g, '\\"') + '"]');
+                if (el) {
+                    el.value = focusState.value;
+                    el.focus();
+                    if (focusState.selectionStart !== null &&
+                        typeof el.setSelectionRange === 'function') {
+                        try {
+                            el.setSelectionRange(focusState.selectionStart,
+                                focusState.selectionEnd);
+                        } catch (_e) {}
+                    }
+                }
+            }
+        }
+
+        $(document).on('change', '#det-attribute-occluded', function () {
+            if (!detectionReadyOrToast('edit attributes')) {
+                syncDetAttributePanel();
+                return;
+            }
+            const meta = detSelectedMeta();
+            const box = bboxes[selectedBboxIndex];
+            if (!meta || !box) return;
+            meta.occluded = this.checked;
+            box.occluded = this.checked;
+            redrawStaticCanvas();
+            saveDetAttributes();
+        });
+        function detMoveSelectedToIndex(targetIndex) {
+            if (!detectionReadyOrToast('reorder boxes')) {
+                syncDetAttributePanel();
+                return;
+            }
+            const idx = selectedBboxIndex;
+            if (idx < 0 || !bboxes[idx]) return;
+            const clamped = Math.max(0, Math.min(bboxes.length - 1, targetIndex));
+            if (clamped === idx) { syncDetAttributePanel(); return; }
+            const box = bboxes.splice(idx, 1)[0];
+            bboxes.splice(clamped, 0, box);
+            selectedBboxIndex = clamped;
+            saveStateToHistory();
+            renderBboxList(); redrawStaticCanvas();
+            saveDetAttributes();
+        }
+        $(document).on('change', '#det-attribute-zorder', function () {
+            const v = parseInt($(this).val(), 10);
+            if (Number.isInteger(v)) detMoveSelectedToIndex(v);
+        });
+        $(document).on('click', '#det-attribute-z-back', function () {
+            detMoveSelectedToIndex(selectedBboxIndex - 1);
+        });
+        $(document).on('click', '#det-attribute-z-forward', function () {
+            detMoveSelectedToIndex(selectedBboxIndex + 1);
+        });
+        $(document).on('click', '#det-attribute-add-field', async function () {
+            if (!detectionReadyOrToast('edit attributes')) return;
+            const name = String($('#det-attribute-new-name').val() || '').trim();
+            if (!name) { showToast('Enter an attribute name first.', 2000); return; }
+            if (name === 'occluded' || name === 'z_order') {
+                showToast('"' + name + '" is a built-in field above; pick another attribute name.', 3000);
+                return;
+            }
+            const meta = detSelectedMeta();
+            if (!meta) return;
+            meta.attributes = meta.attributes || {};
+            if (Object.prototype.hasOwnProperty.call(meta.attributes, name)) {
+                if (typeof window.z2yConfirm !== 'function' ||
+                    !(await window.z2yConfirm(
+                        'Attribute "' + name + '" already exists with value "' +
+                        String(meta.attributes[name]) + '". Overwrite it?'))) {
+                    return;
+                }
+                if (!detectionReadyOrToast('edit attributes')) return;
+            }
+            meta.attributes[name] = String($('#det-attribute-new-value').val() || '');
+            $('#det-attribute-new-name').val('');
+            $('#det-attribute-new-value').val('');
+            saveDetAttributes().then(() => syncDetAttributePanel());
+        });
 
         let keyBindingTargetClass = null;
         function triggerKeybindPrompt(className) {
@@ -3214,15 +3730,179 @@
                     const y2 = parseInt(parts[3]);
                     if (isNaN(x1) || isNaN(y1) || isNaN(x2) || isNaN(y2)) return null;
 
-                    let label = parts[4];
-                    let id = generateUUID();
-                    if (parts.length >= 6) {
-                        id = parts[parts.length - 1];
-                        label = parts.slice(4, parts.length - 1).join(',');
-                    }
-                    return { x1: x1, y1: y1, x2: x2, y2: y2, label: label, id: id };
+                    // Grammar: x1,y1,x2,y2,label[,id[,extra]] - field 6
+                    // is the id and anything after it is an opaque
+                    // suffix (SAM OBB corners). Taking the LAST field
+                    // as the id folded the suffix into the identity.
+                    const label = (parts[4] || '').trim();
+                    const id = (parts.length >= 6 && parts[5].trim())
+                        ? parts[5].trim() : generateUUID();
+                    const extra = parts.length >= 7 ? parts.slice(6).join(',') : null;
+                    return { x1: x1, y1: y1, x2: x2, y2: y2, label: label, id: id, extra: extra };
                 }).filter(b => b !== null);
         }
+
+
+        // === Degenerate AI prediction validation (shared rules) ===
+        // Mirror of prediction_validation.py: finite coords, box w/h >= 1,
+        // polygon >= 3 distinct points with area > 0.01, obb convex-hull
+        // area > 0.01 with w/h >= 1, pose >= 1 keypoint with v > 0.
+        // A degenerate prediction must never materialize as a [0,0] object.
+        function predFiniteNumber(v) {
+            if (v === null || v === undefined || typeof v === 'boolean') return null;
+            if (typeof v === 'string' && v.trim() === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        }
+        function predPointList(points) {
+            if (!Array.isArray(points)) return null;
+            const out = [];
+            for (const pt of points) {
+                let x, y;
+                if (Array.isArray(pt) && pt.length >= 2) { x = predFiniteNumber(pt[0]); y = predFiniteNumber(pt[1]); }
+                else if (pt && typeof pt === 'object') { x = predFiniteNumber(pt.x); y = predFiniteNumber(pt.y); }
+                else return null;
+                if (x === null || y === null) return null;
+                out.push([x, y]);
+            }
+            return out;
+        }
+        function predBoxCoords(box) {
+            let vals = null;
+            if (Array.isArray(box) && box.length >= 4) vals = box.slice(0, 4);
+            else if (box && typeof box === 'object') vals = [box.x1, box.y1, box.x2, box.y2];
+            if (!vals) return null;
+            const coords = vals.map(predFiniteNumber);
+            return coords.some(c => c === null) ? null : coords;
+        }
+        function isValidPredBox(box) {
+            const c = predBoxCoords(box);
+            return Boolean(c && (c[2] - c[0]) >= 1 && (c[3] - c[1]) >= 1);
+        }
+        function predPolygonArea(points) {
+            const pts = predPointList(points);
+            if (!pts || pts.length < 3) return null;
+            let total = 0;
+            for (let i = 0; i < pts.length; i++) {
+                const a = pts[i], b = pts[(i + 1) % pts.length];
+                total += a[0] * b[1] - b[0] * a[1];
+            }
+            return Math.abs(total) / 2;
+        }
+        function isValidPredPolygon(points) {
+            const pts = predPointList(points);
+            if (!pts || pts.length < 3) return false;
+            if (new Set(pts.map(pt => pt[0] + ',' + pt[1])).size < 3) return false;
+            const area = predPolygonArea(pts);
+            return area !== null && area > 0.01;
+        }
+        function validPredHoles(holes) {
+            return Array.isArray(holes) ? holes.filter(h => isValidPredPolygon(h)) : [];
+        }
+        function isValidPredObb(corners, w, h) {
+            const pts = predPointList(corners);
+            if (!pts || pts.length < 4) return false;
+            if (new Set(pts.map(pt => pt[0] + ',' + pt[1])).size < 3) return false;
+            // Monotone-chain convex hull area.
+            const sorted = Array.from(new Map(pts.map(pt => [pt[0] + ',' + pt[1], pt])).values())
+                .sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+            const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+            const lower = [], upper = [];
+            for (const pt of sorted) {
+                while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], pt) <= 0) lower.pop();
+                lower.push(pt);
+            }
+            for (let i = sorted.length - 1; i >= 0; i--) {
+                const pt = sorted[i];
+                while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], pt) <= 0) upper.pop();
+                upper.push(pt);
+            }
+            const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+            if (hull.length < 3) return false;
+            const area = predPolygonArea(hull);
+            if (area === null || area <= 0.01) return false;
+            let width = predFiniteNumber(w), height = predFiniteNumber(h);
+            if (width === null || height === null) {
+                if (pts.length === 4) {
+                    width = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+                    height = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+                } else {
+                    const xs = hull.map(pt => pt[0]), ys = hull.map(pt => pt[1]);
+                    width = Math.max(...xs) - Math.min(...xs);
+                    height = Math.max(...ys) - Math.min(...ys);
+                }
+            }
+            return width >= 1 && height >= 1;
+        }
+        function isValidPredObbDict(obb) {
+            return Boolean(obb && typeof obb === 'object' && isValidPredObb(obb.corners, obb.w, obb.h));
+        }
+        function predictionBoxOf(pred) {
+            if (!pred || typeof pred !== 'object') return null;
+            if (pred.box !== undefined && pred.box !== null) return pred.box;
+            if (pred.bbox && typeof pred.bbox === 'object' && !Array.isArray(pred.bbox)
+                && pred.bbox.x1 !== undefined) {
+                return [pred.bbox.x1, pred.bbox.y1, pred.bbox.x2, pred.bbox.y2];
+            }
+            return Array.isArray(pred.bbox) ? pred.bbox : null;
+        }
+        function predictionPolygonOf(pred) {
+            if (!pred || typeof pred !== 'object') return null;
+            if (pred.polygon !== undefined && pred.polygon !== null) return pred.polygon;
+            if (pred.bbox && typeof pred.bbox === 'object') return pred.bbox.polygon || null;
+            return null;
+        }
+        function isValidPosePrediction(obj) {
+            return Boolean(obj && Array.isArray(obj.keypoints) && obj.keypoints.some(kp =>
+                kp && (kp.v ?? 2) > 0
+                && predFiniteNumber(kp.x) !== null && predFiniteNumber(kp.y) !== null));
+        }
+        window.__z2yIsValidPosePrediction = isValidPosePrediction;
+        function isValidPrediction(pred, targetType) {
+            if (!pred || typeof pred !== 'object') return false;
+            const box = predictionBoxOf(pred);
+            const poly = predictionPolygonOf(pred);
+            if (targetType === 'obb') {
+                return isValidPredObbDict(pred.obb)
+                    && pred.obb.method_used !== 'BBOX_FALLBACK';
+            }
+            if (targetType === 'points') return computePredictionPeakPoint(pred) !== null;
+            if (targetType === 'bbox') {
+                if (isValidPredBox(box)) return true;
+                if (isValidPredPolygon(poly)) {
+                    const pts = predPointList(poly);
+                    const xs = pts.map(pt => pt[0]), ys = pts.map(pt => pt[1]);
+                    return isValidPredBox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+                }
+                return false;
+            }
+            if (targetType === 'polygon' || targetType === 'segmentation') {
+                return isValidPredPolygon(poly)
+                    && pred.polygon_source !== 'box_fallback'
+                    && !(pred.bbox && pred.bbox.polygon_source === 'box_fallback');
+            }
+            if (targetType === 'keypoint' || targetType === 'pose') return isValidPosePrediction(pred);
+            if (targetType === 'detection') return isValidPredBox(box) || isValidPredPolygon(poly);
+            // polyline/ellipse/cuboid/classification/none: no honest AI
+            // shape adapter, so every prediction is skipped + counted.
+            return false;
+        }
+        function partitionPredictions(preds, targetType) {
+            const valid = [];
+            let skipped = 0;
+            (Array.isArray(preds) ? preds : []).forEach(pred => {
+                if (isValidPrediction(pred, targetType)) valid.push(pred);
+                else skipped++;
+            });
+            return { valid: valid, skipped: skipped };
+        }
+        function skippedSuffix(skipped) {
+            return skipped ? ` Skipped ${skipped} degenerate AI prediction(s).` : '';
+        }
+        function toastSkippedPredictions(skipped) {
+            if (skipped) showToast(`Skipped ${skipped} degenerate AI prediction(s).`, 3000);
+        }
+        // === End degenerate AI prediction validation ===
 
         function parseSuggestionsFromString(text) {
             if (!text) return [];
@@ -3231,32 +3911,36 @@
                 .map(line => {
                     const parts = line.split(",");
                     if (parts.length < 6) return null;
-                    const box = [parseInt(parts[0]), parseInt(parts[1]), parseInt(parts[2]), parseInt(parts[3])];
+                    const rawBox = [predFiniteNumber(parts[0]), predFiniteNumber(parts[1]),
+                                    predFiniteNumber(parts[2]), predFiniteNumber(parts[3])];
+                    if (rawBox.some(v => v === null)) return null;
+                    const box = rawBox.map(v => Math.round(v));
                     const label = parts[4];
-                    const score = parseFloat(parts[5]);
+                    const score = predFiniteNumber(parts[5]);
+                    if (!label || !label.trim() || score === null) return null;
                     let polygon = null;
                     let holes = [];
 
                     if (parts.length >= 7 && parts[6].trim() !== "") {
                         polygon = parts[6].split("|").map(pt => {
-                            const coords = pt.split(";").map(Number);
-                            return [coords[0], coords[1]];
+                            const coords = pt.split(";");
+                            return [predFiniteNumber(coords[0]), predFiniteNumber(coords[1])];
                         });
+                        if (polygon.some(pt => pt[0] === null || pt[1] === null)) polygon = null;
                     }
                     if (parts.length >= 8 && parts[7].trim() !== "") {
-                        try {
-                            holes = parts[7].split("#").map(hStr => {
-                                return hStr.split("|").map(pt => {
-                                    const coords = pt.split(";").map(Number);
-                                    return [coords[0], coords[1]];
-                                }).filter(pt => pt.length === 2 && !isNaN(pt[0]) && !isNaN(pt[1]));
-                            }).filter(h => h.length >= 3);
-                        } catch (e) {
-                            holes = [];
-                        }
+                        holes = validPredHoles(parts[7].split("#").map(hStr =>
+                            hStr.split("|").map(pt => {
+                                const coords = pt.split(";");
+                                return [predFiniteNumber(coords[0]), predFiniteNumber(coords[1])];
+                            })));
                     }
-                    if (!polygon || polygon.length < 3) {
+                    if (!isValidPredPolygon(polygon)) {
+                        // Degenerate polygon may only stand on a valid box;
+                        // with neither, the suggestion is dropped entirely.
+                        if (!isValidPredBox(box)) return null;
                         polygon = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]];
+                        holes = [];
                     }
                     return { box: box, polygon: polygon, holes: holes, label: label, score: score };
                 }).filter(b => b !== null);
@@ -3403,6 +4087,10 @@
             } else if (detectionPendingSaveCount > 0) {
                 window.__z2yDirty = true;
                 setSaveBadge('badge-info', 'Saving...');
+            } else if (!isReviewMode) {
+                window.__z2yDirty = false;
+                const knownVer = detectionKnownVersions[targetFrame];
+                setSaveBadge('badge-success', 'Saved' + (knownVer ? ' v' + knownVer : ''));
             }
             redrawStaticCanvas();
             renderBboxList();
@@ -3454,6 +4142,8 @@
             const currentFrame = parseInt(frameSlider.val());
             setTrackingUiState(false);
             trackedBboxCache = {};
+            trackedObjectCache = {};
+            trackedTypeById = {};
             cancelDetectionPointerState();
             showToast("Review mode terminated.", 2000);
             // Force-reload the current frame from the server: a slider
@@ -3474,6 +4164,7 @@
             switch (eventData.event) {
                 case "update":
                     trackedBboxCache[eventData.frame_number] = eventData.bboxes_text;
+                    if (Array.isArray(eventData.objects)) trackedObjectCache[eventData.frame_number] = eventData.objects;
                     const percentage = eventData.total > 0 ? Math.round(eventData.progress / eventData.total * 100) : 0;
                     $("#track-progress-bar").css("width", percentage + "%").text(percentage + "%");
                     const frameNumber = eventData.frame_number;
@@ -3568,12 +4259,14 @@
                             return;
                         }
                         if (res.success) {
-                            interactivePreviewBboxes = res.results;
+                            const part = partitionPredictions(res.results);
+                            interactivePreviewBboxes = part.valid;
                             interactivePreviewFrame = frameNumber;
                             window.interactivePreviewFrame = frameNumber;
                             $('#interactive-results-controls').show();
                             $('#result-threshold').trigger('input');
                             redrawStaticCanvas();
+                            toastSkippedPredictions(part.skipped + (Number(res.skipped_degenerate) || 0));
                         } else { window.sysAlert('Prediction failed: ' + res.message, 'error'); }
                     },
                     error: () => window.sysAlert('Server error during prediction.', 'error'),
@@ -3658,41 +4351,103 @@
 
         function computePredictionCentroid(pred) {
             if (!pred) return null;
-            const poly = pred.polygon || (pred.bbox && pred.bbox.polygon) || null;
-            const box = Array.isArray(pred.box) && pred.box.length >= 4
-                ? pred.box
-                : (pred.bbox && pred.bbox.x1 !== undefined ? [pred.bbox.x1, pred.bbox.y1, pred.bbox.x2, pred.bbox.y2] : null);
-            let cx = null, cy = null;
-            if (Array.isArray(poly) && poly.length >= 3) {
+            // Only a valid source may produce a point: averaging a
+            // collinear polygon or halving a zero-size box used to wash
+            // degenerate predictions into plausible origin points.
+            const poly = predictionPolygonOf(pred);
+            if (isValidPredPolygon(poly)) {
+                const pts = predPointList(poly);
                 let area = 0, ax = 0, ay = 0;
-                for (let i = 0; i < poly.length; i++) {
-                    const p0 = poly[i], p1 = poly[(i + 1) % poly.length];
+                for (let i = 0; i < pts.length; i++) {
+                    const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
                     const cross = p0[0] * p1[1] - p1[0] * p0[1];
                     area += cross;
                     ax += (p0[0] + p1[0]) * cross;
                     ay += (p0[1] + p1[1]) * cross;
                 }
-                if (Math.abs(area) > 1e-3) {
-                    cx = ax / (3 * area);
-                    cy = ay / (3 * area);
-                } else {
-                    let sx = 0, sy = 0;
-                    poly.forEach(p => { sx += p[0]; sy += p[1]; });
-                    cx = sx / poly.length;
-                    cy = sy / poly.length;
+                if (Math.abs(area) > 0.02) {
+                    const cx = ax / (3 * area);
+                    const cy = ay / (3 * area);
+                    if (Number.isFinite(cx) && Number.isFinite(cy)) {
+                        return [Math.round(cx), Math.round(cy)];
+                    }
                 }
             }
-            if ((cx === null || cy === null || !Number.isFinite(cx) || !Number.isFinite(cy)) && box) {
-                cx = (Number(box[0]) + Number(box[2])) / 2.0;
-                cy = (Number(box[1]) + Number(box[3])) / 2.0;
+            const box = predictionBoxOf(pred);
+            if (isValidPredBox(box)) {
+                const c = predBoxCoords(box);
+                return [Math.round((c[0] + c[2]) / 2.0), Math.round((c[1] + c[3]) / 2.0)];
             }
-            if (cx === null || cy === null || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-            return [Math.round(cx), Math.round(cy)];
+            return null;
+        }
+
+        function computePredictionPeakPoint(pred) {
+            // Deepest-inside point of the prediction polygon (grid search
+            // maximizing distance to edges), matching the backend
+            // distance-transform peak.  Centroid can fall outside a
+            // concave instance; box centre is only a fallback.
+            if (!pred) return null;
+            const poly = pred.polygon || (pred.bbox && pred.bbox.polygon) || null;
+            const holes = pred.holes || (pred.bbox && pred.bbox.holes) || [];
+            const box = Array.isArray(pred.box) && pred.box.length >= 4
+                ? pred.box
+                : (pred.bbox && pred.bbox.x1 !== undefined
+                    ? [pred.bbox.x1, pred.bbox.y1, pred.bbox.x2, pred.bbox.y2] : null);
+            const validBox = box && box.every(v => Number.isFinite(Number(v)))
+                && Number(box[2]) - Number(box[0]) >= 1 && Number(box[3]) - Number(box[1]) >= 1;
+            if (isValidPredPolygon(poly)
+                    && pred.polygon_source !== 'box_fallback'
+                    && !(pred.bbox && pred.bbox.polygon_source === 'box_fallback')) {
+                const xs = poly.map(pt => Number(pt[0])), ys = poly.map(pt => Number(pt[1]));
+                if (xs.every(Number.isFinite) && ys.every(Number.isFinite)) {
+                    const minX = Math.min(...xs), maxX = Math.max(...xs);
+                    const minY = Math.min(...ys), maxY = Math.max(...ys);
+                    const inRing = function(x, y, ring) {
+                        let inside = false;
+                        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                            const xi = ring[i][0], yi = ring[i][1];
+                            const xj = ring[j][0], yj = ring[j][1];
+                            if (((yi > y) !== (yj > y))
+                                    && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+                        }
+                        return inside;
+                    };
+                    const distToSeg = function(x, y, a, b) {
+                        const dx = b[0] - a[0], dy = b[1] - a[1];
+                        const len2 = dx * dx + dy * dy;
+                        let tt = len2 ? ((x - a[0]) * dx + (y - a[1]) * dy) / len2 : 0;
+                        tt = Math.max(0, Math.min(1, tt));
+                        return Math.hypot(x - (a[0] + tt * dx), y - (a[1] + tt * dy));
+                    };
+                    const steps = 48;
+                    let best = null, bestDist = -1;
+                    for (let gy = 0; gy <= steps; gy++) {
+                        for (let gx = 0; gx <= steps; gx++) {
+                            const x = minX + (maxX - minX) * gx / steps;
+                            const y = minY + (maxY - minY) * gy / steps;
+                            if (!inRing(x, y, poly)) continue;
+                            if (validPredHoles(holes).some(h => inRing(x, y, h))) continue;
+                            let d = Infinity;
+                            for (let i = 0; i < poly.length; i++) {
+                                d = Math.min(d, distToSeg(x, y, poly[i], poly[(i + 1) % poly.length]));
+                            }
+                            if (d > bestDist) { bestDist = d; best = [Math.round(x), Math.round(y)]; }
+                        }
+                    }
+                    if (best) return best;
+                }
+            }
+            if (validBox) {
+                return [Math.round((Number(box[0]) + Number(box[2])) / 2),
+                        Math.round((Number(box[1]) + Number(box[3])) / 2)];
+            }
+            return null;
         }
 
         function commitPredictionPoints(preds, label) {
             if (!window.annotationCore || !Array.isArray(preds) || preds.length === 0) return null;
-            const pts = preds.map(computePredictionCentroid).filter(Boolean);
+            const part = partitionPredictions(preds, 'points');
+            const pts = part.valid.map(computePredictionPeakPoint).filter(Boolean);
             if (pts.length === 0) return null;
             const sel = typeof window.annotationCore.getSelectedObject === 'function'
                 ? window.annotationCore.getSelectedObject() : null;
@@ -3701,7 +4456,7 @@
                 pts.forEach(p => sel.points.push(p));
                 sel.point_count = sel.points.length;
                 syncAnnotationCoreAfterAdd(sel.id);
-                return { id: sel.id, count: pts.length, total: sel.points.length, appended: true };
+                return { id: sel.id, count: pts.length, total: sel.points.length, appended: true, skipped: part.skipped + (part.valid.length - pts.length) };
             }
             const newId = 'points_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
             window.annotationCore.annotations.objects.push({
@@ -3717,7 +4472,7 @@
                 occluded: false
             });
             syncAnnotationCoreAfterAdd(newId);
-            return { id: newId, count: pts.length, total: pts.length, appended: false };
+            return { id: newId, count: pts.length, total: pts.length, appended: false, skipped: part.skipped + (part.valid.length - pts.length) };
         }
 
         function getEffectiveTargetType() {
@@ -3730,7 +4485,7 @@
                 const sel = window.annotationCore.getSelectedObject();
                 if (sel && (sel.type === "bbox" || sel.type === "polygon" || sel.type === "obb" || sel.type === "points")) return sel.type;
             }
-            return "bbox";
+            return "none";
         }
         window.getEffectiveTargetType = getEffectiveTargetType;
 
@@ -3758,7 +4513,7 @@
             const isAiTool = (activeTool === "bbox" || activeTool === "polygon" || activeTool === "obb" || activeTool === "points"
                 || (activeTool === "select" && (effectiveType === "bbox" || effectiveType === "polygon" || effectiveType === "obb" || effectiveType === "points")));
 
-            if (!isAiTool && activeTool !== "select") {
+            if (!isAiTool) {
                 if (window.isSamModeActive) $("#sam-toggle-btn").click();
                 if (window.isLamModeActive) $("#lam-toggle-btn").click();
                 if (window.isInteractiveMode) $("#interactive-mode-toggle").click();
@@ -3767,7 +4522,7 @@
 
             aiWrap.style.display = isAiTool ? "" : "none";
             if (trackWrap) {
-                trackWrap.style.display = (isAiTool && effectiveType !== "points") ? "" : "none";
+                trackWrap.style.display = isAiTool ? "" : "none";
             }
             if (badge && isAiTool) {
                 badge.textContent = effectiveType.toUpperCase();
@@ -3779,15 +4534,16 @@
                 );
             }
             if (bboxPanel) bboxPanel.style.display = (effectiveType === "bbox") ? "" : "none";
-            if (polyPanel) polyPanel.style.display = (effectiveType === "polygon") ? "" : "none";
+            if (polyPanel) polyPanel.style.display =
+                (effectiveType === "polygon" || (selObj && selObj.type === "polygon")) ? "" : "none";
             if (obbPanel) obbPanel.style.display = (effectiveType === "obb") ? "" : "none";
             if (pointsPanel) pointsPanel.style.display = (effectiveType === "points") ? "" : "none";
             if (posePanel) posePanel.style.display = isPoseMode ? "" : "none";
 
             const hints = {
                 polyline: "No AI model for Polyline. Click lane/edge vertices, then press Enter or right-click to finish. Switch to SELECT [V] to drag vertices.",
-                ellipse: "No AI model for Ellipse. Drag to fit an ellipse; edit rotation angle in the Attributes panel below.",
-                cuboid: "No AI model for 3D Cuboid. Drag the front face to create a cuboid; drag rear corners to tune depth or edit yaw in Attributes.",
+                ellipse: "No AI model for Ellipse. Drag to fit an ellipse; select it and drag the yellow knob, use the angle slider, or press R / Shift+R to rotate.",
+                cuboid: "No AI model for 3D Cuboid. Drag the front face to create a cuboid; drag rear corners to tune depth; select it to edit center / dimensions / yaw.",
                 select: "Select a BOX, POLY, OBB, POINTS, or POSE object to reveal its matching AI and editing tools. Use [V] to move/resize any shape."
             };
             if (otherHint) {
@@ -3801,84 +4557,72 @@
         };
 
         function buildAnnotationObjectFromPrediction(pred, label) {
+            // Returns null for degenerate/unsupported predictions; callers
+            // must not push.  Never invents origin/rectangle geometry.
+            if (!pred || !label) return null;
             const effectiveType = getEffectiveTargetType();
+            if (!isValidPrediction(pred, effectiveType)) return null;
             const randSuffix = Math.random().toString(36).substr(2, 4);
             const zOrder = (window.annotationCore && typeof window.annotationCore.nextZOrder === 'function')
                 ? window.annotationCore.nextZOrder()
                 : 0;
+            const rawBox = predBoxCoords(predictionBoxOf(pred));
+            const box = isValidPredBox(rawBox) ? rawBox : null;
+            const poly = predPointList(predictionPolygonOf(pred));
+            const score = predFiniteNumber(
+                pred.score !== undefined ? pred.score : pred.confidence);
+            const scoreOut = score === null ? undefined : score;
             if (effectiveType === "obb") {
-                let obbData = pred.obb && Array.isArray(pred.obb.corners) && pred.obb.corners.length >= 4
-                    ? pred.obb
-                    : null;
-                let corners = obbData ? obbData.corners : null;
-                if (!corners) {
-                    const b = pred.box || [0, 0, 0, 0];
-                    const x1 = b[0], y1 = b[1], x2 = b[2], y2 = b[3];
-                    corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
-                    obbData = {
-                        corners: corners,
-                        cx: (x1 + x2) / 2.0,
-                        cy: (y1 + y2) / 2.0,
-                        w: Math.abs(x2 - x1),
-                        h: Math.abs(y2 - y1),
-                        angle_deg: 0.0,
-                        method_used: 'BBOX_FALLBACK'
-                    };
-                }
+                const obbData = isValidPredObbDict(pred.obb)
+                        && pred.obb.method_used !== 'BBOX_FALLBACK'
+                    ? pred.obb : null;
+                if (!obbData) return null;
                 return {
                     id: 'obb_' + Date.now() + '_' + randSuffix,
-                    type: 'obb',
-                    label: label,
-                    points: corners,
-                    angle_deg: obbData.angle_deg || 0.0,
-                    obb: obbData,
-                    z_order: zOrder
+                    type: 'obb', label: label, points: obbData.corners.slice(0, 4),
+                    angle_deg: obbData.angle_deg || 0.0, obb: obbData,
+                    z_order: zOrder, score: scoreOut
                 };
             }
             if (effectiveType === "points") {
-                const pt = computePredictionCentroid(pred);
-                const pts = pt ? [pt] : [[0, 0]];
+                const pt = computePredictionPeakPoint(pred);
+                if (!pt) return null;
                 return {
                     id: 'points_' + Date.now() + '_' + randSuffix,
-                    type: 'points',
-                    label: label,
-                    points: pts,
-                    point_count: pts.length,
-                    z_order: zOrder,
-                    attributes: {},
-                    occluded: false
+                    type: 'points', label: label, points: [pt], point_count: 1,
+                    z_order: zOrder, attributes: {}, occluded: false, score: scoreOut
                 };
             }
-            if ("{{ video_entity.annotation_type }}" === "mixed" && effectiveType === "bbox") {
-                let b = pred.box;
-                if ((!b || b.length < 4) && pred.polygon && pred.polygon.length >= 3) {
-                    const xs = pred.polygon.map(p => p[0]);
-                    const ys = pred.polygon.map(p => p[1]);
+            if (effectiveType === "bbox" || effectiveType === "detection") {
+                let b = box;
+                if (!b && isValidPredPolygon(poly)) {
+                    const xs = poly.map(pt => pt[0]), ys = poly.map(pt => pt[1]);
                     b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                    if (b[2] - b[0] < 1 || b[3] - b[1] < 1) return null;
                 }
-                b = b || [0, 0, 0, 0];
+                if (!isValidPredBox(b)) return null;
+                const rounded = b.map(v => Math.round(v));
+                if (!isValidPredBox(rounded)) return null;
                 return {
                     id: 'bbox_' + Date.now() + '_' + randSuffix,
-                    type: 'bbox',
-                    label: label,
-                    bbox: [Math.round(b[0]), Math.round(b[1]), Math.round(b[2]), Math.round(b[3])],
-                    z_order: zOrder
+                    type: 'bbox', label: label,
+                    bbox: rounded,
+                    z_order: zOrder, score: scoreOut
                 };
             }
-            let polyPoints = pred.polygon;
-            if (!polyPoints || polyPoints.length < 3) {
-                const b = pred.box || [0, 0, 0, 0];
-                polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+            if (effectiveType === "polygon" || effectiveType === "segmentation") {
+                if (!isValidPredPolygon(poly)
+                        || pred.polygon_source === 'box_fallback'
+                        || (pred.bbox && pred.bbox.polygon_source === 'box_fallback')) return null;
+                return {
+                    id: 'poly_' + Date.now() + '_' + randSuffix,
+                    type: 'polygon', label: label, polygon: poly,
+                    points: poly.map(pt => [pt[0], pt[1]]),
+                    holes: validPredHoles(pred.holes || (pred.bbox && pred.bbox.holes) || []),
+                    z_order: zOrder, score: scoreOut
+                };
             }
-            return {
-                id: 'poly_' + Date.now() + '_' + randSuffix,
-                type: 'polygon',
-                label: label,
-                polygon: polyPoints,
-                points: polyPoints.map(p => [p[0], p[1]]),
-                holes: pred.holes || [],
-                z_order: zOrder
-            };
+            return null;
         }
 
         function syncAnnotationCoreAfterAdd(newObjId) {
@@ -3914,15 +4658,21 @@
         }
 
         function showLamSuggestions(bbox, suggestions, clickX, clickY) {
+            if (!isValidPrediction({ box: [bbox && bbox.x1, bbox && bbox.y1, bbox && bbox.x2, bbox && bbox.y2],
+                                     polygon: bbox && bbox.polygon, obb: bbox && bbox.obb })) {
+                showToast('Skipped 1 degenerate AI prediction(s).', 3000);
+                return;
+            }
             // The popup can outlive a frame switch; its geometry belongs to
             // the frame it was predicted on.
             const lamPopupFrame = parseInt(frameSlider.val());
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 window.tempLamPolygon = bbox.polygon;
-                window.tempLamHoles = bbox.holes || [];
+                window.tempLamHoles = validPredHoles(bbox.holes || []);
                 window.tempLamFrame = lamPopupFrame;
-                if (!window.tempLamPolygon || window.tempLamPolygon.length < 3) {
+                if (!isValidPredPolygon(window.tempLamPolygon)) {
                     window.tempLamPolygon = [[bbox.x1, bbox.y1], [bbox.x2, bbox.y1], [bbox.x2, bbox.y2], [bbox.x1, bbox.y2]];
+                    window.tempLamHoles = [];
                 }
                 if (window.annotationCore) window.annotationCore.render();
             } else {
@@ -3972,11 +4722,12 @@
                 }
                 if (selectedLabel) {
                     if (getEffectiveTargetType() === "points") {
-                        commitPredictionPoints([{
+                        const info = commitPredictionPoints([{
                             polygon: bbox.polygon,
                             holes: bbox.holes || [],
                             box: [bbox.x1, bbox.y1, bbox.x2, bbox.y2]
                         }], selectedLabel);
+                        if (!info) toastSkippedPredictions(1);
                     } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                         const newObj = buildAnnotationObjectFromPrediction({
                             polygon: bbox.polygon,
@@ -3984,8 +4735,13 @@
                             obb: bbox.obb || null,
                             box: [bbox.x1, bbox.y1, bbox.x2, bbox.y2]
                         }, selectedLabel);
-                        window.annotationCore.annotations.objects.push(newObj);
-                        syncAnnotationCoreAfterAdd(newObj.id);
+                        if (!newObj) { toastSkippedPredictions(1); }
+                        else {
+                            window.annotationCore.annotations.objects.push(newObj);
+                            syncAnnotationCoreAfterAdd(newObj.id);
+                        }
+                    } else if (!isValidPredBox([bbox.x1, bbox.y1, bbox.x2, bbox.y2])) {
+                        toastSkippedPredictions(1);
                     } else {
                         bboxes.push({ ...bbox, label: selectedLabel, id: self.crypto.randomUUID() });
                         saveStateToHistory(); selectedBboxIndex = bboxes.length - 1; renderBboxList(); renderClassList();
@@ -4288,6 +5044,12 @@
                         const currentClass = (targetObj && targetObj.label) || activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
                         if (!currentClass) { window.sysAlert('Select class first.', 'error'); return; }
 
+                        if (isInteractiveMode && !isValidPredBox(res.bbox)) {
+                            if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                            toastSkippedPredictions(1);
+                            return;
+                        }
+
                         if (effectiveSamType === "obb") {
                             if (isInteractiveMode) {
                                 positiveExampleBboxes = [res.bbox];
@@ -4295,20 +5057,12 @@
                                 showToast('Sample added. Scanning...', 2000);
                                 triggerFindSimilar();
                             } else {
-                                let obbData = res.obb;
+                                let obbData = isValidPredObbDict(res.obb) ? res.obb : null;
                                 let corners = obbData ? obbData.corners : null;
-                                if (!corners || corners.length < 4) {
-                                    const b = res.bbox;
-                                    corners = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
-                                    obbData = {
-                                        corners: corners,
-                                        cx: (b.x1 + b.x2) / 2.0,
-                                        cy: (b.y1 + b.y2) / 2.0,
-                                        w: b.x2 - b.x1,
-                                        h: b.y2 - b.y1,
-                                        angle_deg: 0.0,
-                                        method_used: 'BBOX_FALLBACK'
-                                    };
+                                if (!corners || corners.length < 4
+                                        || obbData.method_used === 'BBOX_FALLBACK') {
+                                    toastSkippedPredictions(1);
+                                    return;
                                 }
                                 const newObbId = 'obb_' + Date.now();
                                 window.annotationCore.annotations.objects.push({
@@ -4334,6 +5088,7 @@
                             } else {
                                 const info = commitPredictionPoints([res], currentClass);
                                 if (info) showToast(info.appended ? `Point added to group (${info.total} pts)` : 'Counting point added!', 2000);
+                                else toastSkippedPredictions(1);
                             }
                         } else if ("{{ video_entity.annotation_type }}" === "mixed" && effectiveSamType === "bbox") {
                             if (isInteractiveMode) {
@@ -4343,9 +5098,10 @@
                                 triggerFindSimilar();
                             } else {
                                 const newObj = buildAnnotationObjectFromPrediction({
-                                    box: [res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2],
+                                    box: res.bbox ? [res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2] : null,
                                     polygon: res.polygon || (res.bbox ? res.bbox.polygon : null)
                                 }, currentClass);
+                                if (!newObj) { toastSkippedPredictions(1); return; }
                                 window.annotationCore.annotations.objects.push(newObj);
                                 syncAnnotationCoreAfterAdd(newObj.id);
                                 showToast('SAM BBox added!', 2000);
@@ -4358,11 +5114,16 @@
                                 triggerFindSimilar();
                             } else {
                                 let polyPoints = res.polygon || (res.bbox ? res.bbox.polygon : null);
-                                if (!polyPoints || polyPoints.length < 3) {
-                                    const b = res.bbox;
-                                    polyPoints = [[b.x1, b.y1], [b.x2, b.y1], [b.x2, b.y2], [b.x1, b.y2]];
+                                let polyHoles = validPredHoles(res.holes || (res.bbox ? res.bbox.holes : null) || []);
+                                if (!isValidPredPolygon(polyPoints)
+                                        || res.polygon_source === 'box_fallback'
+                                        || (res.bbox && res.bbox.polygon_source === 'box_fallback')) {
+                                    // Never overwrite an existing mask
+                                    // with degenerate/fallback geometry.
+                                    if (targetObj && Array.isArray(targetObj._samPrompts)) targetObj._samPrompts.pop();
+                                    toastSkippedPredictions(1);
+                                    return;
                                 }
-                                const polyHoles = res.holes || (res.bbox ? res.bbox.holes : null) || [];
 
                                 if (targetObj) {
                                     targetObj.polygon = polyPoints;
@@ -4392,6 +5153,8 @@
                         } else {
                             if (isInteractiveMode) {
                                 positiveExampleBboxes = [res.bbox]; redrawStaticCanvas(); showToast('Sample added. Scanning...', 2000); triggerFindSimilar();
+                            } else if (!isValidPredBox(res.bbox)) {
+                                toastSkippedPredictions(1);
                             } else {
                                 bboxes.push({ ...res.bbox, label: currentClass, id: self.crypto.randomUUID() });
                                 saveStateToHistory(); selectedBboxIndex = bboxes.length - 1; renderBboxList(); renderClassList(); redrawStaticCanvas(); showToast('SAM object added!', 2000);
@@ -4426,12 +5189,17 @@
                     if (getEffectiveTargetType() === "points") {
                         const info = commitPredictionPoints([acc], acc.label);
                         if (info) showToast(info.appended ? `Point added (${info.total} pts).` : 'Accepted counting point.', 2000);
+                        else toastSkippedPredictions(1);
+                        redrawStaticCanvas();
                         return;
                     }
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
                         const newObj = buildAnnotationObjectFromPrediction(acc, acc.label);
+                        if (!newObj) { toastSkippedPredictions(1); redrawStaticCanvas(); return; }
                         window.annotationCore.annotations.objects.push(newObj);
                         syncAnnotationCoreAfterAdd(newObj.id);
+                    } else if (!isValidPredBox(acc.box)) {
+                        toastSkippedPredictions(1); redrawStaticCanvas(); return;
                     } else {
                         bboxes.push({ x1: acc.box[0], y1: acc.box[1], x2: acc.box[2], y2: acc.box[3], label: acc.label, id: self.crypto.randomUUID() });
                         saveStateToHistory(); selectedBboxIndex = bboxes.length - 1; redrawStaticCanvas(); renderBboxList(); renderClassList();
@@ -4477,10 +5245,16 @@
                     if (getEffectiveTargetType() === "points") {
                         const info = commitPredictionPoints([res], res.label || selectedPreviewClass);
                         if (info) showToast(info.appended ? `Point added (${info.total} pts).` : 'Counting point added.', 2000);
+                        else toastSkippedPredictions(1);
                     } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                         const newObj = buildAnnotationObjectFromPrediction(res, res.label || selectedPreviewClass);
-                        window.annotationCore.annotations.objects.push(newObj);
-                        syncAnnotationCoreAfterAdd(newObj.id);
+                        if (!newObj) toastSkippedPredictions(1);
+                        else {
+                            window.annotationCore.annotations.objects.push(newObj);
+                            syncAnnotationCoreAfterAdd(newObj.id);
+                        }
+                    } else if (!isValidPredBox(b)) {
+                        toastSkippedPredictions(1);
                     } else {
                         bboxes.push({ x1: b[0], y1: b[1], x2: b[2], y2: b[3], label: res.label || activeClass, id: generateUUID() });
                         saveStateToHistory(); renderBboxList(); renderClassList();
@@ -4915,7 +5689,11 @@
                             && !coreReadyOrToast('apply the True LAM result')) return;
                         if ("{{ video_entity.annotation_type }}" === "detection"
                             && !detectionReadyOrToast('apply the True LAM result')) return;
-                        const detectedCount = res.results.length;
+                        const trueLamType = "{{ video_entity.annotation_type }}" === "detection"
+                            ? "bbox" : getEffectiveTargetType();
+                        const part = partitionPredictions(res.results, trueLamType);
+                        const skippedTotal = part.skipped + (Number(res.skipped_degenerate) || 0);
+                        const detectedCount = part.valid.length;
                         if (detectedCount > 0) {
                             if (!(await window.z2yConfirm('Found ' + detectedCount + ' instance(s). Add to current frame as [' + promptText + '] (conf ' + currentConf + ')?'))) return;
                             // Confirming took time: re-check the frame (and
@@ -4928,35 +5706,42 @@
                                 && !coreReadyOrToast('apply the True LAM result')) return;
                             if ("{{ video_entity.annotation_type }}" === "detection"
                                 && !detectionReadyOrToast('apply the True LAM result')) return;
-                            showToast(`Found ${detectedCount} instances of "${promptText}".`, 3000);
+                            showToast(`Found ${detectedCount} instances of "${promptText}".` + skippedSuffix(skippedTotal), 3000);
                             let safeClassName = promptText;
                             if (!availableClasses.includes(safeClassName)) {
                                 addClass(safeClassName);
                             }
                             const effectiveTextType = getEffectiveTargetType();
                             if (effectiveTextType === "points") {
-                                const info = commitPredictionPoints(res.results, safeClassName);
-                                if (info) showToast(`TrueLAM added ${info.count} counting point(s) (${info.total} total)!`, 3000);
+                                const info = commitPredictionPoints(part.valid, safeClassName);
+                                if (info) showToast(`TrueLAM added ${info.count} counting point(s) (${info.total} total)!` + skippedSuffix(skippedTotal), 3000);
+                                else toastSkippedPredictions(skippedTotal || 1);
                             } else if (effectiveTextType === "obb") {
                                 let lastObjId = null;
-                                res.results.forEach(item => {
+                                let addedObb = 0;
+                                part.valid.forEach(item => {
                                     const newObj = buildAnnotationObjectFromPrediction(item, safeClassName);
+                                    if (!newObj) return;
                                     window.annotationCore.annotations.objects.push(newObj);
                                     lastObjId = newObj.id;
+                                    addedObb++;
                                 });
-                                syncAnnotationCoreAfterAdd(lastObjId);
-                                showToast(`TrueLAM detected ${res.results.length} OBB instance(s)!`, 3000);
+                                if (lastObjId) syncAnnotationCoreAfterAdd(lastObjId);
+                                showToast(`TrueLAM detected ${addedObb} OBB instance(s)!` + skippedSuffix(skippedTotal), 3000);
                             } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                                 let lastObjId = null;
-                                res.results.forEach(item => {
+                                let addedCount = 0;
+                                part.valid.forEach(item => {
                                     const newObj = buildAnnotationObjectFromPrediction(item, safeClassName);
+                                    if (!newObj) return;
                                     window.annotationCore.annotations.objects.push(newObj);
                                     lastObjId = newObj.id;
+                                    addedCount++;
                                 });
-                                syncAnnotationCoreAfterAdd(lastObjId);
-                                showToast(`TrueLAM detected ${res.results.length} ${effectiveTextType.toUpperCase()} instance(s)!`, 3000);
+                                if (lastObjId) syncAnnotationCoreAfterAdd(lastObjId);
+                                showToast(`TrueLAM detected ${addedCount} ${effectiveTextType.toUpperCase()} instance(s)!` + skippedSuffix(skippedTotal), 3000);
                             } else {
-                                res.results.forEach(item => {
+                                part.valid.forEach(item => {
                                     const b = item.box;
                                     bboxes.push({
                                         x1: b[0], y1: b[1], x2: b[2], y2: b[3],
@@ -4970,7 +5755,7 @@
                                 redrawStaticCanvas();
                             }
                         } else {
-                            window.sysAlert(`No instances of "${promptText}" found.`, 'warning');
+                            window.sysAlert(`No valid instances of "${promptText}" found.` + skippedSuffix(skippedTotal), 'warning');
                         }
                     } else {
                         window.sysAlert('True LAM failed: ' + res.message, 'error');
@@ -4993,33 +5778,43 @@
                 if (!detectionReadyOrToast('start tracking')) return;
                 if (bboxes.length === 0) { window.sysAlert("Label at least one object first.", 'error'); return; }
                 currentBboxes = currentCanvasPayloadForSync(parseInt(frameSlider.val()));
+                trackedTypeById = {};
+                (bboxes || []).forEach(function(b) { if (b.id) trackedTypeById[b.id] = 'bbox'; });
             } else {
                 const objs = (window.annotationCore && window.annotationCore.annotations && window.annotationCore.annotations.objects) ? window.annotationCore.annotations.objects : [];
                 if (objs.length === 0) { window.sysAlert("Label at least one object on this keyframe first.", 'error'); return; }
                 const lines = [];
+                trackedTypeById = {};
+                let skippedUnsupported = 0;
                 objs.forEach((o, idx) => {
                     let b = null;
-                    if (o.type === 'obb' && o.points && o.points.length >= 4) {
+                    if (!['bbox', 'polygon', 'obb', 'points'].includes(o.type)) {
+                        // Tracking these would downgrade them to boxes.
+                        skippedUnsupported += 1;
+                        return;
+                    }
+                    if ((o.type === 'obb' || o.type === 'polygon' || o.type === 'points')
+                            && o.points && o.points.length >= 1) {
                         const xs = o.points.map(p => p[0]);
                         const ys = o.points.map(p => p[1]);
                         b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-                    } else if (o.type === 'polygon') {
-                        const poly = (o.polygon && o.polygon.length >= 3) ? o.polygon : o.points;
-                        if (poly && poly.length >= 3) {
-                            const xs = poly.map(p => p[0]);
-                            const ys = poly.map(p => p[1]);
-                            b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-                        }
+                        if (b[2] - b[0] < 8) { b[0] -= 4; b[2] += 4; }
+                        if (b[3] - b[1] < 8) { b[1] -= 4; b[3] += 4; }
                     } else if (o.bbox) {
                         b = o.bbox;
                     }
                     if (b) {
-                        lines.push(`${Math.round(b[0])},${Math.round(b[1])},${Math.round(b[2])},${Math.round(b[3])},${o.label || 'object'},${o.id || ('obj_' + idx)}`);
+                        const oid = o.id || ('obj_' + idx);
+                        trackedTypeById[oid] = o.type;
+                        lines.push(`${Math.round(b[0])},${Math.round(b[1])},${Math.round(b[2])},${Math.round(b[3])},${o.label || 'object'},${oid}`);
                     }
                 });
+                if (skippedUnsupported > 0) {
+                    showToast(skippedUnsupported + ' object(s) skipped: tracking cannot preserve their shape type.', 4000);
+                }
                 currentBboxes = lines.join("\n");
                 if (!currentBboxes.trim()) {
-                    window.sysAlert("Label at least one trackable object (box, polygon, or OBB) on this keyframe first.", 'error');
+                    window.sysAlert("Label at least one trackable object (box, polygon, OBB, or points) on this keyframe first.", 'error');
                     return;
                 }
             }
@@ -5047,6 +5842,7 @@
                     $('#sam2-track-btn').prop("disabled", true);
                     setTrackingUiState(true);
                     trackedBboxCache = {};
+                    trackedObjectCache = {};
                     trackedBboxCache[startFrame] = currentBboxes;
                     startTrackingSequence(startFrame, userEndFrame, currentBboxes);
                 };
@@ -5063,42 +5859,17 @@
                     beginTracking();
                     return;
                 }
-                const startVer = window.annotationCore
-                    ? (window.annotationCore._getFrameState(startFrame).version || window.annotationCore.currentVersion || 1)
-                    : detectionVersionForFrame(startFrame);
-                $.ajax({
-                    url: "/storeVideoFrameBboxesText", type: "POST", timeout: 30000, contentType: "application/json",
-                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: startFrame, bboxes_text: currentBboxes, expected_version: startVer }),
-                    success: function(res) {
-                        if (!res.success) {
-                            if (res.conflict) {
-                                if (window.annotationCore) window.annotationCore.fetchAnnotations();
-                                else noteDetectionConflict(startFrame, res.current_version);
-                            }
-                            window.sysAlert('Failed to save start frame: ' + (res.message || ''), 'error');
-                            return;
-                        }
-                        // Write the new version back so later CAS does
-                        // not reuse the pre-tracking version.
-                        if (window.annotationCore) {
-                            if (typeof window.refreshVersionCacheOnly === 'function') {
-                                window.refreshVersionCacheOnly(startFrame, res);
-                            }
-                        } else {
-                            noteDetectionServerWrite(startFrame, res.version);
-                        }
-                        beginTracking();
-                    },
-                    error: function(xhr) {
-                        if (xhr.status === 409) {
-                            const conflictVer = xhr.responseJSON && xhr.responseJSON.current_version;
-                            if (window.annotationCore) window.annotationCore.fetchAnnotations();
-                            else noteDetectionConflict(startFrame, conflictVer);
-                        }
-                        const msg = (xhr.responseJSON && xhr.responseJSON.message) || `Cannot save start frame (HTTP ${xhr.status})`;
-                        window.sysAlert(msg, 'error');
+                // Save the start frame in its native shape; writing bbox
+                // text here would add same-id bbox copies next to the
+                // polygon/OBB/points objects.
+                if (window.annotationCore && typeof window.annotationCore.saveAnnotations === 'function') {
+                    const saved = await window.annotationCore.saveAnnotations(false);
+                    if (saved && saved.success === false) {
+                        window.sysAlert('Failed to save start frame; tracking not started.', 'error');
+                        return;
                     }
-                });
+                }
+                beginTracking();
             }, {confirmText: 'Start tracking'});
         });
 
@@ -5138,84 +5909,57 @@
             const frameNums = Object.keys(trackedBboxCache).map(k => parseInt(k));
             const frameCount = frameNums.length;
             if (!frameCount) { window.sysAlert('No tracked frames to save.', 'info'); return; }
-            window.sysConfirm(`Save ${frameCount} tracked frame(s)? This overwrites existing annotations on those frames.`, function() {
+            window.sysConfirm(`Save ${frameCount} tracked frame(s)? Tracked objects replace same-id objects; other annotations are preserved.`, function() {
+                const objectFrames = Object.keys(trackedObjectCache).filter(function(k) {
+                    return Array.isArray(trackedObjectCache[k]) && trackedObjectCache[k].length > 0;
+                });
+                if (objectFrames.length > 0) {
+                    const results = {};
+                    objectFrames.forEach(function(k) { results[k] = trackedObjectCache[k]; });
+                    $.ajax({
+                        url: "/api/tracking/saveResults", type: "POST", timeout: 60000,
+                        contentType: "application/json",
+                        data: JSON.stringify({ video_uuid: videoUuid, results: results, type_by_id: trackedTypeById }),
+                        success: function(res) {
+                            showToast(`Saved tracking: ${res.objects_saved || 0} object(s) on ${res.frames_saved || 0} frame(s)` +
+                                ((res.skipped_unsupported || res.skipped_degenerate)
+                                    ? `, ${(res.skipped_unsupported || 0) + (res.skipped_degenerate || 0)} skipped` : ''), 5000);
+                            window.cachedFrames = null;
+                            if (window.annotationCore) window.annotationCore.fetchAnnotations();
+                            if (res.success) exitReviewMode();
+                            else window.sysAlert((res.save_failures || 0) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
+                        },
+                        error: function(xhr) {
+                            window.sysAlert('Failed to save tracked results: ' +
+                                ((xhr.responseJSON && xhr.responseJSON.message) || xhr.status), 'error');
+                        }
+                    });
+                    return;
+                }
+                if ("{{ video_entity.annotation_type }}" !== "detection") {
+                    window.sysAlert('Tracked shape objects are unavailable for this session; refusing to save bounding boxes instead of the original shape type. Re-run tracking.', 'warning');
+                    return;
+                }
                 $.ajax({
                     url: "/api/frames/versions", type: "POST", contentType: "application/json",
                     data: JSON.stringify({ video_uuid: videoUuid, frame_numbers: frameNums }),
                     success: function(verRes) {
                         const verMap = (verRes && verRes.versions) || {};
-                        if ("{{ video_entity.annotation_type }}" === "obb") {
-                            const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
-                                const fnInt = parseInt(frame_number);
-                                const lines = (bboxes_text || "").split('\n').filter(l => l.trim());
-                                const annObjects = lines.map((line, idx) => {
-                                    const parts = line.split(',');
-                                    const x1 = parseFloat(parts[0]), y1 = parseFloat(parts[1]), x2 = parseFloat(parts[2]), y2 = parseFloat(parts[3]);
-                                    const label = parts[4] || 'object';
-                                    const target_oid = parts[5] || ('obb_' + idx);
-                                    let corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
-                                    let angle_deg = 0.0;
-                                    if (parts.length >= 7 && parts[6].includes('|')) {
-                                        const tokens = parts[6].split('|');
-                                        const pts = tokens.filter(t => t.includes(';')).map(t => [parseFloat(t.split(';')[0]), parseFloat(t.split(';')[1])]);
-                                        if (pts.length >= 4) corners = pts.slice(0, 4);
-                                        if (tokens.length > pts.length) {
-                                            try { angle_deg = parseFloat(tokens[tokens.length - 1]); } catch(e){}
-                                        }
-                                    }
-                                    return {
-                                        id: target_oid,
-                                        type: 'obb',
-                                        label: label,
-                                        points: corners,
-                                        angle_deg: angle_deg,
-                                        obb: {
-                                            corners: corners,
-                                            angle_deg: angle_deg,
-                                            cx: (x1 + x2) / 2.0,
-                                            cy: (y1 + y2) / 2.0,
-                                            w: x2 - x1,
-                                            h: y2 - y1,
-                                            method_used: 'TRUELAM_TRACK'
-                                        }
-                                    };
-                                });
-                                return $.ajax({
-                                    url: "/saveFrameAnnotations", type: "POST", contentType: "application/json",
-                                    data: JSON.stringify({
-                                        video_uuid: videoUuid,
-                                        frame_number: fnInt,
-                                        annotations_json: JSON.stringify({ version: 1, objects: annObjects }),
-                                        expected_version: verMap[String(fnInt)] || 1
-                                    })
-                                });
+                        const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
+                            const fnInt = parseInt(frame_number);
+                            return $.ajax({
+                                url: "/storeVideoFrameBboxesText", type: "POST", timeout: 30000, contentType: "application/json",
+                                data: JSON.stringify({ video_uuid: videoUuid, frame_number: fnInt, bboxes_text: bboxes_text, expected_version: verMap[String(fnInt)] || 1 })
                             });
-                            showToast(`Saving ${savePromises.length} OBB tracked frames...`, 5000);
-                            Promise.allSettled(savePromises).then(results => {
-                                const ok = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success !== false).length;
-                                showToast(`Saved OBB tracking for ${ok} / ${results.length} frame(s)`, 4000);
-                                if (ok < results.length) window.sysAlert((results.length - ok) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
-                                window.cachedFrames = null;
-                                if (window.annotationCore) window.annotationCore.fetchAnnotations();
-                                if (ok === results.length) exitReviewMode();
-                            });
-                        } else {
-                            const savePromises = Object.entries(trackedBboxCache).map(([frame_number, bboxes_text]) => {
-                                const fnInt = parseInt(frame_number);
-                                return $.ajax({
-                                    url: "/storeVideoFrameBboxesText", type: "POST", timeout: 30000, contentType: "application/json",
-                                    data: JSON.stringify({ video_uuid: videoUuid, frame_number: fnInt, bboxes_text: bboxes_text, expected_version: verMap[String(fnInt)] || 1 })
-                                });
-                            });
-                            showToast(`Saving ${savePromises.length} frames...`, 5000);
-                            Promise.allSettled(savePromises).then(results => {
-                                const ok = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success !== false).length;
-                                showToast(`Saved tracking for ${ok} / ${results.length} frame(s)`, 4000);
-                                if (ok < results.length) window.sysAlert((results.length - ok) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
-                                window.cachedFrames = null;
-                                if (ok === results.length) exitReviewMode();
-                            });
-                        }
+                        });
+                        showToast(`Saving ${savePromises.length} frames...`, 5000);
+                        Promise.allSettled(savePromises).then(results => {
+                            const ok = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success !== false).length;
+                            showToast(`Saved tracking for ${ok} / ${results.length} frame(s)`, 4000);
+                            if (ok < results.length) window.sysAlert((results.length - ok) + ' frame(s) failed or conflicted; staying in review mode.', 'warning');
+                            window.cachedFrames = null;
+                            if (ok === results.length) exitReviewMode();
+                        });
                     },
                     error: function() { window.sysAlert("Failed to fetch frame versions.", 'error'); }
                 });
@@ -5308,7 +6052,12 @@
                             }),
                             success: function(res) {
                                 if (res.success) {
-                                    showToast(res.message + ((res.warnings && res.warnings.length) ? ' ⚠️ ' + res.warnings.join(' ') : ''), 6000);
+                                    if (res.warnings && res.warnings.length) {
+                                        if (typeof window.sysWarnings === 'function') window.sysWarnings(res.message || 'Warnings', res.warnings);
+                                        else window.sysAlert(res.message + ' Warnings: ' + res.warnings.join(' '), 'warning');
+                                    } else {
+                                        showToast(res.message, 6000);
+                                    }
                                     window.cachedFrames = null;
                                     const nextFrame = Math.min(parseInt(interpolationState.startFrameData.frame_number), parseInt(endFrameData.frame_number)) + 1;
                                     resetInterpolationState(false);
@@ -5364,11 +6113,13 @@
                         return;
                     }
                     if (res.success) {
-                        interactivePreviewBboxes = res.results;
+                        const part = partitionPredictions(res.results);
+                        interactivePreviewBboxes = part.valid;
                         interactivePreviewFrame = frameNumber;
                         window.interactivePreviewFrame = frameNumber;
                         $('#interactive-results-controls').show(); $('#result-threshold').trigger('input'); redrawStaticCanvas();
-                        showToast(`Found ${res.results.length} entities.`, 4000);
+                        showToast(`Found ${part.valid.length} entities.`
+                            + skippedSuffix(part.skipped + (Number(res.skipped_degenerate) || 0)), 4000);
                         if (res.warning) { showToast(res.warning, 6000); }
                         setTimeout(() => {
                             window.sysConfirm(`Entities detected. Apply '${datasetClassName}' SAM3 model to unlabeled frames?`, function() {
@@ -5448,26 +6199,33 @@
                         const lbl = sug.label || 'object';
                         if (!byLabel.has(lbl)) byLabel.set(lbl, []);
                         byLabel.get(lbl).push(sug);
-                        acceptedCount++;
                     } else {
                         remainingSuggestions.push(sug);
                     }
                 });
+                let skippedCount = 0;
+                byLabel.forEach((items, lbl) => {
+                    const info = commitPredictionPoints(items, lbl);
+                    if (info) { acceptedCount += info.count; skippedCount += info.skipped || 0; }
+                    else skippedCount += items.length;
+                });
+                suggestionBboxes = remainingSuggestions;
+                window.suggestionBboxes = suggestionBboxes;
                 if (acceptedCount > 0) {
-                    byLabel.forEach((items, lbl) => commitPredictionPoints(items, lbl));
-                    suggestionBboxes = remainingSuggestions;
-                    window.suggestionBboxes = suggestionBboxes;
-                    showToast(`Accepted ${acceptedCount} counting point(s).`, 2000);
+                    showToast(`Accepted ${acceptedCount} counting point(s).` + skippedSuffix(skippedCount), 2500);
                 } else {
-                    showToast('No suggestions visible.', 2000);
+                    showToast('No valid suggestions visible.' + skippedSuffix(skippedCount), 2500);
                 }
+                redrawStaticCanvas();
                 return;
             }
+            let skippedCount = 0;
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 let lastObjId = null;
                 suggestionBboxes.forEach(sug => {
                     if (sug.score >= threshold) {
                         const newObj = buildAnnotationObjectFromPrediction(sug, sug.label);
+                        if (!newObj) { skippedCount++; remainingSuggestions.push(sug); return; }
                         window.annotationCore.annotations.objects.push(newObj);
                         lastObjId = newObj.id;
                         acceptedCount++;
@@ -5475,27 +6233,32 @@
                         remainingSuggestions.push(sug);
                     }
                 });
+                suggestionBboxes = remainingSuggestions;
+                window.suggestionBboxes = suggestionBboxes;
                 if (acceptedCount > 0) {
-                    suggestionBboxes = remainingSuggestions;
-                    window.suggestionBboxes = suggestionBboxes;
                     syncAnnotationCoreAfterAdd(lastObjId);
-                    showToast(`Accepted ${acceptedCount} suggestions.`, 2000);
+                    showToast(`Accepted ${acceptedCount} suggestions.` + skippedSuffix(skippedCount), 2500);
                 } else {
-                    showToast('No suggestions visible.', 2000);
+                    showToast('No valid suggestions visible.' + skippedSuffix(skippedCount), 2500);
+                    redrawStaticCanvas();
                 }
                 return;
             }
 
             suggestionBboxes.forEach(sug => {
-                if (sug.score >= threshold) { bboxes.push({ x1: sug.box[0], y1: sug.box[1], x2: sug.box[2], y2: sug.box[3], label: sug.label, id: self.crypto.randomUUID() }); acceptedCount++; }
+                if (sug.score >= threshold) {
+                    if (!isValidPredBox(sug.box)) { skippedCount++; return; }
+                    bboxes.push({ x1: sug.box[0], y1: sug.box[1], x2: sug.box[2], y2: sug.box[3], label: sug.label, id: self.crypto.randomUUID() });
+                    acceptedCount++;
+                }
                 else { remainingSuggestions.push(sug); }
             });
+            suggestionBboxes = remainingSuggestions;
+            window.suggestionBboxes = suggestionBboxes;
             if (acceptedCount > 0) {
-                suggestionBboxes = remainingSuggestions;
-                window.suggestionBboxes = suggestionBboxes;
                 saveStateToHistory(); selectedBboxIndex = -1; redrawStaticCanvas(); renderBboxList(); renderClassList();
-                showToast(`Accepted ${acceptedCount} suggestions.`, 2000);
-            } else { showToast('No suggestions visible.', 2000); }
+                showToast(`Accepted ${acceptedCount} suggestions.` + skippedSuffix(skippedCount), 2500);
+            } else { showToast('No valid suggestions visible.' + skippedSuffix(skippedCount), 2500); redrawStaticCanvas(); }
         });
 
         $('#apply-confidence-threshold').on('input', function() { $('#apply-confidence-value').text(parseFloat($(this).val()).toFixed(2)); });
@@ -5521,55 +6284,70 @@
                 interactivePreviewBboxes.forEach(res => {
                     if (res.score >= threshold) {
                         picked.push(res);
-                        addedCount++;
                     } else { remainingPreviews.push(res); }
                 });
-                if (addedCount > 0) {
+                if (picked.length > 0) {
                     const info = commitPredictionPoints(picked, currentClass);
                     interactivePreviewBboxes = remainingPreviews;
-                    showToast(info ? `${info.count} counting point(s) added (${info.total} total).` : `${addedCount} points added.`, 2000);
+                    if (info) {
+                        showToast(`${info.count} counting point(s) added (${info.total} total).`
+                            + skippedSuffix(info.skipped || 0), 2500);
+                    } else {
+                        toastSkippedPredictions(picked.length);
+                    }
                     clearInteractiveSession();
                 } else {
                     showToast('No visible entities.', 2000);
                 }
                 return;
             }
+            let skippedCount = 0;
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 let lastObjId = null;
                 interactivePreviewBboxes.forEach(res => {
                     if (res.score >= threshold) {
                         const newObj = buildAnnotationObjectFromPrediction(res, res.label || currentClass);
+                        if (!newObj) { skippedCount++; remainingPreviews.push(res); return; }
                         window.annotationCore.annotations.objects.push(newObj);
                         lastObjId = newObj.id;
                         addedCount++;
                     } else { remainingPreviews.push(res); }
                 });
+                interactivePreviewBboxes = remainingPreviews;
                 if (addedCount > 0) {
-                    interactivePreviewBboxes = remainingPreviews;
                     syncAnnotationCoreAfterAdd(lastObjId);
-                    showToast(`${addedCount} entities added.`, 2000);
+                    showToast(`${addedCount} entities added.` + skippedSuffix(skippedCount), 2500);
                     clearInteractiveSession();
                 } else {
-                    showToast('No visible entities.', 2000);
+                    showToast('No valid visible entities.' + skippedSuffix(skippedCount), 2500);
+                    if (skippedCount) clearInteractiveSession();
+                    else redrawStaticCanvas();
                 }
                 return;
             }
 
             interactivePreviewBboxes.forEach(res => {
-                if (res.score >= threshold) { bboxes.push({ x1: res.box[0], y1: res.box[1], x2: res.box[2], y2: res.box[3], label: res.label || activeClass, id: generateUUID() }); addedCount++; }
+                if (res.score >= threshold) {
+                    if (!isValidPredBox(res.box)) { skippedCount++; return; }
+                    bboxes.push({ x1: res.box[0], y1: res.box[1], x2: res.box[2], y2: res.box[3], label: res.label || activeClass, id: generateUUID() });
+                    addedCount++;
+                }
                 else { remainingPreviews.push(res); }
             });
+            interactivePreviewBboxes = remainingPreviews;
             if (addedCount > 0) {
-                interactivePreviewBboxes = remainingPreviews;
                 saveStateToHistory(); renderBboxList(); renderClassList(); redrawStaticCanvas();
-                showToast(`${addedCount} entities added.`, 2000);
+                showToast(`${addedCount} entities added.` + skippedSuffix(skippedCount), 2500);
 
                 setTimeout(() => {
                     window.sysConfirm(`Apply '${activeClass}' SAM3 retrieval to unlabeled frames elsewhere?`, function() {
                         openApplyScopeModal(activeClass);
                     });
                 }, 400);
-            } else { showToast('No visible entities.', 2000); }
+            } else {
+                showToast('No valid visible entities.' + skippedSuffix(skippedCount), 2500);
+                if (skippedCount) clearInteractiveSession();
+            }
         });
 
         $('#finish-interactive-btn').on('click', clearInteractiveSession);
@@ -5589,8 +6367,7 @@
                     window.sysAlert('Modifier combos are not supported. Press a single letter key.', 'warning');
                 } else if (e.key.length === 1 && e.key !== " ") {
                     const newKey = e.key.toLowerCase();
-                    const RESERVED = ['s','a','d','h','r','c','b','p','l','e','k','v','0','1','2','3','4','5','6','7','8','9'];
-                    if (RESERVED.includes(newKey)) { window.sysAlert('Key [' + newKey.toUpperCase() + '] is reserved and cannot be bound.', 'warning'); return; }
+                    if (!isBindableClassKey(newKey)) { window.sysAlert('Key [' + newKey.toUpperCase() + '] is reserved and cannot be bound.', 'warning'); return; }
                     let conflict = null;
                     Object.keys(customKeybindings).forEach(k => { if (customKeybindings[k] === newKey && k !== cls) conflict = k; });
                     if (conflict && !(await window.z2yConfirm('Key [' + newKey.toUpperCase() + '] is bound to [' + conflict + ']. Rebind?'))) return;
@@ -5617,6 +6394,22 @@
                 return;
             }
 
+            if (!window.annotationCore && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey &&
+                e.key.toLowerCase() === 'd') {
+                if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
+                if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
+                e.preventDefault();
+                duplicateSelectedBbox();
+                return;
+            }
+            if (!window.annotationCore && (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey &&
+                (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                if ($(e.target).is("input, textarea, select, [contenteditable='true']")) return;
+                if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
+                e.preventDefault();
+                copyBboxToAdjacentFrame(selectedBboxIndex, e.key === 'ArrowLeft' ? -1 : 1);
+                return;
+            }
             if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 if (window.annotationCore) window.annotationCore.retryFailedSaves({ explicit: true });
@@ -5832,7 +6625,6 @@
             } else if ("{{ video_entity.annotation_type }}" === "points") {
                 window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['points', 'select'], defaultTool: 'points' }));
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('points');
-                $('#sam2-track-wrapper').hide();
             } else if ("{{ video_entity.annotation_type }}" === "ellipse") {
                 window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['ellipse', 'select'], defaultTool: 'ellipse' }));
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('ellipse');
@@ -6287,8 +7079,11 @@
             });
             const data = await resp.json();
             if (data.success) {
-                if (typeof window.showToast === 'function') {
-                    window.showToast(`🚀 ${data.message}${(data.warnings && data.warnings.length) ? ' ⚠️ ' + data.warnings.join(' ') : ''}`, 6000);
+                if (data.warnings && data.warnings.length) {
+                    if (typeof window.sysWarnings === 'function') window.sysWarnings(data.message || 'Warnings', data.warnings);
+                    else window.sysAlert(data.message + ' Warnings: ' + data.warnings.join(' '), 'warning');
+                } else if (typeof window.showToast === 'function') {
+                    window.showToast(`🚀 ${data.message}`, 6000);
                 } else {
                     window.sysAlert(data.message,'info');
                 }

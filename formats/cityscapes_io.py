@@ -8,13 +8,20 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
     exported_image_size,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
+    note_object_metadata_loss,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -118,6 +125,41 @@ def _safe_join_under(base_dir: str, *parts: str) -> str:
     return target
 
 
+def _note_cityscapes_degradation(exporter, obj, frame_number) -> None:
+    example = export_loss_example(obj, frame_number)
+    if obj.type != "polygon":
+        note_export_loss(
+            exporter, "Cityscapes",
+            "reduced object geometry to its bounding-box polygon",
+            obj_type=obj.type, example=example)
+    elif obj.points and len(obj.points) < 3:
+        note_export_loss(
+            exporter, "Cityscapes",
+            "exported object with insufficient points for its type",
+            obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "Cityscapes",
+                         "dropped polygon holes",
+                         obj_type=obj.type, example=example)
+    if obj.rotation:
+        note_export_loss(exporter, "Cityscapes", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.type == "keypoint" and obj.keypoints and any(
+            isinstance(kp, dict) and (kp.get("name") or "v" in kp)
+            for kp in obj.keypoints):
+        note_export_loss(
+            exporter, "Cityscapes",
+            "dropped keypoint names and visibility (v)",
+            obj_type=obj.type, example=example)
+    if obj.attributes:
+        note_export_loss(exporter, "Cityscapes",
+                         "dropped object attributes",
+                         obj_type=obj.type, example=example)
+    note_object_metadata_loss(
+        exporter, "Cityscapes", obj, preserved=("attributes",),
+        frame_number=frame_number)
+
+
 class CityscapesExporter(BaseFormatExporter):
     key = "cityscapes"
     display_name = "Cityscapes (gtFine polygons + leftImg8bit)"
@@ -135,7 +177,7 @@ class CityscapesExporter(BaseFormatExporter):
         gt_dir = _safe_join_under(export_dir, "gtFine", split, city)
         img_dir = _safe_join_under(export_dir, "leftImg8bit", split, city)
         os.makedirs(gt_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         if save_media:
             os.makedirs(img_dir, exist_ok=True)
         multi = is_multi_video(frames_data)
@@ -158,8 +200,25 @@ class CityscapesExporter(BaseFormatExporter):
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
+                if ann.classifications:
+                    note_export_loss(
+                        self, "Cityscapes",
+                        "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, "Cityscapes", ann, frame_number,
+                    preserved=("classifications",))
                 for obj in ann.sorted_objects():
                     if obj.label not in class_list:
+                        note_export_loss(
+                            self, "Cityscapes",
+                            "dropped object whose label is not in "
+                            "the class list",
+                            obj_type=obj.type,
+                            example=export_loss_example(
+                                obj, frame_number))
                         continue
                     if obj.type == "polygon" and obj.points:
                         pts = obj.points
@@ -167,18 +226,25 @@ class CityscapesExporter(BaseFormatExporter):
                         x1, y1, x2, y2 = obj.get_bbox()
                         pts = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
                     else:
+                        supported = obj.type in (
+                            "bbox", "polygon", "polyline", "points",
+                            "ellipse", "cuboid", "obb", "keypoint")
+                        note_export_loss(
+                            self, "Cityscapes",
+                            "dropped object with empty or invalid "
+                            "geometry" if supported else
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(
+                                obj, frame_number))
                         continue
+                    _note_cityscapes_degradation(
+                        self, obj, frame_number)
                     objects.append({
                         "label": obj.label,
                         "polygon": [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in pts],
                     })
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
             img_width, img_height = exported_image_size(frame_info,
                                                         image_path)
             payload = {
@@ -204,6 +270,12 @@ class CityscapesExporter(BaseFormatExporter):
                 color = colors.get(name)
                 if color:
                     fh.write(f"{name}:{color[0]},{color[1]},{color[2]}\n")
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "Cityscapes",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "Cityscapes")
         flush_missing_source_image_warnings(self, "Cityscapes")
         warn_locked_image_format(self, options, ".png", "Cityscapes",
                                  media_copied)

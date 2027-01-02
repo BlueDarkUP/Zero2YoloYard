@@ -34,6 +34,7 @@ import database
 import file_storage
 import background_tasks
 import ai_models
+from prediction_validation import is_valid_obb_dict, skipped_of
 import local_model_manager
 import video_index
 from annotation_model import (
@@ -48,7 +49,65 @@ def _warning_fields(res):
     so class auto-registration / blocked registration is never silent."""
     if not isinstance(res, dict):
         return {}
-    return {k: res[k] for k in ('warnings', 'newly_registered_classes', 'skipped_unregistered_classes') if res.get(k)}
+    return {k: res[k] for k in ('warnings', 'newly_registered_classes', 'skipped_unregistered_classes', 'skipped_degenerate') if res.get(k)}
+
+
+def _stored_frame_object(video_uuid, frame_number, object_id):
+    """Stored object dict for (frame, id), plus a parse-failure warning.
+
+    Returns (object_or_None, warning_or_None).  A corrupt stored frame
+    is reported instead of being indistinguishable from a missing one."""
+    try:
+        row = database.get_frame_row(video_uuid, int(frame_number))
+    except Exception:
+        return None, None
+    if not row or not (row.get('annotations_json') or '').strip():
+        return None, None
+    try:
+        ann = AnnotationData.from_json(row['annotations_json'])
+    except Exception as exc:
+        return None, (f"Frame #{frame_number}: stored annotations could "
+                      f"not be parsed ({exc}); the stored endpoint shape "
+                      "could not be used for interpolation.")
+    for obj in ann.objects:
+        if obj.id == object_id:
+            return obj.to_dict(), None
+    return None, None
+
+
+def _safe_stored_bbox(stored):
+    try:
+        return AnnotationObject.from_dict(dict(stored)).get_bbox()
+    except Exception:
+        return None
+
+
+def _object_has_geometry(obj):
+    if not isinstance(obj, dict):
+        return False
+    if obj.get('type') in ('mask', 'tag'):
+        return True
+    bbox = obj.get('bbox')
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        return True
+    return any(obj.get(key) for key in (
+        'points', 'polygon', 'keypoints', 'ellipse', 'cuboid', 'obb'))
+
+
+def _frame_object_dicts(video_uuid, frame_number):
+    """(object dicts, error_message) for one stored frame."""
+    row = database.get_frame_row(video_uuid, int(frame_number))
+    if not row:
+        return [], f'Frame {frame_number} is missing pose data'
+    raw = row.get('annotations_json')
+    if not raw or not str(raw).strip():
+        return [], 'Start or end frame is missing pose data'
+    try:
+        ann = AnnotationData.from_json(raw)
+    except Exception as exc:
+        return [], (f'Frame {frame_number} annotations could not be '
+                    f'parsed: {exc}')
+    return [obj.to_dict() for obj in ann.objects], None
 
 
 def _resolve_frame_expected_version(data: dict, video_uuid: str, frame_number: int, item: dict = None) -> int:
@@ -716,26 +775,42 @@ def send_media(path):
     real_full = os.path.realpath(full_path)
     if os.path.commonpath([real_root, real_full]) != real_root:
         return "Forbidden", 403
-    if not os.path.exists(real_full):
-        # Indexed videos have no extracted JPEGs.  Decode the requested frame
-        # from the GOP manifest on demand.
-        if normalized.startswith('frames/') and len(parts) >= 3:
+    # Mode before file for indexed videos: frames/<uuid>/frame_N.jpg
+    # is a derived cache there, and a file left over from a previous
+    # video/index (rebuild, overwrite restore) must never be served
+    # as current pixels.  In-range frames decode from the GOP index;
+    # appended imported frames (>= frame_count) and frames-mode
+    # media are source files and fall through to send_file below.
+    if normalized.startswith('frames/') and len(parts) == 3:
+        import re
+        match = re.match(r'frame_(\d+)\.jpg$', parts[2])
+        if match:
             video_uuid = parts[1]
-            filename = parts[2]
-            import re
-            match = re.match(r'frame_(\d+)\.jpg$', filename)
-            if match:
-                try:
-                    file_storage.validate_safe_id(video_uuid, 'video_uuid')
-                    data = video_index.get_video_index_service().get_frame_jpeg(
-                        video_uuid, int(match.group(1)))
+            frame_number = int(match.group(1))
+            try:
+                file_storage.validate_safe_id(video_uuid, 'video_uuid')
+                video = database.get_video_entity(video_uuid)
+            except Exception:
+                video = None
+            if video and video.get('storage_mode') == 'video':
+                frame_count = video.get('frame_count')
+                if frame_count is None or frame_number < int(frame_count):
+                    etag = f'"{video_uuid}-{frame_number}-{video.get("indexed_at_ms") or 0}"'
+                    if request.headers.get('If-None-Match') == etag:
+                        return Response(status=304)
+                    try:
+                        data = video_index.get_video_index_service().get_frame_jpeg(
+                            video_uuid, frame_number)
+                    except Exception as exc:
+                        logging.debug(f"On-demand frame decode failed for {path}: {exc}")
+                        return "Media not found", 404
                     return Response(data, mimetype='image/jpeg', headers={
                         'Cache-Control': 'private, max-age=3600',
+                        'ETag': etag,
                         'X-Content-Type-Options': 'nosniff',
                         'Content-Security-Policy': "default-src 'none'; sandbox",
                     })
-                except Exception as exc:
-                    logging.debug(f"On-demand frame decode failed for {path}: {exc}")
+    if not os.path.exists(real_full):
         return "Media not found", 404
     if os.path.islink(os.path.join(config.STORAGE_DIR, *parts)):
         # Double-check symlink destination stays within STORAGE_DIR
@@ -896,9 +971,10 @@ def api_frame_pointcloud(video_uuid, frame_number):
 @app.route('/media/annotated_frame/<video_uuid>/<int:frame_number>.jpg')
 def serve_annotated_frame(video_uuid, frame_number):
     try:
-        frame_path = file_storage.get_frame_path(video_uuid, frame_number)
-        if not os.path.exists(frame_path):
-            frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
+        # Always go through ensure: it checks storage mode before the
+        # file, so a stale derived JPEG from a previous index/video
+        # is re-decoded instead of annotated as current pixels.
+        frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
         if not os.path.exists(frame_path):
             return "Frame not found", 404
         image = cv2.imread(frame_path)
@@ -1225,6 +1301,10 @@ def store_video_frame_bboxes_text():
         'success': True,
         'version': res.get('version', 1) if isinstance(res, dict) else 1,
         'labeled_count': res.get('labeled_count') if isinstance(res, dict) else None,
+        # Canonical projection: client caches must store this, not the
+        # raw command text they sent (seed/duplicate/id-less rows).
+        'bboxes_text': res.get('bboxes_text', '') if isinstance(res, dict) else '',
+        'tags': res.get('tags', '') if isinstance(res, dict) else '',
         **_warning_fields(res),
     })
 
@@ -1324,6 +1404,8 @@ def save_frame_annotations():
         'success': True,
         'version': new_version,
         'last_modified_by': username,
+        'bboxes_text': res.get('bboxes_text', '') if isinstance(res, dict) else '',
+        'tags': res.get('tags', '') if isinstance(res, dict) else '',
         **_warning_fields(res),
     })
 
@@ -1357,12 +1439,33 @@ def get_frame_annotations():
                     from annotation_model import AnnotationData, AnnotationObject
                     import gkdt_tasks
 
-                    rects, labels, _ = convert_text_to_rects_and_labels(bbox_frame['bboxes_text'])
+                    rects, labels, _ids = convert_text_to_rects_and_labels(bbox_frame['bboxes_text'])
                     if rects:
                         if frame_data:
-                            ann_data = AnnotationData.from_dict(frame_data)
+                            ann_data = AnnotationData.from_dict(
+                                {k: v for k, v in frame_data.items()
+                                 if not k.startswith('_')})
                         else:
                             ann_data = AnnotationData()
+                        # Fold legacy bbox text in as bbox objects so the
+                        # annotations_json save cannot erase it.
+                        _known = {o.id for o in ann_data.objects}
+                        for i, rect in enumerate(rects):
+                            _lid = _ids[i] if i < len(_ids) and _ids[i] else f"legacy_pose_{i}"
+                            # An id-less line matching an existing bbox
+                            # is its projection, not a second object.
+                            _is_projection = not (_ids[i] if i < len(_ids) else None) and any(
+                                o.type == 'bbox' and o.bbox and len(o.bbox) == 4
+                                and str(o.label).strip() == str(labels[i]).strip()
+                                and all(abs(float(o.bbox[k]) - float(rect[k])) <= 0.5
+                                        for k in range(4))
+                                for o in ann_data.objects)
+                            if _lid not in _known and not _is_projection:
+                                ann_data.objects.append(AnnotationObject(
+                                    id=_lid, type='bbox', label=labels[i],
+                                    bbox=[float(rect[0]), float(rect[1]),
+                                          float(rect[2]), float(rect[3])]))
+                                _known.add(_lid)
 
                         for i, rect in enumerate(rects):
                             lbl = labels[i]
@@ -1373,13 +1476,27 @@ def get_frame_annotations():
                                     class_label=lbl,
                                     bbox=rect
                                 )
-                                ann_data.objects.append(AnnotationObject.from_dict(pose_obj))
+                                from prediction_validation import is_valid_pose_object
+                                if is_valid_pose_object(pose_obj):
+                                    ann_data.objects.append(AnnotationObject.from_dict(pose_obj))
+                                else:
+                                    logging.warning(
+                                        f"Auto-convert bbox to pose produced no valid "
+                                        f"keypoints for frame {frame_number}; legacy bbox kept.")
                             except Exception as pe:
                                 logging.warning(f"Auto-convert bbox to pose failed for frame {frame_number}: {pe}")
 
                         if ann_data.objects:
-                            database.save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
-                            frame_data = database.get_frame_annotations(video_uuid, frame_number)
+                            _res = database.save_frame_annotations(
+                                video_uuid, frame_number, ann_data.to_json(),
+                                expected_version=meta.get('version'))
+                            if isinstance(_res, dict) and _res.get('success') is False:
+                                logging.warning(
+                                    f"Auto-convert bbox to pose save failed for "
+                                    f"frame {frame_number}: {_res}")
+                            else:
+                                frame_data = database.get_frame_annotations(video_uuid, frame_number)
+                                meta = database.get_frame_annotations_meta(video_uuid, frame_number)
                 except Exception as e:
                     logging.warning(f"On-the-fly bbox to pose conversion error: {e}")
 
@@ -1995,6 +2112,19 @@ def api_annotations_z_order():
 
 @app.route('/api/interpolateBboxes', methods=['POST'])
 def interpolate_bboxes():
+    """Manual keyframe interpolation for one object.
+
+    Endpoints may be plain ``{x1, y1, x2, y2, label}`` boxes or full
+    annotation objects (polygon/obb/ellipse/cuboid/keypoint/...); when
+    the payload is a plain box but the stored endpoint object is a
+    richer shape at the same place, the stored shape is interpolated
+    instead of degrading to bbox.  All geometry goes through
+    ``interpolation.interpolate_object`` and every degradation is
+    returned in ``warnings``."""
+    from interpolation import (
+        aggregate_warnings, coerce_object_dict, interpolate_object,
+        merge_response_warnings, MAX_TRACK_GAP, MAX_MANUAL_GAP,
+    )
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
@@ -2005,25 +2135,76 @@ def interpolate_bboxes():
 
     if not all([video_uuid, object_id, start_frame_data, end_frame_data]):
         return jsonify({'success': False, 'message': 'Missing required data.'}), 400
+    if not isinstance(start_frame_data, dict) or not isinstance(end_frame_data, dict):
+        return jsonify({'success': False, 'message': 'Invalid start_frame or end_frame.'}), 400
 
     try:
+        if isinstance(start_frame_data.get('frame_number'), bool) or \
+                isinstance(end_frame_data.get('frame_number'), bool):
+            raise ValueError('bool')
         start_frame_num = int(start_frame_data['frame_number'])
         end_frame_num = int(end_frame_data['frame_number'])
     except (TypeError, ValueError, KeyError):
         return jsonify({'success': False, 'message': 'Invalid start_frame or end_frame.'}), 400
-    try:
-        start_bbox = start_frame_data['bbox']
-        end_bbox = end_frame_data['bbox']
-        label = start_bbox['label']
-        float(start_bbox['x1']); float(start_bbox['y1']); float(start_bbox['x2']); float(start_bbox['y2'])
-        float(end_bbox['x1']); float(end_bbox['y1']); float(end_bbox['x2']); float(end_bbox['y2'])
-    except (TypeError, ValueError, KeyError):
-        return jsonify({'success': False, 'message': 'Invalid bbox coordinates in start_frame or end_frame.'}), 400
-    try:
 
-        if start_frame_num >= end_frame_num:
+    warnings = []
+
+    def _endpoint(frame_data, frame_num):
+        raw = frame_data.get('object')
+        if raw is None:
+            raw = frame_data.get('bbox')
+        if not isinstance(raw, dict):
+            return None
+        for key in ('x1', 'y1', 'x2', 'y2'):
+            if key in raw and (isinstance(raw[key], bool) or
+                               not isinstance(raw[key], (int, float)) or
+                               not math.isfinite(float(raw[key]))):
+                return None
+        bbox = raw.get('bbox')
+        if bbox is not None:
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or \
+                    any(isinstance(v, bool) or not isinstance(v, (int, float))
+                        or not math.isfinite(float(v)) for v in bbox):
+                return None
+        obj = coerce_object_dict(raw, default_id=object_id)
+        if obj is None:
+            return None
+        rich_keys = ('points', 'polygon', 'keypoints', 'ellipse',
+                     'cuboid', 'obb', 'holes')
+        if obj.get('type') == 'bbox' and not any(
+                obj.get(k) for k in rich_keys):
+            # Plain-box payload: enrich from the stored endpoint object
+            # when it is a richer shape at (approximately) this box, so
+            # manual interpolation preserves the real geometry.
+            stored, parse_warning = _stored_frame_object(
+                video_uuid, frame_num, object_id)
+            if parse_warning:
+                warnings.append(parse_warning)
+            if stored and stored.get('type') not in (None, 'bbox'):
+                stored_bbox = _safe_stored_bbox(stored)
+                payload_bbox = obj.get('bbox')
+                if stored_bbox is None or payload_bbox is None or all(
+                        abs(float(stored_bbox[i]) - float(payload_bbox[i])) <= 2.0
+                        for i in range(4)):
+                    if obj.get('label') and not stored.get('label'):
+                        stored['label'] = obj['label']
+                    return stored
+        return obj
+
+    start_obj = _endpoint(start_frame_data, start_frame_num)
+    end_obj = _endpoint(end_frame_data, end_frame_num)
+    if start_obj is None or end_obj is None:
+        return jsonify({'success': False, 'message': 'Invalid bbox coordinates in start_frame or end_frame.'}), 400
+    if not str(start_obj.get('label') or '').strip() or \
+            not str(end_obj.get('label') or '').strip():
+        return jsonify({'success': False, 'message': 'Invalid bbox coordinates in start_frame or end_frame.'}), 400
+    if not _object_has_geometry(start_obj) or not _object_has_geometry(end_obj):
+        return jsonify({'success': False, 'message': 'Invalid bbox coordinates in start_frame or end_frame.'}), 400
+
+    try:
+        if start_frame_num > end_frame_num:
             start_frame_num, end_frame_num = end_frame_num, start_frame_num
-            start_bbox, end_bbox = end_bbox, start_bbox
+            start_obj, end_obj = end_obj, start_obj
 
         total_steps = end_frame_num - start_frame_num
         if total_steps <= 1:
@@ -2031,42 +2212,107 @@ def interpolate_bboxes():
                 _require_version_info(data)
             except ValueError as exc:
                 return jsonify({'success': False, 'message': str(exc)}), 400
-            return jsonify({'success': True, 'message': 'No frames to interpolate.'})
-        from annotation_model import AnnotationObject
+            response = {'success': True, 'message': 'No frames to interpolate.',
+                        'interpolated_frames': 0}
+            return jsonify(merge_response_warnings(response, warnings))
+        if total_steps > MAX_MANUAL_GAP:
+            return jsonify({'success': False, 'message': (
+                f'Interpolation gap of {total_steps} frames exceeds '
+                f'the manual limit of {MAX_MANUAL_GAP} frames; split '
+                'the range into smaller segments.')}), 400
+        if total_steps > MAX_TRACK_GAP:
+            warnings.append(
+                f'Object {object_id}: keyframe gap is {total_steps} frames '
+                f'(track-gap limit {MAX_TRACK_GAP}); interpolating anyway '
+                'because the range was requested explicitly.')
+        # Shape-fidelity guard: a plain-box payload must never overwrite
+        # a stored non-bbox object of the same id.  When both endpoints
+        # resolve to the same richer type (stored-shape enrichment or a
+        # full-object payload) the shared core preserves that shape and
+        # this is allowed; otherwise refuse and point at track-gap.
+        def _plain_box_payload(frame_data):
+            raw = frame_data.get('object')
+            if raw is None:
+                raw = frame_data.get('bbox')
+            if not isinstance(raw, dict):
+                return False
+            if raw.get('type') not in (None, 'bbox'):
+                return False
+            rich_keys = ('points', 'polygon', 'keypoints', 'ellipse',
+                         'cuboid', 'obb', 'holes')
+            return not any(raw.get(k) for k in rich_keys)
+        _same_rich_type = (
+            start_obj.get('type') == end_obj.get('type')
+            and start_obj.get('type') not in (None, 'bbox'))
+        if not _same_rich_type and (
+                _plain_box_payload(start_frame_data)
+                or _plain_box_payload(end_frame_data)):
+            for _fn in range(start_frame_num, end_frame_num + 1):
+                _ann = database.get_frame_annotations(video_uuid, _fn)
+                if not _ann:
+                    continue
+                _existing = next(
+                    (o for o in AnnotationData.from_dict(_ann).objects
+                     if o.id == object_id), None)
+                if _existing is not None and _existing.type != 'bbox':
+                    return jsonify({
+                        'success': False,
+                        'message': (f"Object {object_id} is a '{_existing.type}', not a bbox; "
+                                    "use track-gap interpolation so its shape is preserved.")
+                    }), 400
         user = get_current_user()
         username = user.get('username') if user else 'anonymous'
         updates = []
         for i in range(1, total_steps):
             current_frame_num = start_frame_num + i
             try:
-                exp_ver = _resolve_frame_expected_version(data, video_uuid, current_frame_num)
+                exp_ver = _resolve_frame_expected_version(
+                    data, video_uuid, current_frame_num)
             except ValueError as exc:
                 return jsonify({'success': False, 'message': str(exc)}), 400
-            t = i / float(total_steps)
-            interp_x1 = int(start_bbox['x1'] + (end_bbox['x1'] - start_bbox['x1']) * t)
-            interp_y1 = int(start_bbox['y1'] + (end_bbox['y1'] - start_bbox['y1']) * t)
-            interp_x2 = int(start_bbox['x2'] + (end_bbox['x2'] - start_bbox['x2']) * t)
-            interp_y2 = int(start_bbox['y2'] + (end_bbox['y2'] - start_bbox['y2']) * t)
+            result, step_warnings = interpolate_object(
+                start_obj, end_obj, i / float(total_steps))
+            warnings.extend(step_warnings)
+            if result is None:
+                continue
+            result['id'] = object_id
+            new_obj = AnnotationObject.from_dict(result)
 
-            def _mut(curr_data, _x1=interp_x1, _y1=interp_y1, _x2=interp_x2, _y2=interp_y2):
-                curr_data.objects = [o for o in curr_data.objects if o.id != object_id]
-                curr_data.objects.append(AnnotationObject(
-                    id=object_id,
-                    type='bbox',
-                    label=label,
-                    bbox=[_x1, _y1, _x2, _y2]
-                ))
+            def _mut(curr_data, _new_obj=new_obj):
+                curr_data.objects = [o for o in curr_data.objects
+                                     if o.id != object_id]
+                curr_data.objects.append(_new_obj)
                 return curr_data
 
             updates.append((video_uuid, current_frame_num, exp_ver, _mut))
 
+        if not updates:
+            try:
+                _require_version_info(data)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
+            response = {'success': True,
+                        'message': 'Interpolated 0 frames successfully.',
+                        'interpolated_frames': 0}
+            return jsonify(merge_response_warnings(
+                response, aggregate_warnings(warnings)))
+
         is_admin = bool(user and user.get('role') == 'admin')
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
-            code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
+            code = 409 if batch_res.get('conflict') else (
+                404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
 
-        return jsonify({'success': True, 'message': f'Interpolated {total_steps - 1} frames successfully.', **_warning_fields(batch_res)})
+        interpolated = batch_res.get('updated_count', 0)
+        response = {'success': True,
+                    'message': f'Interpolated {interpolated} frames successfully.',
+                    'interpolated_frames': interpolated,
+                    **_warning_fields(batch_res)}
+        return jsonify(merge_response_warnings(
+            response, aggregate_warnings(warnings)))
 
     except Exception as e:
         logging.error(f"Interpolation failed: {e}", exc_info=True)
@@ -2075,9 +2321,16 @@ def interpolate_bboxes():
 
 @app.route('/api/interpolatePoseKeypoints', methods=['POST'])
 def interpolate_pose_keypoints():
-    """
-    对跨帧关键点姿态进行线性插值 (Linear Interpolation for Pose Keypoints across frames)
-    """
+    """Linear interpolation for pose keypoints across frames.
+
+    Keypoints are matched by name through the shared interpolation
+    core: keypoints present on only one keyframe grow/shrink from the
+    pose centroid (never dropped, never frozen), object metadata is
+    inherited, and every degradation is returned in ``warnings``."""
+    from interpolation import (
+        aggregate_warnings, interpolate_object, merge_response_warnings,
+        pair_pose_objects, MAX_TRACK_GAP, MAX_MANUAL_GAP,
+    )
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
@@ -2098,7 +2351,7 @@ def interpolate_pose_keypoints():
         return jsonify({'success': False, 'message': 'Invalid start_frame_number or end_frame_number.'}), 400
 
     try:
-        if start_frame_num >= end_frame_num:
+        if start_frame_num > end_frame_num:
             start_frame_num, end_frame_num = end_frame_num, start_frame_num
 
         total_steps = end_frame_num - start_frame_num
@@ -2107,40 +2360,45 @@ def interpolate_pose_keypoints():
                 _require_version_info(data)
             except ValueError as exc:
                 return jsonify({'success': False, 'message': str(exc)}), 400
-            return jsonify({'success': True, 'message': 'No intermediate frames require interpolation'})
+            return jsonify({'success': True, 'message': 'No intermediate frames require interpolation', 'interpolated_frames': 0})
 
-        start_ann_dict = database.get_frame_annotations(video_uuid, start_frame_num)
-        end_ann_dict = database.get_frame_annotations(video_uuid, end_frame_num)
+        start_objects, start_error = _frame_object_dicts(
+            video_uuid, start_frame_num)
+        end_objects, end_error = _frame_object_dicts(
+            video_uuid, end_frame_num)
+        if start_error or end_error:
+            return jsonify({'success': False,
+                            'message': start_error or end_error}), 400
 
-        if not start_ann_dict or not end_ann_dict:
-            return jsonify({'success': False, 'message': 'Start or end frame is missing pose data'}), 400
-
-        from annotation_model import AnnotationData, AnnotationObject
-        start_data = AnnotationData.from_dict(start_ann_dict)
-        end_data = AnnotationData.from_dict(end_ann_dict)
-
-        start_objs = [o for o in start_data.objects if o.type == 'keypoint']
-        end_objs = [o for o in end_data.objects if o.type == 'keypoint']
-
-        if not start_objs or not end_objs:
-            return jsonify({'success': False, 'message': 'No keypoint pose objects found in start or end frame'}), 400
-
-        pairs = []
+        warnings = []
         if object_id:
-            s_match = next((o for o in start_objs if o.id == object_id), None)
-            e_match = next((o for o in end_objs if o.id == object_id), None)
-            if s_match and e_match:
-                pairs.append((s_match, e_match))
+            pairs, pair_warnings = pair_pose_objects(
+                start_objects, end_objects, object_id)
+            warnings.extend(pair_warnings)
+            if not pairs:
+                return jsonify({'success': False, 'message': 'Failed to match pose objects with the same name or ID across frames'}), 400
         else:
-            for s_o in start_objs:
-                e_match = next((o for o in end_objs if o.id == s_o.id), None)
-                if not e_match:
-                    e_match = next((o for o in end_objs if o.label == s_o.label), None)
-                if e_match:
-                    pairs.append((s_o, e_match))
+            start_poses = [o for o in start_objects
+                           if o.get('type') == 'keypoint']
+            end_poses = [o for o in end_objects
+                         if o.get('type') == 'keypoint']
+            if not start_poses or not end_poses:
+                return jsonify({'success': False, 'message': 'No keypoint pose objects found in start or end frame'}), 400
+            pairs, pair_warnings = pair_pose_objects(start_poses, end_poses)
+            warnings.extend(pair_warnings)
+            if not pairs:
+                return jsonify({'success': False, 'message': 'Failed to match pose objects with the same name or ID across frames'}), 400
 
-        if not pairs:
-            return jsonify({'success': False, 'message': 'Failed to match pose objects with the same name or ID across frames'}), 400
+        if total_steps > MAX_MANUAL_GAP:
+            return jsonify({'success': False, 'message': (
+                f'Pose interpolation gap of {total_steps} frames '
+                f'exceeds the manual limit of {MAX_MANUAL_GAP} '
+                'frames; split the range into smaller segments.')}), 400
+        if total_steps > MAX_TRACK_GAP:
+            warnings.append(
+                f'Pose keyframe gap is {total_steps} frames (track-gap '
+                f'limit {MAX_TRACK_GAP}); interpolating anyway because '
+                'the range was requested explicitly.')
 
         user = get_current_user()
         username = user.get('username') if user else 'anonymous'
@@ -2148,81 +2406,65 @@ def interpolate_pose_keypoints():
         for i in range(1, total_steps):
             curr_frame_num = start_frame_num + i
             try:
-                exp_ver = _resolve_frame_expected_version(data, video_uuid, curr_frame_num)
+                exp_ver = _resolve_frame_expected_version(
+                    data, video_uuid, curr_frame_num)
             except ValueError as exc:
                 return jsonify({'success': False, 'message': str(exc)}), 400
             alpha = i / float(total_steps)
             new_objs = []
-            for s_obj, e_obj in pairs:
-                target_id = s_obj.id
-                interp_bbox = None
-                if s_obj.bbox and e_obj.bbox and len(s_obj.bbox) == 4 and len(e_obj.bbox) == 4:
-                    bx1 = float(s_obj.bbox[0]) + (float(e_obj.bbox[0]) - float(s_obj.bbox[0])) * alpha
-                    by1 = float(s_obj.bbox[1]) + (float(e_obj.bbox[1]) - float(s_obj.bbox[1])) * alpha
-                    bx2 = float(s_obj.bbox[2]) + (float(e_obj.bbox[2]) - float(s_obj.bbox[2])) * alpha
-                    by2 = float(s_obj.bbox[3]) + (float(e_obj.bbox[3]) - float(s_obj.bbox[3])) * alpha
-                    interp_bbox = [round(bx1, 2), round(by1, 2), round(bx2, 2), round(by2, 2)]
-
-                s_kps = s_obj.keypoints or []
-                e_kps = e_obj.keypoints or []
-                e_kp_map = {k.get('name', f"pt_{idx}"): k for idx, k in enumerate(e_kps)}
-
-                interp_kps = []
-                for idx, skp in enumerate(s_kps):
-                    kp_name = skp.get('name', f"pt_{idx}")
-                    ekp = e_kp_map.get(kp_name)
-                    if not ekp and idx < len(e_kps):
-                        ekp = e_kps[idx]
-
-                    if ekp:
-                        kx = float(skp.get('x', 0)) + (float(ekp.get('x', 0)) - float(skp.get('x', 0))) * alpha
-                        ky = float(skp.get('y', 0)) + (float(ekp.get('y', 0)) - float(skp.get('y', 0))) * alpha
-                        sv = int(skp.get('v', 2))
-                        ev = int(ekp.get('v', 2))
-                        if sv == 2 and ev == 2:
-                            kv = 2
-                        elif sv == 0 and ev == 0:
-                            kv = 0
-                        else:
-                            kv = 1 if (sv == 1 or ev == 1) else (2 if alpha < 0.5 else int(ev))
-
-                        interp_kps.append({
-                            'name': kp_name,
-                            'x': round(kx, 2),
-                            'y': round(ky, 2),
-                            'v': kv
-                        })
-                    else:
-                        interp_kps.append(skp)
-
-                new_objs.append(AnnotationObject(
-                    id=target_id,
-                    type='keypoint',
-                    label=s_obj.label,
-                    bbox=interp_bbox,
-                    keypoints=interp_kps
-                ))
+            for start_obj, end_obj in pairs:
+                result, step_warnings = interpolate_object(
+                    start_obj, end_obj, alpha)
+                warnings.extend(step_warnings)
+                if result is None:
+                    continue
+                result['id'] = start_obj.get('id') or end_obj.get('id')
+                new_objs.append(AnnotationObject.from_dict(result))
+            if not new_objs:
+                continue
 
             def _mut_pose(curr_data, _new_objs=new_objs):
                 ids = {o.id for o in _new_objs}
-                curr_data.objects = [o for o in curr_data.objects if o.id not in ids]
+                curr_data.objects = [o for o in curr_data.objects
+                                     if o.id not in ids]
                 curr_data.objects.extend(_new_objs)
                 return curr_data
 
             updates.append((video_uuid, curr_frame_num, exp_ver, _mut_pose))
 
+        if not updates:
+            try:
+                _require_version_info(data)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
+            response = {
+                'success': True,
+                'message': 'Successfully interpolated keypoints for '
+                           f'{len(pairs)} pose object(s) across 0 frame(s) '
+                           f'between frame {start_frame_num} and {end_frame_num}!',
+                'interpolated_frames': 0,
+            }
+            return jsonify(merge_response_warnings(
+                response, aggregate_warnings(warnings)))
+
         is_admin = bool(user and user.get('role') == 'admin')
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
-            code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
+            code = 409 if batch_res.get('conflict') else (
+                404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
         interpolated_count = batch_res.get('updated_count', 0)
 
-        return jsonify({
+        response = {
             'success': True,
             'message': f'Successfully interpolated keypoints for {len(pairs)} pose object(s) across {interpolated_count} frame(s) between frame {start_frame_num} and {end_frame_num}!',
+            'interpolated_frames': interpolated_count,
             **_warning_fields(batch_res),
-        })
+        }
+        return jsonify(merge_response_warnings(
+            response, aggregate_warnings(warnings)))
 
     except Exception as e:
         logging.error(f"Pose keypoints interpolation failed: {e}", exc_info=True)
@@ -2231,10 +2473,14 @@ def interpolate_pose_keypoints():
 
 @app.route('/api/interpolateTrackGaps', methods=['POST'])
 def interpolate_track_gaps():
-    """
-    CVAT benchmark: Batch interpolate bounding box track positions across all
-    intermediate unannotated frames between keyframes for an object track.
-    """
+    """CVAT-style track-gap filling between keyframes.
+
+    Planning (keyframe collection, gap limits, per-object geometry) is
+    shared with the agent tool via
+    ``interpolation.plan_track_gap_updates``; parse failures, over-long
+    gaps, mask/tag skips and every geometry degradation are returned
+    in ``warnings`` instead of being silently dropped."""
+    from interpolation import merge_response_warnings, plan_track_gap_updates
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         if (request.get_data(cache=True) or b'').strip():
@@ -2249,7 +2495,6 @@ def interpolate_track_gaps():
         return jsonify({'success': False, 'message': 'video_uuid is required.'}), 400
 
     try:
-        from annotation_model import AnnotationData, AnnotationObject
         frames = database.get_video_frames(video_uuid)
         if not frames:
             return jsonify({'success': False, 'message': 'No frames found for this video.'}), 404
@@ -2264,143 +2509,70 @@ def interpolate_track_gaps():
                 return jsonify({'success': False, 'message': 'Invalid start_frame or end_frame.'}), 400
             frames = [f for f in frames if min_f <= f['frame_number'] <= max_f]
 
-        track_map = {}
-        for f in frames:
-            fn = f['frame_number']
-            if f.get('annotations_json') and f['annotations_json'].strip():
-                try:
-                    ann = AnnotationData.from_json(f['annotations_json'])
-                    for obj in ann.objects:
-                        b = obj.get_bbox()
-                        if b and len(b) == 4 and obj.id:
-                            if obj.id not in track_map:
-                                track_map[obj.id] = {}
-                            track_map[obj.id][fn] = {
-                                'bbox': b,
-                                'label': obj.label,
-                                'type': obj.type,
-                                'points': obj.points
-                            }
-                except Exception:
-                    pass
-
-            if f.get('bboxes_text'):
-                lines = f['bboxes_text'].strip().split('\n')
-                for line in lines:
-                    parts = line.split(',')
-                    if len(parts) >= 6:
-                        try:
-                            oid = parts[5].strip()
-                            b = [float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])]
-                            lbl = parts[4].strip()
-                            if oid:
-                                if oid not in track_map:
-                                    track_map[oid] = {}
-                                if fn not in track_map[oid]:
-                                    track_map[oid][fn] = {
-                                        'bbox': b,
-                                        'label': lbl,
-                                        'type': 'bbox',
-                                        'points': None
-                                    }
-                        except Exception:
-                            pass
-
-        if object_id:
-            if object_id not in track_map:
-                return jsonify({'success': False, 'message': f'Track object_id {object_id} not found in frames.'}), 404
-            target_tracks = {object_id: track_map[object_id]}
-        else:
-            target_tracks = track_map
+        plan = plan_track_gap_updates(frames, object_id=object_id)
+        if object_id and not plan['found']:
+            return jsonify({'success': False, 'message': f'Track object_id {object_id} not found in frames.'}), 404
 
         user = get_current_user()
         username = user.get('username') if user else 'anonymous'
         updates = []
-        tracks_touched = set()
+        version_cache = {}
+        for curr_fn, oid, result in plan['planned']:
+            if curr_fn not in version_cache:
+                try:
+                    version_cache[curr_fn] = _resolve_frame_expected_version(
+                        data, video_uuid, curr_fn)
+                except ValueError as exc:
+                    return jsonify({'success': False, 'message': str(exc)}), 400
+            new_obj = AnnotationObject.from_dict(result)
 
-        for oid, keyframes_dict in target_tracks.items():
-            sorted_fns = sorted(keyframes_dict.keys())
-            if len(sorted_fns) < 2:
-                continue
+            def _mut_track(curr_data, _oid=oid, _new_obj=new_obj):
+                curr_data.objects = [o for o in curr_data.objects
+                                     if o.id != _oid]
+                curr_data.objects.append(_new_obj)
+                return curr_data
 
-            for i in range(len(sorted_fns) - 1):
-                f1 = sorted_fns[i]
-                f2 = sorted_fns[i + 1]
-                gap = f2 - f1
-                if gap <= 1 or gap > 200:
-                    continue
-
-                kf1 = keyframes_dict[f1]
-                kf2 = keyframes_dict[f2]
-                b1, l1 = kf1['bbox'], kf1['label']
-                b2, l2 = kf2['bbox'], kf2['label']
-                is_polygon = (kf1.get('type') == 'polygon')
-
-                for step in range(1, gap):
-                    curr_fn = f1 + step
-                    try:
-                        exp_ver = _resolve_frame_expected_version(data, video_uuid, curr_fn)
-                    except ValueError as exc:
-                        return jsonify({'success': False, 'message': str(exc)}), 400
-                    t = step / float(gap)
-                    ix1 = int(round(b1[0] + (b2[0] - b1[0]) * t))
-                    iy1 = int(round(b1[1] + (b2[1] - b1[1]) * t))
-                    ix2 = int(round(b1[2] + (b2[2] - b1[2]) * t))
-                    iy2 = int(round(b1[3] + (b2[3] - b1[3]) * t))
-
-                    if is_polygon:
-                        pts1 = kf1.get('points')
-                        pts2 = kf2.get('points')
-                        if pts1 and pts2 and len(pts1) == len(pts2) and len(pts1) >= 3:
-                            interp_poly = [[round(p1[0] + (p2[0] - p1[0]) * t, 2), round(p1[1] + (p2[1] - p1[1]) * t, 2)] for p1, p2 in zip(pts1, pts2)]
-                        else:
-                            from annotation_model import bbox_to_polygon
-                            interp_poly = bbox_to_polygon([ix1, iy1, ix2, iy2])
-                        new_obj = AnnotationObject(
-                            id=oid, type='polygon', label=l1, points=interp_poly, polygon=interp_poly
-                        )
-                    else:
-                        new_obj = AnnotationObject(
-                            id=oid, type='bbox', label=l1, bbox=[ix1, iy1, ix2, iy2]
-                        )
-
-                    def _mut_track(curr_data, _oid=oid, _new_obj=new_obj):
-                        curr_data.objects = [o for o in curr_data.objects if o.id != _oid]
-                        curr_data.objects.append(_new_obj)
-                        return curr_data
-
-                    updates.append((video_uuid, curr_fn, exp_ver, _mut_track))
-                    tracks_touched.add(oid)
+            updates.append((video_uuid, curr_fn, version_cache[curr_fn],
+                            _mut_track))
 
         if not updates:
             try:
                 _require_version_info(data)
             except ValueError as exc:
                 return jsonify({'success': False, 'message': str(exc)}), 400
-            return jsonify({
+            skipped_tracks = plan.get('skipped_gaps', 0)
+            response = {
                 'success': True,
-                'message': 'Interpolated 0 frame(s) across 0 track(s).',
+                'message': (f'Interpolated 0 frame(s) across 0 track(s); '
+                            f'{skipped_tracks} gap(s) skipped '
+                            '(unsupported/type mismatch).'),
                 'interpolated_frames_count': 0,
-                'tracks_count': 0
-            })
+                'tracks_count': 0,
+                'skipped_tracks': skipped_tracks,
+            }
+            return jsonify(merge_response_warnings(response, plan['warnings']))
 
-        user = get_current_user()
         is_admin = bool(user and user.get('role') == 'admin')
-        username = user.get('username') if user else 'anonymous'
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get('success'):
-            code = 409 if batch_res.get('conflict') else (404 if batch_res.get('not_found') else 400)
+            code = 409 if batch_res.get('conflict') else (
+                404 if batch_res.get('not_found') else 400)
             return jsonify(batch_res), code
         total_interpolated = batch_res.get('updated_count', 0)
-        tracks_interpolated = len(tracks_touched)
+        tracks_interpolated = len(plan['tracks_touched'])
+        skipped_tracks = plan.get('skipped_gaps', 0)
 
-        return jsonify({
+        response = {
             'success': True,
-            'message': f'Interpolated {total_interpolated} frame(s) across {tracks_interpolated} track(s).',
+            'message': f'Interpolated {total_interpolated} frame(s) across {tracks_interpolated} track(s); {skipped_tracks} gap(s) skipped (unsupported/type mismatch).',
             'interpolated_frames_count': total_interpolated,
             'tracks_count': tracks_interpolated,
+            'skipped_tracks': skipped_tracks,
             **_warning_fields(batch_res),
-        })
+        }
+        return jsonify(merge_response_warnings(response, plan['warnings']))
 
     except Exception as e:
         logging.error(f"Track interpolation failed: {e}", exc_info=True)
@@ -2518,6 +2690,11 @@ def api_convert_annotation_shape():
     except (TypeError, ValueError):
         return jsonify({'success': False, 'message': 'Invalid frame_number.'}), 400
 
+    _atype = database.get_video_annotation_type(video_uuid)
+    if _atype not in ('detection', 'segmentation', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"Shape conversion requires a detection, segmentation or mixed "
+            f"project; this project is '{_atype}'.")}), 400
     try:
         from annotation_model import AnnotationData, AnnotationObject, bbox_to_polygon, polygon_to_bbox
         try:
@@ -2569,6 +2746,11 @@ def api_convert_annotation_shape():
                 target_obj.points = poly
                 target_obj.polygon = poly
                 target_obj.bbox = None
+                target_obj.holes = []
+                target_obj.obb = None
+                target_obj.ellipse = None
+                target_obj.cuboid = None
+                target_obj.keypoints = None
             else:
                 return jsonify({'success': False, 'message': 'Object is not a bounding box or already a polygon.'}), 400
         elif target_shape == 'bbox':
@@ -2581,6 +2763,10 @@ def api_convert_annotation_shape():
                 target_obj.points = None
                 target_obj.polygon = None
                 target_obj.holes = []
+                target_obj.obb = None
+                target_obj.ellipse = None
+                target_obj.cuboid = None
+                target_obj.keypoints = None
             else:
                 return jsonify({'success': False, 'message': 'Object is not a polygon or already a bbox.'}), 400
         else:
@@ -2943,6 +3129,9 @@ def sam_predict():
         if ann_type == 'obb' or (ann_type == 'mixed' and target_type == 'obb'):
             from obb_engine import predict_obb_from_point
             obb = predict_obb_from_point(image_path, coords_tuple)
+            if obb and not is_valid_obb_dict(obb):
+                return jsonify({'success': False, 'skipped_degenerate': 1,
+                                'message': 'Degenerate OBB prediction discarded.'})
             if obb:
                 xs = [pt[0] for pt in obb['corners']]
                 ys = [pt[1] for pt in obb['corners']]
@@ -2970,7 +3159,9 @@ def sam_predict():
                 'success': True,
                 'bbox': bbox,
                 'polygon': bbox.get('polygon', []),
-                'holes': bbox.get('holes', [])
+                'holes': bbox.get('holes', []),
+                'polygon_source': bbox.get('polygon_source'),
+                'score': bbox.get('score')
             })
         else:
             return jsonify({'success': False, 'message': 'No object found at the specified point.'})
@@ -3005,7 +3196,8 @@ def sam3_text_predict():
 
     try:
         results = sam3_query_frame(video_uuid, int(frame_number), text_prompt=text_prompt, confidence=confidence)
-        return jsonify({'success': True, 'results': results})
+        return jsonify({'success': True, 'results': results,
+                        'skipped_degenerate': skipped_of(results)})
 
     except Exception as e:
         logging.error(f"SAM 3 Text prediction failed: {e}", exc_info=True)
@@ -3070,7 +3262,8 @@ def interactive_segment_predict_route():
             video_uuid, frame_number, positive_prompt_box,
             negative_prompt_boxes=negative_prompt_boxes, use_color=use_color
         )
-        return jsonify({'success': True, 'results': results})
+        return jsonify({'success': True, 'results': results,
+                        'skipped_degenerate': skipped_of(results)})
 
     except Exception as e:
         logging.error(f"智能选择预测失败: {e}", exc_info=True)
@@ -3105,7 +3298,8 @@ def predict_from_dataset_route():
 
     try:
         results = ai_models.predict_by_class_text(video_uuid, frame_number, class_name, confidence_threshold)
-        response = {'success': True, 'results': results}
+        response = {'success': True, 'results': results,
+                    'skipped_degenerate': skipped_of(results)}
         if not ai_models.class_has_labeled_examples(class_name):
             response['warning'] = (
                 f"Class '{class_name}' currently has no annotated samples, retrieval relies entirely on SAM3 description text. "
@@ -3197,6 +3391,13 @@ def apply_class_to_videos_route():
             _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
         if class_name not in _v_reg:
             return jsonify({'success': False, 'message': f"Class '{class_name}' is not registered for video '{vu}'."}), 400
+        _ann_type = database.get_video_annotation_type(vu)
+        if _ann_type in ('polyline', 'ellipse', 'cuboid'):
+            return jsonify({
+                'success': False,
+                'message': (f"AI batch apply is not supported for '{_ann_type}' projects yet; "
+                            "no annotations were written.")
+            }), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -3240,6 +3441,13 @@ def apply_pose_class_to_videos_route():
             _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
         if class_name not in _v_reg:
             return jsonify({'success': False, 'message': f"Class '{class_name}' is not registered for video '{vu}'."}), 400
+        _ann_type = database.get_video_annotation_type(vu)
+        if _ann_type not in ('pose', 'mixed'):
+            return jsonify({
+                'success': False,
+                'message': (f"Pose batch apply only supports pose/mixed projects, not '{_ann_type}'; "
+                            "no annotations were written.")
+            }), 400
 
     busy = [vu for vu in video_uuids if background_tasks.active_tasks.get(vu)]
     if busy:
@@ -3511,6 +3719,13 @@ def apply_clip_zero_shot_route():
     if not candidate_classes or not isinstance(candidate_classes, list):
         return jsonify({'success': False, 'message': 'Candidate classes list is required.'}), 400
 
+    for vu in video_uuids:
+        _atype = database.get_video_annotation_type(vu)
+        if _atype not in ('classification', 'mixed'):
+            return jsonify({'success': False, 'message': (
+                f"CLIP zero-shot writes classification tags and requires a "
+                f"classification or mixed project; video '{vu}' is '{_atype}'.")}), 400
+
     try:
         import clip_model
     except Exception as e:
@@ -3523,17 +3738,11 @@ def apply_clip_zero_shot_route():
     for vu in video_uuids:
         frames = database.get_video_frames(vu)
         for f in frames:
-            ann_json = (f.get('annotations_json') or '').strip()
-            has_label = False
-            if ann_json:
-                try:
-                    ann_data = AnnotationData.from_json(ann_json)
-                    if ann_data.classifications or ann_data.objects:
-                        has_label = True
-                except Exception:
-                    pass
-            if not has_label and (f.get('bboxes_text') or '').strip():
-                has_label = True
+            # One labeled definition: aj authoritative, corrupt counts
+            # as labeled and is never overwritten.
+            has_label = database.frame_row_is_labeled(
+                f.get('annotations_json'), f.get('bboxes_text'),
+                f.get('tags'))
 
             f_obj = {'video_uuid': vu, 'frame_number': f['frame_number']}
             all_frames_list.append(f_obj)
@@ -3564,11 +3773,16 @@ def apply_clip_zero_shot_route():
                     top_class = preds[0]['class_name']
                     top_score = preds[0]['score']
 
-                    existing_ann_dict = database.get_frame_annotations(vu, fn)
-                    if existing_ann_dict:
-                        ann_data = AnnotationData.from_dict(existing_ann_dict)
-                    else:
-                        ann_data = AnnotationData()
+                    # Strict/materialized load: legacy text/tags keep
+                    # their shape, corrupt aj fails instead of being
+                    # overwritten, projection lines are not duplicated.
+                    ann_data, _load_err = database.load_frame_ann_data(
+                        vu, fn, database.get_video_annotation_type(vu))
+                    if _load_err:
+                        return jsonify({'success': False, 'message': (
+                            f"CLIP zero-shot skipped corrupt frame "
+                            f"'{vu}'/{fn}: {_load_err}"),
+                            'updated_count': updated_count}), 400
 
                     if top_class not in ann_data.classifications:
                         ann_data.classifications.append(top_class)
@@ -3576,6 +3790,11 @@ def apply_clip_zero_shot_route():
                         zs_res = database.save_frame_annotations(vu, fn, ann_data.to_json(), expected_version=zs_meta.get('version', 1))
                         if isinstance(zs_res, dict) and zs_res.get('conflict'):
                             return jsonify(zs_res), 409
+                        if isinstance(zs_res, dict) and zs_res.get('success') is False:
+                            return jsonify({'success': False, 'message': (
+                                f"CLIP zero-shot save failed for video '{vu}' "
+                                f"frame {fn}: {zs_res.get('message', zs_res)}"),
+                                'updated_count': updated_count}), 400
                         updated_count += 1
                         predictions_summary.append({
                             'video_uuid': vu,
@@ -3716,6 +3935,9 @@ def batch_tag_cluster_images_route():
         fn = item.get('frame_number')
         if not vu or fn is None:
             return jsonify({'success': False, 'message': 'Each target_image requires video_uuid and frame_number.'}), 400
+        # Frame classifications are a cross-type frame attribute
+        # (tags projection), so manual batch tagging is not limited to
+        # classification/mixed projects.
         try:
             fn_int = int(fn)
             exp_ver = _resolve_frame_expected_version(data, vu, fn_int, item=item)
@@ -3982,6 +4204,7 @@ def stream_sam2_tracking(tracker_uuid):
                         "event": "update",
                         "frame_number": frame_num,
                         "bboxes_text": session['results'][frame_num],
+                        "objects": session.get('object_results', {}).get(frame_num, []),
                         "progress": session.get('progress', 0),
                         "total": session.get('total', 0)
                     }
@@ -4000,6 +4223,32 @@ def stream_sam2_tracking(tracker_uuid):
             logging.info(f"SSE stream for tracker {tracker_uuid} is closing.")
 
     return Response(generate_events(), mimetype='text/event-stream')
+
+
+@app.route('/api/tracking/saveResults', methods=['POST'])
+def save_tracking_results_route():
+    """Merge tracked objects into frames without shape downgrade.
+
+    Body: {video_uuid, results: {frame_number: [prediction, ...]},
+           type_by_id: {object_id: original_shape_type}}
+    Same-id objects are replaced; all other objects/classifications on
+    each frame are preserved.  Unsupported/degenerate objects are
+    skipped and counted in the response, never written as bbox text.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'message': 'Invalid JSON payload: expected an object.'}), 400
+    video_uuid = data.get('video_uuid')
+    results = data.get('results')
+    type_by_id = data.get('type_by_id') or {}
+    if not video_uuid or not database.get_video_entity(video_uuid):
+        return jsonify({'success': False, 'message': 'Video not found.'}), 404
+    if not isinstance(results, dict) or not results:
+        return jsonify({'success': False, 'message': 'results (non-empty object) is required.'}), 400
+    if not isinstance(type_by_id, dict):
+        return jsonify({'success': False, 'message': 'type_by_id must be an object.'}), 400
+    stats = background_tasks.save_tracking_results(video_uuid, results, type_by_id)
+    return jsonify({'success': stats['save_failures'] == 0, **stats})
 
 
 @app.route('/stopSam2Tracking', methods=['POST'])
@@ -4026,6 +4275,12 @@ def prepare_to_start_tracking():
     video_uuid = data.get('video_uuid')
     if not video_uuid or not database.get_video_entity(video_uuid):
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
+    _atype = database.get_video_annotation_type(video_uuid)
+    if _atype not in ('detection', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"Legacy OpenCV tracking only produces bounding boxes and "
+            f"requires a detection or mixed project; this project is "
+            f"'{_atype}'. Use SAM2 tracking to preserve shape type.")}), 400
     if background_tasks.active_tasks.get(video_uuid):
         return jsonify(
             {'success': False, 'message': 'Another task (extraction or tracking) is already running for this video.'})
@@ -4061,6 +4316,7 @@ def retrieve_tracked_bboxes():
         return jsonify({
             'success': True, 'tracker_failed': session['status'] in ['FAILED', 'TIMED OUT'],
             'frame_number': session.get('current_frame'), 'bboxes_text': session.get('bboxes_text'),
+            'skipped_degenerate': session.get('skipped_degenerate', 0),
         })
     return jsonify({'success': False, 'tracker_failed': True, 'message': 'Tracking session not found.'}), 404
 
@@ -4090,15 +4346,24 @@ def continue_tracking():
         ct_exp = parse_strict_expected_version(data.get('expected_version'), required=True)
     except ValueError as exc:
         return jsonify({'success': False, 'message': str(exc)}), 400
+    _atype = database.get_video_annotation_type(ct_vu)
+    if _atype not in ('detection', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"Legacy OpenCV tracking only produces bounding boxes and "
+            f"requires a detection or mixed project; this project is "
+            f"'{_atype}'.")}), 400
     ct_res = database.save_frame_bboxes(ct_vu, ct_fn, data.get('bboxes_text'), expected_version=ct_exp)
     if isinstance(ct_res, dict) and ct_res.get('conflict'):
         return jsonify(ct_res), 409
     if isinstance(ct_res, dict) and not ct_res.get('success', False):
         return jsonify(ct_res), 404 if ct_res.get('not_found') else 400
     session['last_client_update'] = time.time()
-    session['bboxes_text'] = data.get('bboxes_text')
+    session['bboxes_text'] = ct_res.get('bboxes_text', '') if isinstance(ct_res, dict) else ''
     session['current_frame'] = ct_fn + 1
-    return jsonify({'success': True, **_warning_fields(ct_res)})
+    return jsonify({'success': True,
+                    'bboxes_text': session['bboxes_text'],
+                    'version': ct_res.get('version') if isinstance(ct_res, dict) else None,
+                    **_warning_fields(ct_res)})
 
 
 @app.route('/stopTracking', methods=['POST'])
@@ -4683,6 +4948,13 @@ def start_pre_annotation():
         return jsonify({'success': False, 'message': 'Video not found.'}), 404
     if video['status'] != 'READY':
         return jsonify({'success': False, 'message': f"Video must be in READY state, but is {video['status']}."}), 400
+    _ann_type = video.get('annotation_type') or 'detection'
+    if _ann_type in ('polyline', 'ellipse', 'cuboid'):
+        return jsonify({
+            'success': False,
+            'message': (f"Local-model pre-annotation is not supported for '{_ann_type}' projects yet; "
+                        "no annotations were written.")
+        }), 400
 
     model = database.get_model_entity(model_uuid)
     if not model:
@@ -5051,6 +5323,11 @@ def gkdt_text_pose_predict_route():
 
     if not video_uuid or frame_number is None or not class_label:
         return jsonify({'success': False, 'message': 'Missing required parameters (video_uuid, frame_number, class_label)'}), 400
+    _atype = database.get_video_annotation_type(video_uuid)
+    if _atype not in ('pose', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"GKDT pose prediction requires a pose or mixed project; "
+            f"this project is '{_atype}'.")}), 400
 
     try:
         import gkdt_tasks
@@ -5087,6 +5364,11 @@ def gkdt_sam_pose_predict_route():
     if not all([video_uuid, frame_number is not None, class_label, point_coords]):
         return jsonify(
             {'success': False, 'message': 'Missing required parameters (video_uuid, frame_number, class_label, point)'}), 400
+    _atype = database.get_video_annotation_type(video_uuid)
+    if _atype not in ('pose', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"GKDT pose prediction requires a pose or mixed project; "
+            f"this project is '{_atype}'.")}), 400
 
     try:
         import gkdt_tasks
@@ -5128,6 +5410,11 @@ def gkdt_sam3_batch_pose_predict_route():
             'success': False,
             'message': 'Missing required parameters (video_uuid, frame_number, class_label)'
         }), 400
+    _atype = database.get_video_annotation_type(video_uuid)
+    if _atype not in ('pose', 'mixed'):
+        return jsonify({'success': False, 'message': (
+            f"GKDT pose prediction requires a pose or mixed project; "
+            f"this project is '{_atype}'.")}), 400
 
     try:
         import gkdt_tasks
@@ -5141,7 +5428,8 @@ def gkdt_sam3_batch_pose_predict_route():
         return jsonify({
             'success': True,
             'pose_objects': pose_objects,
-            'count': len(pose_objects)
+            'count': len(pose_objects),
+            'skipped_degenerate': skipped_of(pose_objects)
         })
 
     except Exception as e:

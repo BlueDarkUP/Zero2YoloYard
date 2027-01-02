@@ -36,7 +36,9 @@
         const base = Array.isArray(schema) ? schema.slice() : window.defaultAttributeSchema.slice();
         const pending = window._pendingSchemaFields[label] || [];
         pending.forEach(p => {
-            if (!base.some(x => x.name === p.name)) base.push(p);
+            const idx = base.findIndex(x => x.name === p.name);
+            if (idx >= 0) base[idx] = p;
+            else base.push(p);
         });
         return base;
     }
@@ -45,6 +47,26 @@
         if (typeof value === 'boolean') return 'checkbox';
         if (typeof value === 'number') return 'number';
         return 'text';
+    }
+
+    const RESERVED_ATTR_NAMES = ['occluded', 'z_order'];
+
+    // Every panel edit is frame-gated like canvas edits: editing the
+    // not-yet-loaded baseline would replay whole-frame and wipe the
+    // server's objects.
+    function guardPanelEdit(actionLabel) {
+        const core = getCore();
+        if (!core) return false;
+        if (typeof core.guardFrameReady === 'function') {
+            return core.guardFrameReady(actionLabel || 'edit attributes');
+        }
+        if (typeof core.isFrameReady === 'function' && !core.isFrameReady()) {
+            if (typeof window.showToast === 'function') {
+                window.showToast('Frame is still loading; wait for it to load before editing attributes.', 3000);
+            }
+            return false;
+        }
+        return true;
     }
 
     function coerce(type, value) {
@@ -69,13 +91,15 @@
         }).fail(function () { if (window.sysAlert) sysAlert('Failed to load attribute schema.', 'warning'); });
     };
 
-    function addFieldRow(container, panelObj, label, name, type, value, options, onRemove) {
+    function addFieldRow(container, panelObj, label, name, type, value, options, onRemove, rowOpts) {
         const group = $('<div class="form-group mb-2"></div>');
         const header = $('<div class="d-flex justify-content-between align-items-center mb-1"></div>');
         const lab = $('<label class="small font-weight-bold text-muted font-monospace mb-0"></label>')
             .text((label || name) + '  [' + (name || '') + ']');
         header.append(lab);
-        const remove = $('<button type="button" class="btn btn-xs btn-link text-danger p-0" title="Remove field">&times;</button>');
+        const remove = $('<button type="button" class="btn btn-xs btn-link text-danger p-0"></button>')
+            .attr('title', (rowOpts && rowOpts.removeTitle) || 'Remove field')
+            .html('&times;');
         remove.on('click', onRemove);
         header.append(remove);
         group.append(header);
@@ -103,10 +127,18 @@
             group.append(input);
         }
         input.attr('data-attr-field', name);
+        if (rowOpts && rowOpts.readOnly) {
+            input.prop('disabled', true)
+                .attr('title', 'Read-only field (mutable: false in the class schema)');
+        }
         input.on('change', function () {
             const core = getCore();
             const obj = resolvePanelObject(panelObj);
             if (!obj) return;
+            if (!guardPanelEdit('edit attributes')) {
+                window.renderAttributePanel(obj);
+                return;
+            }
             const parsed = coerce(type, type === 'checkbox' ? this.checked : input.val());
             obj.attributes = obj.attributes || {};
             obj.attributes[name] = parsed;
@@ -179,6 +211,10 @@
             const core = getCore(); if (!core) return;
             const target = resolvePanelObject(obj);
             if (!target) return;
+            if (!guardPanelEdit('edit attributes')) {
+                window.renderAttributePanel(target);
+                return;
+            }
             target.occluded = this.checked;
             core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
         });
@@ -189,8 +225,29 @@
             const core = getCore(); if (!core) return;
             const target = resolvePanelObject(obj);
             if (!target) return;
-            const value = parseInt(this.value);
+            if (!guardPanelEdit('edit attributes')) {
+                window.renderAttributePanel(target);
+                return;
+            }
+            const value = parseInt(this.value, 10);
             target.z_order = Number.isFinite(value) ? value : 0;
+            // No two objects share a layer: objects that held the
+            // requested z (or a cascade target) shift up by one.
+            const objects = (core.annotations && core.annotations.objects) || [];
+            const taken = new Map();
+            objects.forEach(o => {
+                if (o !== target) {
+                    const z = Number(o.z_order);
+                    taken.set(Number.isFinite(z) ? z : 0, o);
+                }
+            });
+            let z = target.z_order;
+            while (taken.has(z)) {
+                const other = taken.get(z);
+                taken.delete(z);
+                z += 1;
+                other.z_order = z;
+            }
             core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
         });
 
@@ -218,17 +275,34 @@
         schema.forEach(spec => {
             const name = spec.name;
             if (!name) return;
-            const value = Object.prototype.hasOwnProperty.call(current, name)
-                ? current[name] : spec.default_value;
-            addFieldRow(fields, obj, spec.label || name, name, spec.input_type || 'text', value,
+            const hasValue = Object.prototype.hasOwnProperty.call(current, name);
+            const value = hasValue ? current[name] : spec.default_value;
+            const isPending = (window._pendingSchemaFields[obj.label] || [])
+                .some(p => p.name === name);
+            addFieldRow(fields, obj,
+                (spec.label || name) + (hasValue ? '' : ' (default)'),
+                name, spec.input_type || 'text', value,
                 spec.values || [], function () {
                     const core = getCore(); const target = resolvePanelObject(obj);
                     if (!target) return;
+                    if (!guardPanelEdit('edit attributes')) return;
                     target.attributes = target.attributes || {};
                     delete target.attributes[name];
-                    const list = window._pendingSchemaFields[target.label] || [];
-                    window._pendingSchemaFields[target.label] = list.filter(p => p.name !== name);
+                    if (isPending) {
+                        // Unsaved field definition: removing drops it.
+                        const list = window._pendingSchemaFields[target.label] || [];
+                        window._pendingSchemaFields[target.label] =
+                            list.filter(p => p.name !== name);
+                    }
+                    // A saved schema field stays defined for the class;
+                    // this only clears this object's value back to the
+                    // schema default (it is not stored until edited).
                     core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
+                }, {
+                    readOnly: spec.mutable === false,
+                    removeTitle: isPending
+                        ? 'Remove unsaved field'
+                        : 'Clear value (field stays in the class schema)'
                 });
         });
         // Preserve attributes that came from importers but are not in the schema yet.
@@ -237,6 +311,7 @@
             addFieldRow(fields, obj, name, name, inferType(current[name]), current[name], [], function () {
                 const core = getCore(); const target = resolvePanelObject(obj);
                 if (!target) return;
+                if (!guardPanelEdit('edit attributes')) return;
                 target.attributes = target.attributes || {};
                 delete target.attributes[name];
                 core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
@@ -247,20 +322,62 @@
                 .text('No custom fields for this class yet. Use ADD below.'));
         }
 
-        $('#attribute-add-field').off('click').on('click', function () {
+        $('#attribute-add-field').off('click').on('click', async function () {
             const core = getCore(); const target = resolvePanelObject(obj);
             if (!target) return;
+            if (!guardPanelEdit('edit attributes')) return;
             const name = ($('#attribute-new-name').val() || '').trim();
             const type = $('#attribute-new-type').val() || 'text';
             let raw = $('#attribute-new-value').val() || '';
             if (!name) { if (typeof window.showToast === 'function') window.showToast('Enter an attribute name first.', 1800); return; }
+            if (RESERVED_ATTR_NAMES.includes(name)) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast('"' + name + '" is a built-in field above; pick another attribute name.', 3000);
+                }
+                return;
+            }
             const values = type === 'select' || type === 'radio' ? String(raw).split(',').map(v => v.trim()).filter(Boolean) : [];
-            const defaultValue = type === 'checkbox' ? false : (type === 'number' ? (parseFloat(raw) || 0) : (values[0] || raw));
+            if ((type === 'select' || type === 'radio') && !values.length) {
+                if (typeof window.showToast === 'function') window.showToast('Enter comma-separated options for a ' + type + ' field.', 2600);
+                return;
+            }
+            let defaultValue;
+            if (type === 'checkbox') {
+                defaultValue = ['1', 'true', 'yes', 'on'].includes(String(raw).trim().toLowerCase());
+            } else if (type === 'number') {
+                defaultValue = String(raw).trim() === '' ? 0 : Number(raw);
+                if (!Number.isFinite(defaultValue)) {
+                    if (typeof window.showToast === 'function') window.showToast('Default value must be a number for a number field.', 2600);
+                    return;
+                }
+            } else {
+                defaultValue = values.length ? values[0] : raw;
+            }
             target.attributes = target.attributes || {};
+            const schemaHas = getSchema(target.label).some(x => x.name === name);
+            const valueHas = Object.prototype.hasOwnProperty.call(target.attributes, name);
+            if (schemaHas || valueHas) {
+                if (typeof window.z2yConfirm !== 'function' ||
+                    !(await window.z2yConfirm(
+                        'Attribute "' + name + '" already exists' +
+                        (valueHas ? ' with value "' + String(target.attributes[name]) + '"' : ' in the class schema') +
+                        '. Overwrite it?'))) {
+                    return;
+                }
+                // Confirming may have taken time: re-resolve and re-guard.
+                const fresh = resolvePanelObject(obj);
+                if (!fresh || !guardPanelEdit('edit attributes')) return;
+            }
             target.attributes[name] = defaultValue;
             const pending = window._pendingSchemaFields[target.label] = window._pendingSchemaFields[target.label] || [];
-            if (!pending.some(p => p.name === name)) {
-                pending.push({ name: name, label: name, input_type: type, default_value: defaultValue, values: values, mutable: true });
+            const spec = { name: name, label: name, input_type: type, default_value: defaultValue, values: values, mutable: true };
+            const pendingIdx = pending.findIndex(p => p.name === name);
+            if (pendingIdx >= 0) pending[pendingIdx] = spec;
+            else if (!schemaHas) pending.push(spec);
+            else {
+                // Redefining a saved schema field: stage the new spec
+                // so SAVE FIELD SET persists the change.
+                pending.push(spec);
             }
             $('#attribute-new-name').val(''); $('#attribute-new-value').val('');
             core.saveAnnotations(); refreshPanelAfterEdit(core, target); core.render();
@@ -272,11 +389,15 @@
             const label = target.label;
             const schemaToSave = getSchema(label).slice();
             Object.keys(target.attributes || {}).forEach(name => {
+                if (RESERVED_ATTR_NAMES.includes(name)) return;
                 if (!schemaToSave.some(s => s.name === name)) {
+                    const type = inferType(target.attributes[name]);
                     schemaToSave.push({
                         name: name, label: name,
-                        input_type: inferType(target.attributes[name]),
-                        default_value: target.attributes[name],
+                        input_type: type,
+                        // This object's value is not the class default.
+                        default_value: type === 'checkbox' ? false
+                            : (type === 'number' ? 0 : ''),
                         values: [], mutable: true
                     });
                 }
@@ -306,10 +427,11 @@
         });
 
         delBtn.off('click').on('click', async function () {
+            if (!guardPanelEdit('delete objects')) return;
             if (!(await window.z2yConfirm('Delete this object? (Ctrl+Z to undo)'))) return;
             const core = getCore(); if (!core) return;
             const target = resolvePanelObject(obj);
-            if (!target) return;
+            if (!target || !guardPanelEdit('delete objects')) return;
             const idx = core.annotations.objects.findIndex(o => o.id === target.id);
             if (idx >= 0) core.annotations.objects.splice(idx, 1);
             if (core.selectedObjectId === target.id) core.selectedObjectId = null;

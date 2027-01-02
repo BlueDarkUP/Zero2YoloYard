@@ -8,7 +8,11 @@ from ..base import (BaseExporter, partition_dataset_frames,
                     export_image_extension, copy_export_image,
                     write_export_image, note_missing_source_image,
                     flush_missing_source_image_warnings,
-                    exported_frame_size)
+                    exported_frame_size, resolve_frame_image_path,
+                    validate_save_media_options, note_export_loss,
+                    flush_export_loss_warnings, export_loss_example,
+                    note_task_object_degradation,
+                    note_task_frame_degradation, native_frame_stem)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -22,6 +26,7 @@ class YOLOPoseExporter(BaseExporter):
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
         self.last_warnings = []
+        save_media = validate_save_media_options(options, "YOLO pose")
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
@@ -29,7 +34,8 @@ class YOLOPoseExporter(BaseExporter):
         labels_dir = os.path.join(export_dir, "labels")
 
         for split in ['train', 'val', 'test']:
-            os.makedirs(os.path.join(images_dir, split), exist_ok=True)
+            if save_media:
+                os.makedirs(os.path.join(images_dir, split), exist_ok=True)
             os.makedirs(os.path.join(labels_dir, split), exist_ok=True)
 
         class_map = {name: i for i, name in enumerate(class_list)}
@@ -59,37 +65,92 @@ class YOLOPoseExporter(BaseExporter):
 
         for split, split_frames in split_groups:
             for frame_info in split_frames:
-                video_uuid = frame_info['video_uuid']
-                frame_num = frame_info['frame_number']
+                frame_num = frame_info.get('frame_number', 0)
 
-                base_name = f"{video_uuid}_{frame_num:05d}"
+                base_name = native_frame_stem(frame_info)
                 img_filename = f"{base_name}" + export_image_extension(options)
                 txt_filename = f"{base_name}.txt"
 
-                src_img_path = file_storage.ensure_frame_image(video_uuid, frame_num)
+                src_img_path = resolve_frame_image_path(frame_info, save_media)
                 # Normalize by the display size the exported image is
                 # baked to, not possibly stored-orientation recorded
                 # dimensions.
                 width, height = exported_frame_size(
                     frame_info,
-                    src_img_path if os.path.exists(src_img_path) else None)
-                width = width or frame_info['width']
-                height = height or frame_info['height']
+                    src_img_path if src_img_path
+                    and os.path.exists(src_img_path) else None)
+                width = width or int(frame_info.get('width') or 0)
+                height = height or int(frame_info.get('height') or 0)
                 dst_img_path = os.path.join(images_dir, split, img_filename)
                 dst_txt_path = os.path.join(labels_dir, split, txt_filename)
 
-                if os.path.exists(src_img_path):
+                if save_media and src_img_path and os.path.exists(src_img_path):
                     copy_export_image(src_img_path, dst_img_path)
-                else:
+                elif save_media:
                     note_missing_source_image(self, frame_info,
                                               img_filename)
 
                 annotations: AnnotationData = frame_info["annotations"]
+                dropped = annotations.sanitize_non_finite()
+                if dropped:
+                    note_export_loss(
+                        self, "YOLO pose",
+                        "dropped object with empty or invalid "
+                        "geometry (non-finite numeric values)",
+                        count=dropped,
+                        example=export_loss_example(None, frame_num))
                 lines = []
-
+                if not width or not height:
+                    # Cannot normalize without a size; skip with an
+                    # aggregated warning instead of dividing by zero
+                    # or fabricating dimensions.
+                    note_export_loss(
+                        self, "YOLO pose",
+                        "skipped frame with unknown image size "
+                        "(cannot normalize pose labels)",
+                        example=export_loss_example(None, frame_num))
+                    with open(dst_txt_path, 'w', encoding='utf-8') as f:
+                        f.write("")
+                    continue
+                note_task_frame_degradation(
+                    self, "YOLO pose", annotations, frame_num)
+                for obj in annotations.objects:
+                    if obj.type != "keypoint":
+                        note_export_loss(
+                            self, "YOLO pose",
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(
+                                obj, frame_num))
                 for obj in annotations.get_keypoints():
                     if obj.label not in class_map:
+                        note_export_loss(
+                            self, "YOLO pose",
+                            "dropped object whose label is not in "
+                            "the class list", obj_type=obj.type,
+                            example=export_loss_example(obj, frame_num))
                         continue
+                    if not obj.keypoints:
+                        note_export_loss(
+                            self, "YOLO pose",
+                            "dropped object with empty or invalid "
+                            "geometry", obj_type=obj.type,
+                            example=export_loss_example(obj, frame_num))
+                        continue
+                    note_task_object_degradation(
+                        self, "YOLO pose", obj, frame_num,
+                        preserved=("keypoint_visibility",))
+                    if any(float(kp.get('x', 0)) < 0
+                           or float(kp.get('x', 0)) > width
+                           or float(kp.get('y', 0)) < 0
+                           or float(kp.get('y', 0)) > height
+                           for kp in obj.keypoints):
+                        note_export_loss(
+                            self, "YOLO pose",
+                            "clamped keypoint coordinates outside "
+                            "the image to the image bounds",
+                            obj_type=obj.type,
+                            example=export_loss_example(obj, frame_num))
                     cls_id = class_map[obj.label]
                     
                     # Get or compute bbox
@@ -100,6 +161,13 @@ class YOLOPoseExporter(BaseExporter):
                         v_kpts = [k for k in obj.keypoints if k.get('v', 2) > 0]
                         pts = v_kpts if v_kpts else obj.keypoints
                         if not pts:
+                            note_export_loss(
+                                self, "YOLO pose",
+                                "dropped object with empty or "
+                                "invalid geometry",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_num))
                             continue
                         min_x = min(p['x'] for p in pts)
                         max_x = max(p['x'] for p in pts)
@@ -133,6 +201,7 @@ class YOLOPoseExporter(BaseExporter):
                 with open(dst_txt_path, 'w', encoding='utf-8') as f:
                     f.write("\n".join(lines))
 
+        flush_export_loss_warnings(self, "YOLO pose")
         flush_missing_source_image_warnings(self, "YOLO pose")
         # Generate data.yaml
         yaml_content = {

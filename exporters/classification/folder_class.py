@@ -4,7 +4,12 @@ import shutil
 import random
 from ..base import (BaseExporter, partition_dataset_frames,
                     export_image_extension, copy_export_image,
-                    write_export_image, warn_class_folder_collisions)
+                    write_export_image, warn_class_folder_collisions,
+                    validate_save_media_options, note_export_loss,
+                    parse_bool_option, resolve_frame_image_path,
+                    native_frame_stem,
+                    flush_export_loss_warnings, export_loss_example,
+                    note_task_frame_degradation)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -12,7 +17,7 @@ import settings_manager
 
 
 def _sanitize_class_name(name: str) -> str:
-    """清洗类别名称，防止路径穿越攻击（如 '../../etc/passwd'）。"""
+    """Sanitize a class name for use as a folder (path traversal)."""
     name = name.replace('/', '_').replace('\\', '_')
     name = re.sub(r'\.{2,}', '_', name)
     name = re.sub(r'[^\w\s\-+]', '_', name)
@@ -23,8 +28,13 @@ class FolderClassificationExporter(BaseExporter):
     key = "folder_classification"
     display_name = "Image Classification (Folder Structure)"
     annotation_types = ["classification"]
+    media_is_label = True
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
+        self.last_warnings = []
+        # Before clearing export_dir: folder structure is the label.
+        validate_save_media_options(options, "folder classification",
+                                    media_is_label=True)
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
 
@@ -48,7 +58,9 @@ class FolderClassificationExporter(BaseExporter):
         splits = [('train', train_data), ('val', val_data), ('test', test_data)]
 
         export_opts = options.get("export_options") or {}
-        include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
+        include_unlabeled = parse_bool_option(
+            options.get("include_unlabeled",
+                        export_opts.get("include_unlabeled")), False)
         skipped_missing = 0
         skipped_unlabeled = 0
         multilabel_truncated = 0
@@ -65,9 +77,12 @@ class FolderClassificationExporter(BaseExporter):
 
         def _copy(src, dst):
             nonlocal duplicate_overwrites
-            if dst in written_paths:
+            # Case-insensitive: Cat/cat folders merge on
+            # case-insensitive filesystems and overwrite there.
+            key = dst.casefold()
+            if key in written_paths:
                 duplicate_overwrites += 1
-            written_paths.add(dst)
+            written_paths.add(key)
             copy_export_image(src, dst)
 
         def _target_cls(tag, record_folder=True):
@@ -89,15 +104,27 @@ class FolderClassificationExporter(BaseExporter):
                 folder_pairs.append(("(unlabeled frames)", "_unlabeled"))
 
             for frame_info in split_frames:
-                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
-                src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
+                base_name = native_frame_stem(frame_info) + export_image_extension(options)
+                src_img_path = resolve_frame_image_path(frame_info, True)
 
-                if not os.path.exists(src_img_path):
+                if not src_img_path or not os.path.exists(src_img_path):
                     skipped_missing += 1
                     continue
 
                 annotations: AnnotationData = frame_info["annotations"]
                 tags = annotations.classifications if annotations.classifications else []
+                note_task_frame_degradation(
+                    self, "folder_classification", annotations,
+                    frame_info.get("frame_number"),
+                    classifications_preserved=True)
+                for obj in annotations.objects:
+                    note_export_loss(
+                        self, "folder_classification",
+                        "dropped object geometry in classification "
+                        "mode (only the frame label is exported)",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
 
                 if not tags:
                     if include_unlabeled:
@@ -151,7 +178,6 @@ class FolderClassificationExporter(BaseExporter):
                 has_files = any(bool(files) for _r, _d, files in os.walk(split_dir))
                 if not has_files:
                     shutil.rmtree(split_dir, ignore_errors=True)
-        self.last_warnings = []
         if skipped_missing > 0:
             self.last_warnings.append(
                 f"Skipped {skipped_missing} frame(s) with missing image files during folder_classification export."
@@ -177,14 +203,24 @@ class FolderClassificationExporter(BaseExporter):
                 "during folder_classification export."
             )
         if renamed_classes:
+            shown = sorted(renamed_classes)
+            suffix = (f", and {len(shown) - 5} more"
+                      if len(shown) > 5 else "")
             self.last_warnings.append(
-                "Class name(s) sanitized for folder names during folder_classification export: "
-                + ", ".join(sorted(renamed_classes)) + "."
+                f"{len(shown)} class name(s) sanitized for folder "
+                f"names during folder_classification export: "
+                + ", ".join(shown[:5]) + suffix + "."
             )
         warn_class_folder_collisions(self, folder_pairs,
                                      "folder_classification")
         if unknown_classes:
+            shown = sorted(unknown_classes)
+            suffix = (f", and {len(shown) - 5} more"
+                      if len(shown) > 5 else "")
             self.last_warnings.append(
-                "Class label(s) not in the export class list were exported to their own folder(s) "
-                "during folder_classification export: " + ", ".join(sorted(unknown_classes)) + "."
+                f"{len(shown)} class label(s) not in the export "
+                f"class list were exported to their own folder(s) "
+                f"during folder_classification export: "
+                + ", ".join(shown[:5]) + suffix + "."
             )
+        flush_export_loss_warnings(self, "folder_classification")

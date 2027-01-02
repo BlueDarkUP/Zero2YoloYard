@@ -461,6 +461,46 @@ def _safe_arcname(name: str) -> bool:
     return True
 
 
+
+def _atomic_write_bytes(dest: str, data: bytes) -> None:
+    """Write media atomically (tmp in same dir + os.replace) so a
+    concurrent reader/ensure never sees a half-written file."""
+    import threading as _threading
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = f"{dest}.tmp{os.getpid()}-{_threading.get_ident()}"
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dest)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _normalize_annotation_row(row: Dict[str, Any], annotation_type: Optional[str] = None):
+    """Run a restored/preserved frame row through the dual-write
+    normalization so a backup cannot reintroduce residue (duplicate ids,
+    bbox shadows, stale projections). Returns (row, warning): row is
+    None when the frame must be skipped whole (corrupt or invalid
+    annotations_json); the caller records the warning."""
+    try:
+        ann_data, canon_aj, canon_bt, canon_tags, _report = database.normalize_frame_payload(
+            row.get("annotations_json"), row.get("bboxes_text"), row.get("tags"),
+            annotation_type)
+    except database.CorruptAnnotationsError as exc:
+        return None, f"corrupt annotations_json skipped: {exc}"
+    errors = ann_data.validate()
+    if errors:
+        return None, f"invalid annotations skipped: {errors[0]}"
+    normalized = dict(row)
+    normalized["annotations_json"] = canon_aj
+    normalized["bboxes_text"] = canon_bt
+    normalized["tags"] = canon_tags
+    return normalized, None
+
 def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                    options: Optional[Dict[str, Any]] = None,
                    progress=None) -> Dict[str, Any]:
@@ -546,7 +586,25 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                 shutil.move(path, dst)
                 staged_moves.append((dst, path))
 
+        # Hold the same per-video lock ensure/materialize/rebuild use
+        # for the whole stage -> write -> commit sequence, so no frame
+        # can be decoded from (or materialized into) a half-restored
+        # video.  Released in the finally below, after invalidation.
+        from video_index.service import get_video_index_service
+        _index_service = get_video_index_service()
+        _video_locks = [_index_service.video_lock(u)
+                        for u in sorted(set(video_map.values()))]
+        _acquired_locks = []
+        source_replaced: Set[str] = set()
+        # Which single-arc mismatches were staged away, per old uuid:
+        # 'index' = video replaced without index, 'video' = index
+        # replaced without video.  The stale counterpart must not
+        # survive next to the new source.
+        _source_mismatch: Dict[str, str] = {}
         try:
+            for _lock in _video_locks:
+                _lock.acquire()
+                _acquired_locks.append(_lock)
             info_by_name = {info.filename: info for info in zf.infolist()}
             _img_exts = ('.jpg', '.jpeg', '.png', '.bmp', '.webp', '.gif')
             for old, new in video_map.items():
@@ -579,9 +637,19 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                     elif os.path.exists(orig_video):
                         warnings.append(f"Backup contains no video file for {old}; preserved existing local video.")
 
+                    if has_video_arc or has_index_arc:
+                        source_replaced.add(old)
                     orig_frames = file_storage.get_frame_dir(old)
                     partial_frame_overwrite = False
-                    if has_frames_arc:
+                    if old in source_replaced:
+                        # The video/index source is being replaced, so
+                        # every local frames/ file is derived from the
+                        # old source (or appended against it): stage
+                        # the whole directory, never partially retain
+                        # old frames next to the new source.  Only
+                        # frame files actually in the backup return.
+                        _stage_existing(orig_frames, f"frames/{old}")
+                    elif has_frames_arc:
                         arc_frame_names = [
                             os.path.basename(n) for n in namelist
                             if n.startswith(f"data/frames/{old}/")
@@ -613,6 +681,26 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                     orig_idx = os.path.join(config.STORAGE_DIR, "video_index", old)
                     if has_index_arc:
                         _stage_existing(orig_idx, f"video_index/{old}")
+                        if not has_video_arc and os.path.exists(orig_video):
+                            # Index replaced but video not: the old
+                            # video does not match the restored
+                            # index; stage it away instead of leaving
+                            # a mismatched pair.
+                            _stage_existing(orig_video, f"videos/{old}.mp4")
+                            _source_mismatch[old] = "video"
+                            warnings.append(
+                                f"Backup for {old} contains an index but no "
+                                "video file; the existing local video was "
+                                "removed to avoid an index/video mismatch.")
+                    elif has_video_arc:
+                        if os.path.isdir(orig_idx):
+                            _stage_existing(orig_idx, f"video_index/{old}")
+                        _source_mismatch[old] = "index"
+                        warnings.append(
+                            f"Backup for {old} contains a video but no "
+                            "index files; the existing local index was "
+                            "removed to avoid a video/index mismatch and "
+                            "the index must be rebuilt.")
                     elif os.path.isdir(orig_idx):
                         warnings.append(f"Backup contains no index files for video {old}; preserved existing local index.")
 
@@ -639,7 +727,25 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                                 m_fn = re.search(r"(\d+)\.[^.]+$", os.path.basename(arcname))
                                 if m_fn:
                                     arc_fn_nums.add(int(m_fn.group(1)))
-                        if arc_fn_nums:
+                        if old in source_replaced:
+                            # Old frame annotations belong to the old
+                            # source; keeping them on the replaced
+                            # source would misalign every label.
+                            _old_rows = conn.execute(
+                                database.text(
+                                    "SELECT annotations_json, bboxes_text, tags "
+                                    "FROM video_frames WHERE video_uuid = :u"),
+                                {"u": old}).fetchall()
+                            _annotated = sum(
+                                1 for _aj, _bt, _tg in _old_rows
+                                if database.frame_row_is_labeled(_aj, _bt, _tg))
+                            if _annotated:
+                                warnings.append(
+                                    f"Source for {old} was replaced; "
+                                    f"{_annotated} preserved local annotated "
+                                    "frame(s) were dropped instead of being "
+                                    "kept against the new source.")
+                        elif arc_fn_nums:
                             extra_rows = conn.execute(
                                 database.text(
                                     "SELECT frame_number, bboxes_text, suggested_bboxes_text, tags, annotations_json, "
@@ -701,6 +807,14 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                             )
                     if old in preserved_extra_rows:
                         for er in preserved_extra_rows[old]:
+                            _norm_er, _norm_warn = _normalize_annotation_row(
+                                er, row.get("annotation_type"))
+                            if _norm_er is not None:
+                                er = _norm_er
+                            elif _norm_warn:
+                                warnings.append(
+                                    f"Preserved local frame {old}#{er.get('frame_number')} "
+                                    f"kept as-is ({_norm_warn}).")
                             fn_val = int(er["frame_number"])
                             exists_fn = conn.execute(
                                 database.text("SELECT frame_id FROM video_frames WHERE video_uuid = :u AND frame_number = :fn"),
@@ -771,9 +885,7 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         for arcname in namelist:
                             if arcname == f"data/videos/{old}.mp4":
                                 dest = file_storage.get_video_path(new)
-                                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                                with open(dest, "wb") as fh:
-                                    fh.write(zf.read(arcname))
+                                _atomic_write_bytes(dest, zf.read(arcname))
                                 created_paths.append(dest)
                             elif arcname.startswith(f"data/frames/{old}/"):
                                 fname = os.path.basename(arcname)
@@ -783,9 +895,7 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                                     warnings.append(f"Skipped non-image or empty backup frame entry: {arcname}")
                                     continue
                                 dest = file_storage.safe_join(file_storage.get_frame_dir(new), fname)
-                                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                                with open(dest, "wb") as fh:
-                                    fh.write(zf.read(arcname))
+                                _atomic_write_bytes(dest, zf.read(arcname))
                                 created_paths.append(dest)
                             elif arcname.startswith(f"data/video_index/{old}/"):
                                 fname = os.path.basename(arcname)
@@ -793,26 +903,33 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                                     continue
                                 base_idx = file_storage.safe_join(os.path.join(config.STORAGE_DIR, "video_index"), new)
                                 dest = file_storage.safe_join(base_idx, fname)
-                                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                                with open(dest, "wb") as fh:
-                                    fh.write(zf.read(arcname))
+                                _atomic_write_bytes(dest, zf.read(arcname))
                                 created_paths.append(dest)
                             elif arcname.startswith(f"data/pointclouds/{old}/"):
                                 fname = os.path.basename(arcname)
                                 if not fname:
                                     continue
                                 dest = file_storage.safe_join(file_storage.get_pointcloud_dir(new), fname)
-                                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                                with open(dest, "wb") as fh:
-                                    fh.write(zf.read(arcname))
+                                _atomic_write_bytes(dest, zf.read(arcname))
                                 created_paths.append(dest)
 
                 # annotations (all pre-parsed and validated)
                 if progress:
                     progress("Restoring annotations...")
+                _ann_type_by_old = {v.get("video_uuid"): v.get("annotation_type")
+                                    for v in source_videos}
                 for old, frame_number, row in parsed_annotations:
                     new = video_map.get(old)
                     if not new:
+                        continue
+                    if any(k in row for k in ("annotations_json", "bboxes_text", "tags")):
+                        row, _norm_warn = _normalize_annotation_row(
+                            row, _ann_type_by_old.get(old))
+                    else:
+                        _norm_warn = None
+                    if row is None:
+                        warnings.append(
+                            f"Annotation for frame {old}#{frame_number} was skipped ({_norm_warn}).")
                         continue
                     updates = {k: row.get(k) for k in (
                         "annotations_json", "bboxes_text", "tags", "include_frame_in_dataset",
@@ -838,7 +955,30 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                 # Rebuild derived labels/counts inside the same transaction
                 for old, new in video_map.items():
                     _rebuild_video_derived_conn(conn, new)
+                # Source-replaced overwrites: bump indexed_at_ms in
+                # the same transaction (a rollback undoes it with
+                # everything else).  Restored frame files were written
+                # before this timestamp, so any derived cache among
+                # them reads as stale to ensure_frame_image and is
+                # re-decoded from the restored source instead of
+                # being trusted on mtime alone.
+                for old in source_replaced:
+                    new = video_map[old]
+                    prior = next((v.get("indexed_at_ms") for v in source_videos
+                                  if v.get("video_uuid") == old), None)
+                    bumped = max(int(time.time() * 1000),
+                                 int(prior or 0) + 1)
+                    conn.execute(
+                        database.text("UPDATE videos SET indexed_at_ms = :t "
+                                      "WHERE video_uuid = :u"),
+                        {"t": bumped, "u": new})
 
+                for old, _missing in _source_mismatch.items():
+                    conn.execute(
+                        database.text(
+                            "UPDATE videos SET index_status = 'FAILED', "
+                            "indexed_at_ms = :t WHERE video_uuid = :u"),
+                        {"t": int(time.time() * 1000), "u": video_map[old]})
                 # tasks + review logs
                 if progress:
                     progress("Restoring tasks...")
@@ -915,9 +1055,7 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                     if archive_name in namelist_set:
                         if policy == "overwrite" and os.path.exists(zip_dest):
                             _stage_existing(zip_dest, f"datasets/{new_uuid}.zip")
-                        os.makedirs(os.path.dirname(zip_dest), exist_ok=True)
-                        with open(zip_dest, "wb") as fh:
-                            fh.write(zf.read(archive_name))
+                        _atomic_write_bytes(zip_dest, zf.read(archive_name))
                         created_paths.append(zip_dest)
                         row["zip_path"] = zip_dest
                         row["status"] = "READY"
@@ -934,6 +1072,18 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
                         {c: row.get(c) for c in columns}
                     )
                     dataset_count += 1
+            # DB transaction has committed at this point.  Drop any
+            # in-memory manifest / chunk caches for restored videos so
+            # the next decode reads the restored index, not the old
+            # one.  Best-effort: a failure here must not roll back
+            # already-committed media.
+            for _uuid in sorted(set(video_map.values())):
+                try:
+                    _index_service.invalidate(_uuid)
+                except Exception as exc:
+                    logging.warning(
+                        "GOP cache invalidation after restore failed for %s: %s",
+                        _uuid, exc)
         except Exception:
             # Remove newly written media and restore staged original media
             for p in reversed(created_paths):
@@ -956,6 +1106,8 @@ def restore_backup(backup_uuid: str, zip_path: Optional[str] = None,
             raise
         finally:
             shutil.rmtree(rollback_dir, ignore_errors=True)
+            for _lock in reversed(_acquired_locks):
+                _lock.release()
 
     result = {
         "success": True,
@@ -989,26 +1141,21 @@ def _rebuild_video_derived_conn(conn, video_uuid: str) -> None:
     classes = set()
     labeled = 0
     for frame in rows:
+        # Labels come from annotations_json only: bboxes_text/tags are
+        # projections, and reading labels back out of them resurrects
+        # ghost labels (restored rows were normalized above, so pure
+        # text frames already materialized into annotations_json).
         labels = set()
+        has_content = False
         aj = frame.get("annotations_json")
         if aj and aj.strip():
             try:
-                from annotation_model import AnnotationData
-                ann = AnnotationData.from_json(aj)
+                ann = database._parse_annotations_strict(aj)
                 labels.update(ann.get_unique_labels())
-            except Exception:
+                has_content = bool(ann.objects or ann.classifications)
+            except database.CorruptAnnotationsError:
                 pass
-        bt = frame.get("bboxes_text")
-        if bt and bt.strip():
-            from bbox_writer import extract_labels
-            labels.update(extract_labels(bt))
-        tags = frame.get("tags")
-        if tags and tags.strip() and tags != "[]":
-            try:
-                labels.update(json.loads(tags))
-            except Exception:
-                pass
-        if labels:
+        if labels or has_content:
             labeled += 1
             classes.update(labels)
             label_rows.extend({"fid": frame["frame_id"], "ln": label} for label in labels)
@@ -1032,12 +1179,8 @@ def _rebuild_video_derived_conn(conn, video_uuid: str) -> None:
         )
     conn.execute(database.text("UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u"),
                  {"c": labeled, "u": video_uuid})
-    frame_dir = file_storage.get_frame_dir(video_uuid)
-    if os.path.isdir(frame_dir):
-        actual = len([n for n in os.listdir(frame_dir)
-                      if n.lower().endswith((".jpg", ".jpeg", ".png"))])
-        conn.execute(database.text("UPDATE videos SET extracted_frame_count = :c WHERE video_uuid = :u"),
-                     {"c": actual, "u": video_uuid})
+    # Same actual-files definition as startup calibration/materialize.
+    database.recount_extracted_frame_count(video_uuid, conn=conn)
     conn.execute(database.text("""UPDATE videos SET
                     status = CASE WHEN status IN ('UPLOADING','EXTRACTING','INDEXING') THEN 'READY' ELSE status END,
                     index_status = CASE WHEN storage_mode = 'video' THEN COALESCE(index_status,'READY') ELSE index_status END

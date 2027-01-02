@@ -7,6 +7,7 @@ Includes dataset distribution analysis and AI consistency review for Object Dete
 """
 
 import os
+from prediction_validation import skipped_of
 import sys
 import json
 import time
@@ -219,6 +220,20 @@ def _require_video(video_uuid):
         raise ValueError(f"Video '{vu}' not found.")
     return vu
 
+
+
+def _p0_annotation_type(video_uuid):
+    ent = database.get_video_entity(video_uuid) or {}
+    return ent.get("annotation_type") or "detection"
+
+def _p0_reject_unsupported_ai(video_uuid, action):
+    atype = _p0_annotation_type(video_uuid)
+    if atype in ("polyline", "ellipse", "cuboid"):
+        raise ValueError(
+            f"{action} does not support '{atype}' projects: no AI model can "
+            f"produce {atype} geometry, and writing a bounding box instead "
+            "would silently corrupt the dataset.")
+    return atype
 
 def _optional_video(args, key="video_uuid"):
     """None when the optional scope is omitted; an explicitly supplied scope
@@ -1241,8 +1256,8 @@ def handle_clear_video_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
     with database.engine.begin() as conn:
         conn.execute(
             database.text(
-                "UPDATE video_frames SET bboxes_text = NULL, suggested_bboxes_text = NULL, "
-                "annotations_json = NULL, tags = NULL, "
+                "UPDATE video_frames SET bboxes_text = '', suggested_bboxes_text = '', "
+                "annotations_json = '', tags = '', "
                 "version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u "
                 "WHERE video_uuid = :vu"
             ),
@@ -1469,6 +1484,7 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
     existing_classes = database.get_all_class_labels(video_uuid=vu)
     old_in_registry = old_name in existing_classes
     updated_count = 0
+    skipped_corrupt = 0
     with database.engine.begin() as conn:
         if vu:
             if new_name in existing_classes:
@@ -1481,16 +1497,17 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                     database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old AND video_uuid = :vu"),
                     {"old": old_name, "new": new_name, "vu": vu}
                 )
-            conn.execute(
-                database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old AND frame_id IN (SELECT frame_id FROM video_frames WHERE video_uuid = :vu)"),
-                {"old": old_name, "new": new_name, "vu": vu}
-            )
             frames = conn.execute(
                 database.text(
-                    "SELECT frame_id, annotations_json, bboxes_text, suggested_bboxes_text FROM video_frames "
-                    "WHERE video_uuid = :vu AND (annotations_json LIKE :pattern OR bboxes_text LIKE :pattern OR suggested_bboxes_text LIKE :pattern)"
+                    "SELECT vf.frame_id, vf.video_uuid, vf.annotations_json, vf.bboxes_text, "
+                    "vf.tags, vf.suggested_bboxes_text, v.annotation_type "
+                    "FROM video_frames vf LEFT JOIN videos v ON v.video_uuid = vf.video_uuid "
+                    "WHERE vf.video_uuid = :vu AND (vf.annotations_json LIKE :pattern ESCAPE '\\' "
+                    "OR vf.bboxes_text LIKE :pattern ESCAPE '\\' OR vf.tags LIKE :pattern ESCAPE '\\' "
+                    "OR vf.suggested_bboxes_text LIKE :pattern ESCAPE '\\' "
+                    "OR vf.frame_id IN (SELECT frame_id FROM frame_labels WHERE label_name = :old))"
                 ),
-                {"vu": vu, "pattern": f"%{old_name}%"}
+                {"vu": vu, "pattern": "%" + old_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", "old": old_name}
             ).fetchall()
         else:
             existing_new = {
@@ -1508,77 +1525,98 @@ def handle_rename_class(args: Dict[str, Any]) -> Dict[str, Any]:
                 database.text("UPDATE class_labels SET label_name = :new WHERE label_name = :old"),
                 {"old": old_name, "new": new_name}
             )
-            conn.execute(
-                database.text("UPDATE frame_labels SET label_name = :new WHERE label_name = :old"),
-                {"old": old_name, "new": new_name}
-            )
             frames = conn.execute(
                 database.text(
-                    "SELECT frame_id, annotations_json, bboxes_text, suggested_bboxes_text FROM video_frames "
-                    "WHERE annotations_json LIKE :pattern OR bboxes_text LIKE :pattern OR suggested_bboxes_text LIKE :pattern"
+                    "SELECT vf.frame_id, vf.video_uuid, vf.annotations_json, vf.bboxes_text, "
+                    "vf.tags, vf.suggested_bboxes_text, v.annotation_type "
+                    "FROM video_frames vf LEFT JOIN videos v ON v.video_uuid = vf.video_uuid "
+                    "WHERE vf.annotations_json LIKE :pattern ESCAPE '\\' OR vf.bboxes_text LIKE :pattern ESCAPE '\\' "
+                    "OR vf.tags LIKE :pattern ESCAPE '\\' OR vf.suggested_bboxes_text LIKE :pattern ESCAPE '\\' "
+                    "OR vf.frame_id IN (SELECT frame_id FROM frame_labels WHERE label_name = :old)"
                 ),
-                {"pattern": f"%{old_name}%"}
+                {"pattern": "%" + old_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", "old": old_name}
             ).fetchall()
         for row in frames:
-            fid, ann_raw, bt_raw, sbt_raw = row
-            new_ann_raw = ann_raw
-            new_bt_raw = bt_raw
+            fid, frame_vu, ann_raw, bt_raw, tags_raw, sbt_raw, ann_type = row
+            # Normalize first: annotations_json is the truth, the text
+            # columns are regenerated as projections after the rename.
+            # Renaming the raw text columns directly left tags stale and
+            # frame_labels pointing at labels the objects no longer had
+            # (or vice versa). Corrupt frames are skipped whole.
+            try:
+                ann_data, _aj, _bt, _tg, _report = database.normalize_frame_payload(
+                    ann_raw, bt_raw, tags_raw, ann_type)
+            except database.CorruptAnnotationsError:
+                skipped_corrupt += 1
+                continue
+            if ann_data.validate():
+                skipped_corrupt += 1
+                continue
+            renamed = False
+            for obj in ann_data.objects:
+                if str(getattr(obj, 'label', '') or '').strip() == old_name:
+                    obj.label = new_name
+                    renamed = True
+            if old_name in (ann_data.classifications or []):
+                ann_data.classifications = [
+                    new_name if c == old_name else c
+                    for c in ann_data.classifications]
+                ann_data.sanitize_classifications()
+                renamed = True
+            # Suggestions are not a projection; rename their label field.
             new_sbt_raw = sbt_raw
-            changed = False
-            if ann_raw:
-                try:
-                    ann_data = json.loads(ann_raw)
-                    ann_changed = False
-                    for obj in ann_data.get("objects", []):
-                        if obj.get("label") == old_name:
-                            obj["label"] = new_name
-                            ann_changed = True
-                    cls_list = ann_data.get("classifications", [])
-                    if old_name in cls_list:
-                        ann_data["classifications"] = [new_name if c == old_name else c for c in cls_list]
-                        ann_changed = True
-                    if ann_changed:
-                        new_ann_raw = json.dumps(ann_data)
-                        changed = True
-                except Exception:
-                    pass
-            for raw_text, is_sugg in ((bt_raw, False), (sbt_raw, True)):
-                if raw_text:
-                    bt_lines = raw_text.split('\n')
-                    new_lines = []
-                    bt_changed = False
-                    for line in bt_lines:
-                        parts = line.split(',')
-                        if len(parts) >= 5 and parts[4].strip() == old_name:
-                            parts[4] = new_name
-                            new_lines.append(','.join(parts))
-                            bt_changed = True
-                        else:
-                            new_lines.append(line)
-                    if bt_changed:
-                        if is_sugg:
-                            new_sbt_raw = '\n'.join(new_lines)
-                        else:
-                            new_bt_raw = '\n'.join(new_lines)
-                        changed = True
-            if changed:
-                conn.execute(
-                    database.text(
-                        "UPDATE video_frames SET annotations_json = :ann, bboxes_text = :bt, "
-                        "suggested_bboxes_text = :sbt, version = COALESCE(version, 1) + 1, "
-                        "updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid"
-                    ),
-                    {"ann": new_ann_raw, "bt": new_bt_raw, "sbt": new_sbt_raw, "fid": fid, "t": now_ms, "u": username}
-                )
-                updated_count += 1
+            sbt_changed = False
+            if sbt_raw:
+                new_lines = []
+                for line in str(sbt_raw).split('\n'):
+                    parts = line.split(',', 6)
+                    if len(parts) >= 5 and parts[4].strip() == old_name:
+                        parts[4] = new_name
+                        new_lines.append(','.join(parts))
+                        sbt_changed = True
+                    else:
+                        new_lines.append(line)
+                if sbt_changed:
+                    new_sbt_raw = '\n'.join(new_lines)
+            canon_aj = database._canonical_annotations_json(ann_data)
+            canon_bt = database._project_bboxes_text(ann_data)
+            canon_tags = database._project_tags(ann_data)
+            projection_changed = (
+                (bt_raw or '').strip() != canon_bt.strip()
+                or ((tags_raw or '').strip() not in ('', '[]')
+                    and (tags_raw or '').strip() != canon_tags.strip())
+                or (not (ann_raw or '').strip() and bool(canon_aj)))
+            ghost_labels = conn.execute(
+                database.text("SELECT COUNT(*) FROM frame_labels "
+                              "WHERE frame_id = :fid AND label_name = :old"),
+                {"fid": fid, "old": old_name}).scalar() or 0
+            if not (renamed or sbt_changed or projection_changed or ghost_labels):
+                continue
+            conn.execute(
+                database.text(
+                    "UPDATE video_frames SET annotations_json = :ann, bboxes_text = :bt, "
+                    "tags = :tg, suggested_bboxes_text = :sbt, "
+                    "version = COALESCE(version, 1) + 1, "
+                    "updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid"
+                ),
+                {"ann": canon_aj, "bt": canon_bt, "tg": canon_tags,
+                 "sbt": new_sbt_raw, "fid": fid, "t": now_ms, "u": username}
+            )
+            database._rebuild_frame_labels_conn(conn, fid, frame_vu, ann_data)
+            updated_count += 1
     if not old_in_registry and updated_count == 0:
         raise ValueError(f"Class '{old_name}' not found.")
     res_dict = {"success": True, "old_class_name": old_name, "new_class_name": new_name, "updated_frames_count": updated_count}
+    if skipped_corrupt:
+        res_dict["skipped_corrupt_frames"] = skipped_corrupt
+        res_dict["warning"] = (f"{skipped_corrupt} frame(s) with corrupt/invalid "
+                               "annotations_json were skipped and not renamed.")
     if new_name in existing_classes:
         res_dict["merged"] = True
-        res_dict["warning"] = f"Target class '{new_name}' already existed; merged '{old_name}' into '{new_name}'."
+        merge_warning = f"Target class '{new_name}' already existed; merged '{old_name}' into '{new_name}'."
+        res_dict["warning"] = (res_dict["warning"] + " " + merge_warning) \
+            if res_dict.get("warning") else merge_warning
     return res_dict
-
 
 @register_tool(
     name="z2yy_check_class_usage",
@@ -1657,7 +1695,8 @@ def handle_sam3_text_predict(args: Dict[str, Any]) -> Dict[str, Any]:
     conf = float(args.get("confidence", 0.25))
 
     results = sam3_query_frame(v_uuid, f_num, text_prompt=prompt, confidence=conf)
-    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "results": results}
+    return {"success": True, "video_uuid": v_uuid, "frame_number": f_num, "results": results,
+            "skipped_degenerate": skipped_of(results)}
 
 
 @register_tool(
@@ -1691,7 +1730,7 @@ def handle_sam_prompt_predict(args: Dict[str, Any]) -> Dict[str, Any]:
 
     if box and not pts:
         res = sam_tasks.sam3_query_frame(v_uuid, f_num, positive_boxes=[list(box)[:4]])
-        return {"success": True, "results": res}
+        return {"success": True, "results": res, "skipped_degenerate": skipped_of(res)}
 
     formatted_points = []
     if isinstance(pts, list) and pts:
@@ -1739,7 +1778,7 @@ def handle_lam_predict(args: Dict[str, Any]) -> Dict[str, Any]:
 
     if text_prompt and not point:
         res = ai_models.predict_by_class_text(v_uuid, f_num, text_prompt, confidence_threshold=conf)
-        return {"success": True, "results": res}
+        return {"success": True, "results": res, "skipped_degenerate": skipped_of(res)}
 
     if not point or not isinstance(point, (dict, list, tuple)):
         img = cv2.imread(frame_path)
@@ -1818,6 +1857,7 @@ def handle_batch_apply_class_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
+        _p0_reject_unsupported_ai(vu, "Batch apply")
         with database.engine.connect() as _c:
             _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
         if class_name not in _v_reg:
@@ -1885,6 +1925,12 @@ def handle_batch_apply_pose_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
     for vu in video_uuids:
         if not database.get_video_entity(vu):
             raise ValueError(f"Video '{vu}' not found.")
+        _atype = _p0_annotation_type(vu)
+        if _atype not in ("pose", "mixed"):
+            raise ValueError(
+                f"Pose batch apply requires a pose or mixed project; "
+                f"video '{vu}' is '{_atype}'. Writing keypoints there would "
+                "silently corrupt the dataset.")
         with database.engine.connect() as _c:
             _v_reg = {r[0] for r in _c.execute(database.text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"), {"vu": vu})}
         if class_name not in _v_reg:
@@ -1915,7 +1961,8 @@ def handle_batch_apply_pose_to_videos(args: Dict[str, Any]) -> Dict[str, Any]:
         "properties": {
             "video_uuid": {"type": "string"},
             "model_uuid": {"type": "string"},
-            "confidence": {"type": "number", "default": 0.5}
+            "confidence": {"type": "number", "default": 0.5},
+            "merge_strategy": {"type": "string", "enum": ["skip_labeled", "overwrite"], "default": "skip_labeled", "description": "skip_labeled (default) never clears labeled frames; overwrite replaces frame annotations."}
         },
         "required": ["video_uuid", "model_uuid"]
     },
@@ -1930,10 +1977,14 @@ def handle_pre_annotate_with_model(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"Video '{v_uuid}' not found.")
     if not m_uuid or not database.get_model_entity(m_uuid):
         raise ValueError(f"Model '{m_uuid}' not found.")
+    _p0_reject_unsupported_ai(v_uuid, "Pre-annotation")
+    merge_strategy = args.get("merge_strategy") or "skip_labeled"
+    if merge_strategy not in ("skip_labeled", "overwrite"):
+        raise ValueError("merge_strategy must be 'skip_labeled' or 'overwrite'.")
 
     threading.Thread(
         target=background_tasks.pre_annotate_video_task,
-        args=(v_uuid, m_uuid, {"confidence": conf}),
+        args=(v_uuid, m_uuid, {"confidence": conf, "merge_strategy": merge_strategy}),
         name=f"AgentPreAnnotate-{v_uuid[:6]}"
     ).start()
 
@@ -1965,9 +2016,10 @@ def handle_find_similar_objects(args: Dict[str, Any]) -> Dict[str, Any]:
     use_col = bool(args.get("use_color", False))
 
     if scope == "dataset":
-        res = ai_models.predict_from_dataset(v_uuid, f_num, bbox, use_color=use_col)
-    else:
-        res = ai_models.predict_from_one_shot(v_uuid, f_num, bbox, use_color=use_col)
+        raise ValueError(
+            "Dataset-wide similarity search is not implemented; "
+            "use search_scope='frame'.")
+    res = ai_models.predict_from_one_shot(v_uuid, f_num, bbox, use_color=use_col)
     return {"success": True, "video_uuid": v_uuid, "scope": scope, "results": res}
 
 
@@ -2031,7 +2083,8 @@ def handle_retrieve_tracked_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
     if not session:
         raise ValueError(f"Tracking session '{t_uuid}' not found.")
     results = session.get('results', {})
-    return {"tracker_uuid": t_uuid, "session": session, "bboxes": results}
+    return {"tracker_uuid": t_uuid, "session": session, "bboxes": results,
+            "objects": session.get('object_results', {})}
 
 
 @register_tool(
@@ -2049,9 +2102,20 @@ def handle_retrieve_tracked_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
 )
 def handle_stop_tracking(args: Dict[str, Any]) -> Dict[str, Any]:
     t_uuid = args.get("tracker_uuid")
-    if not background_tasks.stop_tracking(t_uuid):
+    session = background_tasks.tracking_sessions.get(t_uuid)
+    if not session or not background_tasks.stop_tracking(t_uuid):
         raise ValueError(f"Tracking session '{t_uuid}' not found.")
-    return {"success": True, "tracker_uuid": t_uuid}
+    commit = None
+    video_uuid = session.get('video_uuid')
+    object_results = session.get('object_results') or {}
+    if video_uuid and object_results:
+        commit = background_tasks.save_tracking_results(video_uuid, object_results)
+        if commit.get('save_failures'):
+            raise ValueError(
+                f"Tracking commit failed on {commit['save_failures']} frame(s); "
+                f"saved {commit['objects_saved']} object(s) on "
+                f"{commit['frames_saved']} frame(s).")
+    return {"success": True, "tracker_uuid": t_uuid, "commit": commit}
 
 @register_tool(
     name="z2yy_sam2_track_video",
@@ -2223,7 +2287,7 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
 @register_tool(
     name="z2yy_interpolate_bboxes",
     category="annotations",
-    description="Linearly interpolate bounding box positions for an object between two keyframes across intermediate frames.",
+    description="Linearly interpolate an object between two keyframes across intermediate frames. Plain start/end bboxes interpolate as boxes; pass start_object/end_object (full annotation objects) to preserve polygon/obb/ellipse/cuboid/keypoint geometry. Degradations are returned in warnings.",
     parameters={
         "type": "object",
         "properties": {
@@ -2232,45 +2296,108 @@ def handle_save_frame_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
             "end_frame": {"type": "integer"},
             "start_bbox": {"type": "array", "description": "[x1, y1, x2, y2]"},
             "end_bbox": {"type": "array", "description": "[x1, y1, x2, y2]"},
+            "start_object": {"type": "object", "description": "Optional full start annotation object (overrides start_bbox geometry)."},
+            "end_object": {"type": "object", "description": "Optional full end annotation object (overrides end_bbox geometry)."},
+            "object_id": {"type": "string", "description": "Optional stable object/track ID reused on every interpolated frame."},
             "class_name": {"type": "string"},
+            "end_class_name": {"type": "string", "description": "Optional end keyframe label when it differs from class_name."},
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid", "start_frame", "end_frame", "start_bbox", "end_bbox", "class_name", "expected_version"]
+        "required": ["video_uuid", "start_frame", "end_frame", "class_name", "expected_version"]
     },
-    returns={"type": "object", "properties": {"success": {"type": "boolean"}, "interpolated_frames": {"type": "integer"}}}
+    returns={"type": "object", "properties": {"success": {"type": "boolean"}, "interpolated_frames": {"type": "integer"}, "object_id": {"type": "string"}, "warnings": {"type": "array"}}}
 )
 def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
+    from interpolation import (
+        aggregate_warnings, coerce_object_dict, interpolate_object,
+        merge_response_warnings, MAX_TRACK_GAP, MAX_MANUAL_GAP,
+    )
     v_uuid = args.get("video_uuid")
     sf = int(args.get("start_frame"))
     ef = int(args.get("end_frame"))
-    sb = args.get("start_bbox")
-    eb = args.get("end_bbox")
     cls = args.get("class_name")
-
     if ef <= sf:
         raise ValueError("end_frame must be greater than start_frame")
+    if not str(cls or "").strip():
+        raise ValueError("class_name is required.")
+
+    object_id = str(args.get("object_id") or uuid.uuid4())
+
+    def _endpoint(raw_object, raw_bbox, label):
+        if isinstance(raw_object, dict):
+            obj = coerce_object_dict(raw_object, default_id=object_id,
+                                     default_label=label or "")
+            if obj is not None and (obj.get("bbox") or obj.get("points")
+                                    or obj.get("polygon")
+                                    or obj.get("keypoints")
+                                    or obj.get("ellipse")
+                                    or obj.get("cuboid") or obj.get("obb")
+                                    or obj.get("type") in ("mask", "tag")):
+                return obj
+            raise ValueError("start_object/end_object must carry geometry.")
+        if not isinstance(raw_bbox, (list, tuple)) or len(raw_bbox) != 4:
+            raise ValueError(
+                "start_bbox/end_bbox must be [x1, y1, x2, y2] arrays "
+                "(or pass start_object/end_object).")
+        coords = []
+        for value in raw_bbox:
+            if isinstance(value, bool):
+                raise ValueError("bbox coordinates must be finite numbers.")
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                raise ValueError("bbox coordinates must be finite numbers.")
+            if number != number or number in (float("inf"), float("-inf")):
+                raise ValueError("bbox coordinates must be finite numbers.")
+            coords.append(number)
+        return {"id": object_id, "type": "bbox", "label": label,
+                "bbox": coords}
+
+    start_obj = _endpoint(args.get("start_object"), args.get("start_bbox"), cls)
+    end_obj = _endpoint(args.get("end_object"), args.get("end_bbox"),
+                        args.get("end_class_name") or cls)
+
+    warnings = []
+    total_frames = ef - sf
+    if total_frames > MAX_MANUAL_GAP:
+        raise ValueError(
+            f"Interpolation gap of {total_frames} frames exceeds the "
+            f"manual limit of {MAX_MANUAL_GAP} frames; split the range.")
+    if total_frames > MAX_TRACK_GAP:
+        warnings.append(
+            f"Object {object_id}: keyframe gap is {total_frames} frames "
+            f"(track-gap limit {MAX_TRACK_GAP}); interpolating anyway "
+            "because the range was requested explicitly.")
+
+    # Project guard: plain-box interpolation writes bbox objects, so it
+    # is only honest in detection/mixed projects.  Full-object payloads
+    # keep their richer shape through the shared core and stay allowed.
+    if start_obj.get("type") == "bbox" and end_obj.get("type") == "bbox":
+        _atype = _p0_annotation_type(v_uuid)
+        if _atype not in ("detection", "mixed"):
+            raise ValueError(
+                f"Bbox interpolation requires a detection or mixed project; "
+                f"this project is '{_atype}'. Use track-gap interpolation so "
+                "shape type is preserved.")
 
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
-    total_frames = ef - sf
     updates = []
     for i in range(1, total_frames):
         alpha = i / total_frames
         curr_f = sf + i
         exp_ver = _resolve_agent_expected_version(args, v_uuid, curr_f)
-        interp_box = [
-            round(sb[j] + alpha * (eb[j] - sb[j]), 2)
-            for j in range(4)
-        ]
+        result, step_warnings = interpolate_object(start_obj, end_obj, alpha)
+        warnings.extend(step_warnings)
+        if result is None:
+            continue
+        result["id"] = object_id
+        new_obj = AnnotationObject.from_dict(result)
 
-        def _mut_bbox(curr_ann, _box=interp_box, _cls=cls):
-            curr_ann.objects.append(AnnotationObject(
-                id=str(uuid.uuid4()),
-                type="bbox",
-                label=_cls,
-                bbox=_box
-            ))
+        def _mut_bbox(curr_ann, _new_obj=new_obj, _oid=object_id):
+            curr_ann.objects = [o for o in curr_ann.objects if o.id != _oid]
+            curr_ann.objects.append(_new_obj)
             return curr_ann
 
         updates.append((v_uuid, curr_f, exp_ver, _mut_bbox))
@@ -2278,7 +2405,9 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
     is_admin = bool(user and user.get("role") == "admin")
     batch_res = {}
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Interpolation failed.")
         interpolated = batch_res.get("updated_count", 0)
@@ -2286,13 +2415,15 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
         _require_version_info(args)
         interpolated = 0
 
-    return {"success": True, "interpolated_frames": interpolated, **_warning_fields(batch_res)}
+    response = {"success": True, "interpolated_frames": interpolated,
+                "object_id": object_id, **_warning_fields(batch_res)}
+    return merge_response_warnings(response, aggregate_warnings(warnings))
 
 
 @register_tool(
     name="z2yy_interpolate_pose_keypoints",
     category="annotations",
-    description="Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames.",
+    description="Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames. Keypoints are matched by name; keypoints present on only one keyframe grow/shrink from the pose centroid instead of being dropped. Degradations are returned in warnings.",
     parameters={
         "type": "object",
         "properties": {
@@ -2301,49 +2432,111 @@ def handle_interpolate_bboxes(args: Dict[str, Any]) -> Dict[str, Any]:
             "end_frame": {"type": "integer"},
             "start_keypoints": {"type": "array"},
             "end_keypoints": {"type": "array"},
+            "start_object": {"type": "object", "description": "Optional full start keypoint object (overrides start_keypoints, preserves metadata)."},
+            "end_object": {"type": "object", "description": "Optional full end keypoint object (overrides end_keypoints, preserves metadata)."},
+            "object_id": {"type": "string", "description": "Optional stable object/track ID reused on every interpolated frame."},
             "class_name": {"type": "string"},
+            "end_class_name": {"type": "string", "description": "Optional end keyframe label when it differs from class_name."},
             "expected_version": {"type": "integer", "description": "Optimistic concurrency version required for intermediate frames."},
             "expected_versions": {"type": "object", "description": "Optional per-frame expected_version map keyed by frame number."}
         },
-        "required": ["video_uuid", "start_frame", "end_frame", "start_keypoints", "end_keypoints", "class_name", "expected_version"]
+        "required": ["video_uuid", "start_frame", "end_frame", "class_name", "expected_version"]
     },
-    returns={"type": "object", "properties": {"success": {"type": "boolean"}}}
+    returns={"type": "object", "properties": {"success": {"type": "boolean"}, "interpolated_frames": {"type": "integer"}, "object_id": {"type": "string"}, "warnings": {"type": "array"}}}
 )
 def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
+    from interpolation import (
+        aggregate_warnings, coerce_object_dict, interpolate_object,
+        merge_response_warnings, MAX_TRACK_GAP, MAX_MANUAL_GAP,
+    )
     v_uuid = args.get("video_uuid")
     sf = int(args.get("start_frame"))
     ef = int(args.get("end_frame"))
-    sk = args.get("start_keypoints")
-    ek = args.get("end_keypoints")
     cls = args.get("class_name")
+    if ef <= sf:
+        raise ValueError("end_frame must be greater than start_frame.")
+    if not str(cls or "").strip():
+        raise ValueError("class_name is required.")
 
-    if ef <= sf or len(sk) != len(ek):
-        raise ValueError("Invalid frame range or keypoint length mismatch.")
+    object_id = str(args.get("object_id") or uuid.uuid4())
+
+    def _endpoint(raw_object, raw_keypoints, label):
+        if isinstance(raw_object, dict):
+            obj = coerce_object_dict(raw_object, default_id=object_id,
+                                     default_label=label or "")
+            if obj is not None and obj.get("keypoints"):
+                obj.setdefault("type", "keypoint")
+                return obj
+            raise ValueError(
+                "start_object/end_object must carry keypoints.")
+        if not isinstance(raw_keypoints, (list, tuple)) or not raw_keypoints:
+            raise ValueError(
+                "start_keypoints/end_keypoints must be non-empty arrays "
+                "(or pass start_object/end_object).")
+        keypoints = []
+        for index, kp in enumerate(raw_keypoints):
+            if not isinstance(kp, dict):
+                raise ValueError("Each keypoint must be an object with x/y.")
+            coords = []
+            for axis in ("x", "y"):
+                value = kp.get(axis)
+                if isinstance(value, bool):
+                    raise ValueError("Keypoint coordinates must be finite numbers.")
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError("Keypoint coordinates must be finite numbers.")
+                if number != number or number in (float("inf"), float("-inf")):
+                    raise ValueError("Keypoint coordinates must be finite numbers.")
+                coords.append(number)
+            entry = dict(kp)
+            entry.setdefault("name", f"pt_{index}")
+            entry["x"], entry["y"] = coords
+            entry.setdefault("v", 2)
+            keypoints.append(entry)
+        return {"id": object_id, "type": "keypoint", "label": label,
+                "keypoints": keypoints}
+
+    start_obj = _endpoint(args.get("start_object"),
+                          args.get("start_keypoints"), cls)
+    end_obj = _endpoint(args.get("end_object"), args.get("end_keypoints"),
+                        args.get("end_class_name") or cls)
+
+    warnings = []
+    total = ef - sf
+    if total > MAX_MANUAL_GAP:
+        raise ValueError(
+            f"Pose interpolation gap of {total} frames exceeds the "
+            f"manual limit of {MAX_MANUAL_GAP} frames; split the range.")
+    if total > MAX_TRACK_GAP:
+        warnings.append(
+            f"Object {object_id}: keyframe gap is {total} frames "
+            f"(track-gap limit {MAX_TRACK_GAP}); interpolating anyway "
+            "because the range was requested explicitly.")
+
+    _atype = _p0_annotation_type(v_uuid)
+    if _atype not in ("pose", "mixed"):
+        raise ValueError(
+            f"Pose interpolation requires a pose or mixed project; "
+            f"this project is '{_atype}'.")
 
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
-    total = ef - sf
     updates = []
     for i in range(1, total):
         alpha = i / total
         curr_f = sf + i
         exp_ver = _resolve_agent_expected_version(args, v_uuid, curr_f)
-        interp_kpts = []
-        for idx, (p1, p2) in enumerate(zip(sk, ek)):
-            interp_kpts.append({
-                "name": p1.get("name", f"pt_{idx}"),
-                "x": round(p1.get("x", 0) + alpha * (p2.get("x", 0) - p1.get("x", 0)), 2),
-                "y": round(p1.get("y", 0) + alpha * (p2.get("y", 0) - p1.get("y", 0)), 2),
-                "v": min(p1.get("v", 2), p2.get("v", 2))
-            })
+        result, step_warnings = interpolate_object(start_obj, end_obj, alpha)
+        warnings.extend(step_warnings)
+        if result is None:
+            continue
+        result["id"] = object_id
+        new_obj = AnnotationObject.from_dict(result)
 
-        def _mut_kp(curr_ann, _kpts=interp_kpts, _cls=cls):
-            curr_ann.objects.append(AnnotationObject(
-                id=str(uuid.uuid4()),
-                type="keypoint",
-                label=_cls,
-                keypoints=_kpts
-            ))
+        def _mut_kp(curr_ann, _new_obj=new_obj, _oid=object_id):
+            curr_ann.objects = [o for o in curr_ann.objects if o.id != _oid]
+            curr_ann.objects.append(_new_obj)
             return curr_ann
 
         updates.append((v_uuid, curr_f, exp_ver, _mut_kp))
@@ -2351,19 +2544,25 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
     is_admin = bool(user and user.get("role") == "admin")
     batch_res = {}
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Pose interpolation failed.")
+        interpolated = batch_res.get("updated_count", 0)
     else:
         _require_version_info(args)
+        interpolated = 0
 
-    return {"success": True, "interpolated_frames": max(0, total - 1), **_warning_fields(batch_res)}
+    response = {"success": True, "interpolated_frames": interpolated,
+                "object_id": object_id, **_warning_fields(batch_res)}
+    return merge_response_warnings(response, aggregate_warnings(warnings))
 
 
 @register_tool(
     name="z2yy_interpolate_track_gaps",
     category="annotations",
-    description="Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.",
+    description="Batch interpolate object track positions across intermediate unannotated frames between keyframes, preserving each track's shape type (polygon/obb/ellipse/cuboid/keypoint/...) via the shared interpolation core. Parse failures, over-long gaps, mask/tag skips and degradations are returned in warnings.",
     parameters={
         "type": "object",
         "properties": {
@@ -2382,11 +2581,13 @@ def handle_interpolate_pose_keypoints(args: Dict[str, Any]) -> Dict[str, Any]:
             "success": {"type": "boolean"},
             "interpolated_frames_count": {"type": "integer"},
             "tracks_count": {"type": "integer"},
-            "message": {"type": "string"}
+            "message": {"type": "string"},
+            "warnings": {"type": "array"}
         }
     }
 )
 def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
+    from interpolation import merge_response_warnings, plan_track_gap_updates
     video_uuid = _require_video(args.get("video_uuid"))
     object_id = args.get("object_id")
     start_frame = args.get("start_frame")
@@ -2397,108 +2598,60 @@ def handle_interpolate_track_gaps(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"No frames found for video '{video_uuid}'.")
 
     if start_frame is not None or end_frame is not None:
+        if isinstance(start_frame, bool) or isinstance(end_frame, bool):
+            raise ValueError("start_frame/end_frame must be integers.")
         min_f = int(start_frame) if start_frame is not None else 0
         max_f = int(end_frame) if end_frame is not None else 999999999
         frames = [f for f in frames if min_f <= f['frame_number'] <= max_f]
 
-    track_map = {}
-    for f in frames:
-        fn = f['frame_number']
-        if f.get('annotations_json') and f['annotations_json'].strip():
-            try:
-                ann = AnnotationData.from_json(f['annotations_json'])
-                for obj in ann.objects:
-                    b = obj.get_bbox()
-                    if b and len(b) == 4 and obj.id:
-                        if obj.id not in track_map:
-                            track_map[obj.id] = {}
-                        track_map[obj.id][fn] = (b, obj.label)
-            except Exception:
-                pass
-
-        if f.get('bboxes_text'):
-            lines = f['bboxes_text'].strip().split('\n')
-            for line in lines:
-                parts = line.split(',')
-                if len(parts) >= 6:
-                    try:
-                        oid = parts[5].strip()
-                        b = [float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])]
-                        lbl = parts[4].strip()
-                        if oid:
-                            if oid not in track_map:
-                                track_map[oid] = {}
-                            if fn not in track_map[oid]:
-                                track_map[oid][fn] = (b, lbl)
-                    except Exception:
-                        pass
-
-    if object_id:
-        if object_id not in track_map:
-            raise ValueError(f"Track object_id '{object_id}' not found in video frames.")
-        target_tracks = {object_id: track_map[object_id]}
-    else:
-        target_tracks = track_map
+    plan = plan_track_gap_updates(frames, object_id=object_id)
+    if object_id and not plan['found']:
+        raise ValueError(f"Track object_id '{object_id}' not found in video frames.")
 
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
     updates = []
-    tracks_touched = set()
+    version_cache = {}
+    for curr_fn, oid, result in plan['planned']:
+        if curr_fn not in version_cache:
+            version_cache[curr_fn] = _resolve_agent_expected_version(
+                args, video_uuid, curr_fn)
+        new_obj = AnnotationObject.from_dict(result)
 
-    for oid, keyframes_dict in target_tracks.items():
-        sorted_fns = sorted(keyframes_dict.keys())
-        if len(sorted_fns) < 2:
-            continue
+        def _mut_tg(curr_data, _oid=oid, _new_obj=new_obj):
+            curr_data.objects = [o for o in curr_data.objects if o.id != _oid]
+            curr_data.objects.append(_new_obj)
+            return curr_data
 
-        for i in range(len(sorted_fns) - 1):
-            f1 = sorted_fns[i]
-            f2 = sorted_fns[i + 1]
-            gap = f2 - f1
-            if gap <= 1 or gap > 200:
-                continue
-
-            b1, l1 = keyframes_dict[f1]
-            b2, l2 = keyframes_dict[f2]
-
-            for step in range(1, gap):
-                curr_fn = f1 + step
-                exp_ver = _resolve_agent_expected_version(args, video_uuid, curr_fn)
-                t = step / float(gap)
-                ix1 = int(round(b1[0] + (b2[0] - b1[0]) * t))
-                iy1 = int(round(b1[1] + (b2[1] - b1[1]) * t))
-                ix2 = int(round(b1[2] + (b2[2] - b1[2]) * t))
-                iy2 = int(round(b1[3] + (b2[3] - b1[3]) * t))
-
-                def _mut_tg(curr_data, _oid=oid, _l1=l1, _box=[ix1, iy1, ix2, iy2]):
-                    curr_data.objects = [o for o in curr_data.objects if o.id != _oid]
-                    curr_data.objects.append(AnnotationObject(
-                        id=_oid, type='bbox', label=_l1, bbox=_box
-                    ))
-                    return curr_data
-
-                updates.append((video_uuid, curr_fn, exp_ver, _mut_tg))
-                tracks_touched.add(oid)
+        updates.append((video_uuid, curr_fn, version_cache[curr_fn], _mut_tg))
 
     is_admin = bool(user and user.get("role") == "admin")
     batch_res = {}
     if updates:
-        batch_res = database.apply_atomic_frame_updates(updates, user=username, auto_register_classes=is_admin, skip_existing_unregistered_in_video=True)
+        batch_res = database.apply_atomic_frame_updates(
+            updates, user=username, auto_register_classes=is_admin,
+            skip_existing_unregistered_in_video=True)
         if not batch_res.get("success"):
             raise ValueError(batch_res.get("message") or "Track gap interpolation failed.")
         total_interpolated = batch_res.get("updated_count", 0)
-        tracks_interpolated = len(tracks_touched)
+        tracks_interpolated = len(plan['tracks_touched'])
     else:
         _require_version_info(args)
         total_interpolated = 0
         tracks_interpolated = 0
 
-    return {
+    skipped_tracks = plan.get('skipped_gaps', 0)
+    response = {
         "success": True,
         "interpolated_frames_count": total_interpolated,
         "tracks_count": tracks_interpolated,
-        "message": f"Interpolated {total_interpolated} frames across {tracks_interpolated} tracks.",
+        "skipped_tracks": skipped_tracks,
+        "message": (f"Interpolated {total_interpolated} frames across "
+                    f"{tracks_interpolated} tracks; {skipped_tracks} "
+                    "gap(s) skipped (unsupported/type mismatch)."),
         **_warning_fields(batch_res),
     }
+    return merge_response_warnings(response, plan['warnings'])
 
 
 @register_tool(
@@ -2532,6 +2685,11 @@ def handle_simplify_polygon(args: Dict[str, Any]) -> Dict[str, Any]:
     oid = args.get("object_id")
     tol = float(args.get("tolerance", 2.0))
     exp_ver = parse_strict_expected_version(args.get("expected_version"), required=True)
+    _atype = _p0_annotation_type(v_uuid)
+    if _atype not in ("detection", "segmentation", "mixed"):
+        raise ValueError(
+            f"Shape conversion requires a detection, segmentation or mixed "
+            f"project; this project is '{_atype}'.")
     user = resolve_agent_user(args)
     username = user["username"] if user else "agent"
 
@@ -2613,6 +2771,11 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
             target.points = poly
             target.polygon = poly
             target.bbox = None
+            target.holes = []
+            target.obb = None
+            target.ellipse = None
+            target.cuboid = None
+            target.keypoints = None
         else:
             raise ValueError(f"Object '{oid}' is already a polygon or lacks bounding box coordinates.")
     elif target_shape == 'bbox':
@@ -2625,6 +2788,10 @@ def handle_convert_annotation_shape(args: Dict[str, Any]) -> Dict[str, Any]:
             target.points = None
             target.polygon = None
             target.holes = []
+            target.obb = None
+            target.ellipse = None
+            target.cuboid = None
+            target.keypoints = None
         else:
             raise ValueError(f"Object '{oid}' is already a bbox or lacks polygon points.")
     else:
@@ -2909,6 +3076,7 @@ def handle_batch_tag_cluster(args: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("class_name is required.")
     if not isinstance(frames, list) or not frames:
         raise ValueError("frame_numbers must be a non-empty list.")
+    # Frame classifications are cross-type; see the HTTP batchTag route.
 
     user = resolve_agent_user(args)
     is_admin = bool(user and user.get("role") == "admin")

@@ -1,23 +1,19 @@
 <!-- Oriented Bounding Box (OBB) Sidebar Sub-Template -->
 <div class="task-panel task-obb">
-    {% include '_label_inference_tools.html' %}
-
-    <div class="d-flex justify-content-between align-items-center mb-2 mt-3">
-        <h6 class="font-weight-bold text-uppercase text-warning mb-0">
-            <i class="bi bi-compass mr-1"></i> Oriented BBoxes (<span id="obb-count">0</span>)
-        </h6>
+    <div class="tool-section-title mt-3">
+        <span>OBB Tools</span>
+        <i class="bi bi-compass"></i>
     </div>
 
-    <div class="alert alert-dark p-2 small mb-3 text-muted" style="font-size: 0.75rem;">
-        <i class="bi bi-info-circle mr-1"></i><b>SAM Point AI</b>: Click anywhere on an object (plane, bird, car) for instant semantic body-axis OBB.<br>
-        <i class="bi bi-info-circle mr-1"></i><b>Manual</b>: Drag to draw box. Drag corner to resize, top handle to rotate.
+    <div class="alert alert-dark p-2 small mb-2 text-muted" style="font-size: 0.75rem;">
+        <i class="bi bi-info-circle mr-1"></i>Drag to draw. Drag corner to resize, top handle (or R / Shift+R) to rotate.
     </div>
 
     <!-- OBB Rotation & Fine Tuning Panel -->
-    <div id="obb-tools-panel" class="p-2 mb-3 border rounded" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important;">
+    <div id="obb-tools-panel" class="p-2 mb-2 border rounded" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important;">
         <div class="d-flex justify-content-between align-items-center mb-2">
             <span class="small font-weight-bold text-uppercase text-main"><i class="bi bi-arrow-repeat mr-1"></i> Angle Controls</span>
-            <span id="obb-selected-angle-badge" class="badge badge-warning font-monospace" style="font-size: 0.8rem;">θ = 0.0°</span>
+            <span id="obb-selected-angle-badge" class="badge badge-warning font-monospace" style="font-size: 0.8rem;">&theta; = 0.0&deg;</span>
         </div>
 
         <div class="form-group mb-2">
@@ -25,12 +21,12 @@
         </div>
 
         <div class="d-flex justify-content-between mb-2">
-            <button type="button" id="btn-obb-rot-minus-5" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate -5°">-5°</button>
-            <button type="button" id="btn-obb-rot-minus-1" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate -1°">-1°</button>
-            <button type="button" id="btn-obb-straighten" class="btn btn-xs btn-outline-info font-monospace" title="Reset angle to 0° (horizontal)">0°</button>
-            <button type="button" id="btn-obb-rot-plus-1" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate +1°">+1°</button>
-            <button type="button" id="btn-obb-rot-plus-5" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate +5°">+5°</button>
-            <button type="button" id="btn-obb-rot-90" class="btn btn-xs btn-outline-warning font-monospace" title="Rotate 90°">90°</button>
+            <button type="button" id="btn-obb-rot-minus-5" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate -5 degrees">-5&deg;</button>
+            <button type="button" id="btn-obb-rot-minus-1" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate -1 degree">-1&deg;</button>
+            <button type="button" id="btn-obb-straighten" class="btn btn-xs btn-outline-info font-monospace" title="Reset angle to 0 degrees (horizontal)">0&deg;</button>
+            <button type="button" id="btn-obb-rot-plus-1" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate +1 degree">+1&deg;</button>
+            <button type="button" id="btn-obb-rot-plus-5" class="btn btn-xs btn-outline-secondary font-monospace" title="Rotate +5 degrees">+5&deg;</button>
+            <button type="button" id="btn-obb-rot-90" class="btn btn-xs btn-outline-warning font-monospace" title="Rotate 90 degrees">90&deg;</button>
         </div>
 
         <div class="d-flex justify-content-between small text-muted font-monospace mt-1">
@@ -39,9 +35,15 @@
         </div>
     </div>
 
+    <div class="tool-section-title">
+        <span>Objects (<span id="obb-count">0</span>)</span>
+        <i class="bi bi-layers-fill"></i>
+    </div>
     <div id="obb-object-list" class="annotation-object-list">
         <!-- Dynamically rendered OBB items -->
     </div>
+
+    {% include '_label_inference_tools.html' %}
 
     {% include '_attribute_panel.html' %}
 </div>

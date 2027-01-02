@@ -1,17 +1,68 @@
 <!-- Target Detection (Bounding Box) Sidebar Sub-Template -->
 <div class="task-panel task-detection">
-    {% include '_label_inference_tools.html' %}
-    
     <div class="tool-section-title mt-3">
-        <span>Detected Entities</span>
-        <i class="bi bi-layers-fill"></i>
+        <span>Detection Tools</span>
+        <i class="bi bi-bounding-box"></i>
+    </div>
+    <div class="small text-muted font-monospace mb-2" style="line-height:1.35;">
+        Drag to draw a box. Ctrl+D duplicates the selected box; Ctrl+Shift+Arrows copy it to the prev/next frame (same ID).
     </div>
     <div class="mb-2">
         <button type="button" id="btn-convert-shape-det" class="btn btn-xs btn-outline-primary w-100 font-monospace" title="Convert selected BBox into 4-point Polygon for fine edge editing">
             <i class="bi bi-bezier2 mr-1"></i> Convert to Polygon
         </button>
     </div>
-    <div class="flex-grow-1 position-relative" style="min-height: 150px;">
-        <ul id="bbox-list" class="list-group list-group-flush h-100 custom-scrollbar border" style="position: absolute; width: 100%; overflow-y: auto; background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></ul>
+
+    <div class="tool-section-title">
+        <span>Objects (<span id="detection-count">0</span>)</span>
+        <i class="bi bi-layers-fill"></i>
+    </div>
+    <ul id="bbox-list" class="list-group list-group-flush custom-scrollbar border annotation-object-list" style="background: var(--bg-surface-secondary); border-color: var(--border-color) !important; border-radius: var(--radius-sm);"></ul>
+
+    {% include '_label_inference_tools.html' %}
+
+    <div id="det-attribute-panel" class="mt-3">
+        <div class="tool-section-title">
+            <span>Object Attributes</span>
+            <i class="bi bi-sliders"></i>
+        </div>
+        <div id="det-attribute-empty" class="small text-muted font-monospace p-2 border"
+             style="border-color: var(--border-color) !important; border-radius: var(--radius-sm);">
+            Select a box to edit occluded / z-order / custom attributes. Attributes persist in annotations_json and survive box edits.
+        </div>
+        <div id="det-attribute-body" style="display: none;">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="font-weight-bold small text-main" id="det-attribute-title">-</span>
+                <span class="badge badge-secondary font-monospace">BBOX</span>
+            </div>
+            <div class="form-group mb-2">
+                <label class="small font-weight-bold text-muted font-monospace mb-1">OCCLUDED</label>
+                <div class="custom-control custom-switch">
+                    <input type="checkbox" class="custom-control-input" id="det-attribute-occluded">
+                    <label class="custom-control-label small" for="det-attribute-occluded">Mark object as occluded</label>
+                </div>
+            </div>
+            <div class="form-group mb-2">
+                <label class="small font-weight-bold text-muted font-monospace mb-1">Z-ORDER</label>
+                <div class="input-group input-group-sm">
+                    <input type="number" class="form-control tool-input" id="det-attribute-zorder" step="1" aria-label="Z-order layer index" title="Layer index (0 = back); moving renumbers layers without collisions">
+                    <div class="input-group-append">
+                        <button class="btn btn-outline-secondary" type="button" id="det-attribute-z-back" title="Send backward">&darr;</button>
+                        <button class="btn btn-outline-secondary" type="button" id="det-attribute-z-forward" title="Bring forward">&uarr;</button>
+                    </div>
+                </div>
+            </div>
+            <div id="det-attribute-fields"></div>
+            <div class="border-top pt-2 mt-2" style="border-color: var(--border-color) !important;">
+                <div class="small font-weight-bold text-muted font-monospace mb-1">CUSTOM ATTRIBUTE FIELD</div>
+                <div class="input-group input-group-sm mb-1">
+                    <input type="text" class="form-control tool-input" id="det-attribute-new-name" placeholder="e.g. ocr_text" aria-label="New attribute name">
+                    <input type="text" class="form-control tool-input" id="det-attribute-new-value" placeholder="value" aria-label="New attribute value">
+                    <div class="input-group-append">
+                        <button class="btn btn-outline-info" type="button" id="det-attribute-add-field">ADD</button>
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>

@@ -308,6 +308,44 @@ def migrate_db():
         conn.execute(
             text('CREATE INDEX IF NOT EXISTS idx_video_frames_uuid_frame ON video_frames (video_uuid, frame_number)'))
         conn.execute(text('CREATE INDEX IF NOT EXISTS idx_video_frames_uuid ON video_frames (video_uuid)'))
+        # Unique (video_uuid, frame_number): dedupe first, keeping the
+        # row that carries annotations (then highest version, then
+        # newest frame_id), so the constraint can actually be created
+        # on historical databases with duplicate frame rows.
+        try:
+            dup_groups = conn.execute(text(
+                'SELECT video_uuid, frame_number, COUNT(*) c FROM video_frames '
+                'WHERE video_uuid IS NOT NULL AND frame_number IS NOT NULL '
+                'GROUP BY video_uuid, frame_number HAVING c > 1')).fetchall()
+            for dup_vu, dup_fn, _c in dup_groups:
+                rows = conn.execute(text(
+                    'SELECT frame_id, annotations_json, bboxes_text, tags, version '
+                    'FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+                    {"u": dup_vu, "fn": dup_fn}).fetchall()
+                def _keep_key(r):
+                    has_ann = bool((r[1] or '').strip() or (r[2] or '').strip()
+                                   or ((r[3] or '').strip() not in ('', '[]')))
+                    return (has_ann, r[4] or 0, r[0])
+                keep_id = max(rows, key=_keep_key)[0]
+                for r in rows:
+                    if r[0] != keep_id:
+                        conn.execute(text(
+                            'DELETE FROM frame_labels WHERE frame_id = :fid'),
+                            {"fid": r[0]})
+                        conn.execute(text(
+                            'DELETE FROM video_frames WHERE frame_id = :fid'),
+                            {"fid": r[0]})
+            if dup_groups:
+                logging.warning(
+                    f"Deduped {len(dup_groups)} duplicate video_frames "
+                    "(video_uuid, frame_number) group(s) before adding "
+                    "the unique index.")
+            conn.execute(text(
+                'CREATE UNIQUE INDEX IF NOT EXISTS '
+                'uq_video_frames_uuid_frame ON video_frames '
+                '(video_uuid, frame_number)'))
+        except Exception as exc:
+            logging.warning(f"video_frames unique index migration failed: {exc}")
 
         conn.execute(text('''
                           CREATE TABLE IF NOT EXISTS class_tags
@@ -327,7 +365,10 @@ def migrate_db():
                 fid = r[0]
                 vu = r[1] or ''
                 aj_str = r[2]
-                ann_data = AnnotationData.from_json(aj_str)
+                try:
+                    ann_data = _parse_annotations_strict(aj_str)
+                except CorruptAnnotationsError:
+                    continue  # leave frame_labels untouched for corrupt frames
                 unique_labels = ann_data.get_unique_labels()
                 registered_rows = conn.execute(
                     text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
@@ -377,6 +418,11 @@ def migrate_db():
                 convert_suggestions_to_formal_annotations(vu, fn, sb_text)
         except Exception as e:
             logging.error(f"Error migrating historical suggested_bboxes_text: {e}")
+
+    try:
+        migrate_dedupe_dual_write()
+    except Exception as e:
+        logging.error(f"Error in dual-write dedupe migration: {e}", exc_info=True)
 
     force_resync_all_dataset_labels()
 
@@ -466,31 +512,26 @@ def force_resync_all_dataset_labels():
                         """), {"u": v_uuid})
                         logging.warning(f"Video [{v_uuid[:8]}] missing resolution, set to FAILED")
 
-                frame_dir = file_storage.get_frame_dir(v_uuid)
-                if os.path.isdir(frame_dir):
-                    actual_frames = len([f for f in os.listdir(frame_dir) if f.lower().endswith(('.jpg', '.jpeg', '.png'))])
-                    if actual_frames != efc:
-                        conn.execute(text("UPDATE videos SET extracted_frame_count = :c WHERE video_uuid = :u"),
-                                     {"c": actual_frames, "u": v_uuid})
+                # extracted_frame_count means actual non-empty frame
+                # files on disk; calibrate through the shared helper
+                # (same definition as restore/materialize recounts).
+                recount_extracted_frame_count(v_uuid, conn=conn)
 
             rows = conn.execute(
                 text("SELECT frame_id, video_uuid, bboxes_text, tags, annotations_json FROM video_frames")).fetchall()
             for r in rows:
                 fid, vu, bt, t_str, aj_str = r[0], r[1], r[2], r[3], r[4]
+                # frame_labels derive from annotations_json only: the
+                # text columns are projections, and reading labels back
+                # out of them resurrects ghost labels. (Pure-text frames
+                # were materialized by the dedupe migration above; a
+                # corrupt payload contributes no labels.)
                 unique_labels = set()
-
-                if bt and bt.strip():
-                    unique_labels.update(extract_labels(bt))
-
                 if aj_str and aj_str.strip():
-                    ann_data = AnnotationData.from_json(aj_str)
-                    unique_labels.update(ann_data.get_unique_labels())
-
-                if t_str and t_str.strip() and t_str != '[]':
                     try:
-                        tags_list = json.loads(t_str)
-                        unique_labels.update(tags_list)
-                    except Exception:
+                        ann_data = _parse_annotations_strict(aj_str)
+                        unique_labels.update(ann_data.get_unique_labels())
+                    except CorruptAnnotationsError:
                         pass
 
                 registered_rows = conn.execute(
@@ -768,6 +809,44 @@ def update_extracted_frame_count(video_uuid, count):
                      {"c": count, "u": video_uuid})
 
 
+def recount_extracted_frame_count(video_uuid, conn=None):
+    """Reset extracted_frame_count to the actual frame files on disk.
+
+    Single definition shared by startup calibration, backup restore,
+    bulk frame-row creation, rebuild invalidation and cleanup: the
+    number of non-empty frame files in frames/<uuid>/ (see
+    file_storage.count_frame_files).  Pass an existing connection to
+    recount inside the caller's transaction.  Returns the count.
+    """
+    actual = file_storage.count_frame_files(video_uuid)
+    sql = text('UPDATE videos SET extracted_frame_count = :c WHERE video_uuid = :u')
+    if conn is not None:
+        conn.execute(sql, {"c": actual, "u": video_uuid})
+    else:
+        with engine.begin() as own_conn:
+            own_conn.execute(sql, {"c": actual, "u": video_uuid})
+    return actual
+
+
+def note_materialized_frame_count(video_uuid, count=None):
+    """Record materialized frames without ever lowering the count.
+
+    Materializing a subset (one ensure, one export batch) must not
+    overwrite the total with the subset size.  The noted value is the
+    actual frame-file count (or an explicit actual count) and the
+    stored value only grows via MAX, so concurrent materializers
+    cannot clobber each other with a stale smaller total.  Paths that
+    delete frame files use recount_extracted_frame_count instead.
+    """
+    actual = file_storage.count_frame_files(video_uuid) if count is None else max(0, int(count))
+    with engine.begin() as conn:
+        conn.execute(
+            text('UPDATE videos SET extracted_frame_count = '
+                 'MAX(COALESCE(extracted_frame_count, 0), :c) WHERE video_uuid = :u'),
+            {"c": actual, "u": video_uuid})
+    return actual
+
+
 def delete_video(video_uuid):
     with engine.begin() as conn:
         conn.execute(text('DELETE FROM class_labels WHERE video_uuid = :u'), {"u": video_uuid})
@@ -810,19 +889,57 @@ def get_annotated_video_frames(video_uuid):
         return _to_dict(result)
 
 
+def frame_row_is_labeled(annotations_json, bboxes_text, tags,
+                         has_frame_labels=False):
+    """Single labeled-frame definition used by every count/cleanup.
+
+    annotations_json, when present and parseable, is authoritative
+    (objects or classifications); legacy bt/tags only count when aj
+    is absent/empty.  Corrupt aj counts as labeled (unknown content
+    must never be treated as empty and deleted/cleaned).  Frame
+    attributes / ambiguity alone are annotations too.
+    """
+    import json as _json
+    if has_frame_labels:
+        return True
+    aj = (annotations_json or '').strip() if isinstance(
+        annotations_json, str) else annotations_json
+    if aj:
+        try:
+            parsed = _json.loads(aj) if isinstance(aj, str) else aj
+        except Exception:
+            return True
+        if isinstance(parsed, dict):
+            return bool(parsed.get('objects')
+                        or parsed.get('classifications')
+                        or parsed.get('is_ambiguous')
+                        or parsed.get('frame_attributes'))
+        return True
+    if bboxes_text and str(bboxes_text).strip():
+        return True
+    if tags and str(tags).strip() and str(tags).strip() != '[]':
+        try:
+            parsed_tags = _json.loads(tags) if isinstance(tags, str) else tags
+            return isinstance(parsed_tags, list) and len(parsed_tags) > 0
+        except Exception:
+            return True
+    return False
+
+
 def delete_unlabeled_video_frames(video_uuid):
     with engine.begin() as conn:
-        conn.execute(
-            text("""
-                DELETE FROM video_frames 
-                WHERE video_uuid = :u 
-                  AND (annotations_json IS NULL OR TRIM(annotations_json) = '' OR annotations_json = '{"version": 1, "objects": [], "classifications": [], "is_ambiguous": false}')
-                  AND (bboxes_text IS NULL OR TRIM(bboxes_text) = '')
-                  AND (tags IS NULL OR tags = '[]' OR TRIM(tags) = '')
-                  AND frame_id NOT IN (SELECT DISTINCT frame_id FROM frame_labels)
-            """),
-            {"u": video_uuid}
-        )
+        labeled_label_ids = {
+            r[0] for r in conn.execute(
+                text('SELECT DISTINCT frame_id FROM frame_labels')).fetchall()}
+        rows = conn.execute(
+            text('SELECT frame_id, annotations_json, bboxes_text, tags '
+                 'FROM video_frames WHERE video_uuid = :u'),
+            {"u": video_uuid}).fetchall()
+        for fid, aj, bt, tg in rows:
+            if not frame_row_is_labeled(aj, bt, tg, fid in labeled_label_ids):
+                conn.execute(
+                    text('DELETE FROM video_frames WHERE frame_id = :fid'),
+                    {"fid": fid})
         new_total = conn.execute(
             text("SELECT COUNT(*) FROM video_frames WHERE video_uuid = :u"),
             {"u": video_uuid}
@@ -834,8 +951,7 @@ def delete_unlabeled_video_frames(video_uuid):
 
 
 def _recompute_labeled_count(conn, video_uuid):
-    import json as _json
-    labeled_ids = {
+    labeled_label_ids = {
         r[0] for r in conn.execute(
             text("SELECT DISTINCT fl.frame_id FROM frame_labels fl "
                  "INNER JOIN video_frames vf ON fl.frame_id = vf.frame_id "
@@ -844,49 +960,42 @@ def _recompute_labeled_count(conn, video_uuid):
         ).fetchall()
     }
     rows = conn.execute(
-        text(
-            "SELECT frame_id, bboxes_text, tags, annotations_json "
-            "FROM video_frames WHERE video_uuid = :u "
-            "AND ("
-            "  (bboxes_text IS NOT NULL AND TRIM(bboxes_text) != '') "
-            "  OR (tags IS NOT NULL AND TRIM(tags) != '' AND TRIM(tags) != '[]') "
-            "  OR (annotations_json IS NOT NULL AND TRIM(annotations_json) != '')"
-            ")"
-        ),
+        text("SELECT frame_id, bboxes_text, tags, annotations_json "
+             "FROM video_frames WHERE video_uuid = :u"),
         {"u": video_uuid}
     ).fetchall()
-    for fid, bt, tg, aj in rows:
-        if fid in labeled_ids:
-            continue
-        if bt and bt.strip():
-            labeled_ids.add(fid)
-            continue
-        if tg and tg.strip() and tg.strip() != '[]':
-            try:
-                tlist = _json.loads(tg)
-                if isinstance(tlist, list) and len(tlist) > 0:
-                    labeled_ids.add(fid)
-                    continue
-            except Exception:
-                labeled_ids.add(fid)
-                continue
-        if aj and aj.strip():
-            try:
-                parsed = _json.loads(aj)
-                if isinstance(parsed, dict) and (parsed.get('objects') or parsed.get('classifications')):
-                    labeled_ids.add(fid)
-            except Exception:
-                pass
-    return len(labeled_ids)
+    return sum(
+        1 for fid, bt, tg, aj in rows
+        if frame_row_is_labeled(aj, bt, tg, fid in labeled_label_ids))
+
+
+def _format_coord(value):
+    # Preserve sub-pixel precision: integer rounding turned a
+    # 10.6..11.4 box into 11..11 (degenerate) in the projection.
+    text = f"{float(value):.4f}".rstrip('0').rstrip('.')
+    return text if text not in ('', '-0') else '0'
 
 
 def _format_bbox_line(obj):
     bbox = obj.get_bbox() if hasattr(obj, 'get_bbox') else None
     if not bbox or len(bbox) != 4:
         return None
-    x1, y1, x2, y2 = [int(round(float(v))) for v in bbox]
+    try:
+        coords = [float(v) for v in bbox]
+    except (TypeError, ValueError):
+        return None
+    import math as _math
+    if not all(_math.isfinite(v) for v in coords):
+        return None
+    if coords[2] - coords[0] < 1.0 or coords[3] - coords[1] < 1.0:
+        return None
     label = str(getattr(obj, 'label', '') or '')
     obj_id = str(getattr(obj, 'id', '') or '')
+    if any(ch in label + obj_id for ch in (',', '\n', '\r')):
+        # Cannot round-trip through comma/newline-delimited text;
+        # validate() rejects such label/id before save.
+        return None
+    x1, y1, x2, y2 = (_format_coord(v) for v in coords)
     return f"{x1},{y1},{x2},{y2},{label},{obj_id}" if obj_id else f"{x1},{y1},{x2},{y2},{label}"
 
 
@@ -896,6 +1005,601 @@ def _norm_label_set(labels):
     comparisons must not treat a whitespace variant as a different label."""
     return {str(x).strip() for x in (labels or []) if str(x).strip()}
 
+
+# ---------------------------------------------------------------------------
+# Dual-write invariant
+#
+# annotations_json is the single source of truth for a frame.
+#   bboxes_text == _project_bboxes_text(ann_data)   (bbox objects only)
+#   tags        == _project_tags(ann_data)          (classifications)
+#   frame_labels == registered subset of ann_data labels
+# No writer may store caller-supplied text in the projection columns:
+# text input is parsed as a command, applied to ann_data, and the stored
+# columns (and the response) carry the canonical projection. Storing the
+# raw text is what left AABB seed rows of retained non-bbox objects,
+# duplicate rows and no-id rows behind as residue that resurrected on
+# reload while annotations_json said something else.
+# ---------------------------------------------------------------------------
+
+def _project_bboxes_text(ann_data):
+    lines = []
+    for obj in getattr(ann_data, 'objects', None) or []:
+        if getattr(obj, 'type', None) == 'bbox':
+            line = _format_bbox_line(obj)
+            if line:
+                lines.append(line)
+    return "\n".join(lines)
+
+
+def _project_tags(ann_data):
+    classifications = list(getattr(ann_data, 'classifications', None) or [])
+    return json.dumps(classifications, ensure_ascii=False) if classifications else ''
+
+
+def _canonical_annotations_json(ann_data):
+    if ann_data.objects or ann_data.classifications or ann_data.is_ambiguous \
+            or getattr(ann_data, 'frame_attributes', None):
+        return ann_data.to_json()
+    return ''
+
+
+class CorruptAnnotationsError(ValueError):
+    """Stored annotations_json cannot be parsed; never overwrite it silently."""
+
+
+def _parse_annotations_strict(raw):
+    """Parse stored annotations_json or raise CorruptAnnotationsError.
+
+    AnnotationData.from_json() swallows parse errors into an empty frame,
+    which turned every read-modify-write on a corrupt frame into a silent
+    wipe of whatever the payload still held.
+    """
+    from annotation_model import AnnotationData
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return AnnotationData()
+    if isinstance(raw, dict):
+        parsed = raw
+    else:
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise CorruptAnnotationsError(f"annotations_json is not valid JSON: {exc}")
+    if not isinstance(parsed, dict):
+        raise CorruptAnnotationsError("annotations_json is not a JSON object.")
+    objects = parsed.get('objects')
+    if objects is not None and (not isinstance(objects, list)
+                                 or any(not isinstance(o, dict) for o in objects)):
+        raise CorruptAnnotationsError("annotations_json 'objects' must be a list of objects.")
+    classifications = parsed.get('classifications')
+    if classifications is not None and (not isinstance(classifications, list)
+                                        or any(not isinstance(c, str) for c in classifications)):
+        raise CorruptAnnotationsError("annotations_json 'classifications' must be a list of strings.")
+    try:
+        return AnnotationData.from_dict(parsed)
+    except Exception as exc:
+        raise CorruptAnnotationsError(f"annotations_json cannot be decoded: {exc}")
+
+
+def _parse_extra_geometry(extra):
+    """Parse a bboxes_text extra suffix into (kind, points, angle, holes).
+
+    SAM tracking suffix: ``x;y|x;y|x;y|x;y|angle`` (4 OBB corners + angle
+    token). Suggestion suffix: ``x;y|x;y|...`` polygon points, optionally
+    followed by ``,hole|hole#hole`` after the first comma. Returns
+    (None, [], None, []) when the suffix carries no usable geometry.
+    """
+    if not extra or '|' not in str(extra):
+        return None, [], None, []
+    text = str(extra).strip()
+    holes = []
+    if ',' in text:
+        text, holes_text = text.split(',', 1)
+        for hole_str in holes_text.split('#'):
+            hole = []
+            for token in hole_str.split('|'):
+                if ';' in token:
+                    try:
+                        hole.append([float(token.split(';')[0]), float(token.split(';')[1])])
+                    except (TypeError, ValueError):
+                        hole = []
+                        break
+            if len(hole) >= 3:
+                holes.append(hole)
+    tokens = [t for t in text.split('|') if t.strip() != '']
+    points = []
+    angle = None
+    for token in tokens:
+        if ';' in token:
+            try:
+                points.append([float(token.split(';')[0]), float(token.split(';')[1])])
+            except (TypeError, ValueError):
+                return None, [], None, []
+        else:
+            try:
+                angle = float(token)
+            except (TypeError, ValueError):
+                return None, [], None, []
+    if len(points) == 4 and angle is not None:
+        return 'obb', points, angle, holes
+    if len(points) >= 3:
+        return 'polygon', points, angle, holes
+    return None, [], None, []
+
+
+def _object_signature(obj):
+    """Identity signature for exact-duplicate detection (z_order excluded:
+    a re-appended copy differs only in stacking)."""
+    try:
+        data = obj.to_dict()
+    except Exception:
+        return None
+    data.pop('z_order', None)
+    return json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def normalize_annotation_data(ann_data, report=None):
+    """Canonicalize object identity in place; returns the report dict.
+
+    Import/restore/migration path (API saves reject duplicates instead):
+    - empty id            -> assigned a fresh id
+    - exact duplicate     -> extra copies dropped
+    - bbox shadow         -> a bbox object sharing a non-bbox object's id
+                             is the AABB seed residue; the bbox is dropped
+    - distinct same id    -> later object keeps its geometry under a new id
+    - stale derived bbox  -> non-bbox object's bbox field re-synced to its
+                             geometry AABB (only when the field is present)
+    """
+    if report is None:
+        report = {}
+    for key in ('exact_duplicates_removed', 'bbox_shadows_removed',
+                'ids_reassigned', 'empty_ids_assigned', 'bbox_fields_synced'):
+        report.setdefault(key, 0)
+    from annotation_model import geometry_aabb
+
+    kept = []
+    by_id = {}
+    for obj in list(ann_data.objects or []):
+        oid = str(getattr(obj, 'id', '') or '').strip()
+        if not oid:
+            obj.id = str(uuid.uuid4())
+            report['empty_ids_assigned'] += 1
+            kept.append(obj)
+            by_id[obj.id] = obj
+            continue
+        obj.id = oid
+        existing = by_id.get(oid)
+        if existing is None:
+            kept.append(obj)
+            by_id[oid] = obj
+            continue
+        if _object_signature(existing) == _object_signature(obj):
+            report['exact_duplicates_removed'] += 1
+            continue
+        existing_is_bbox = getattr(existing, 'type', None) == 'bbox'
+        obj_is_bbox = getattr(obj, 'type', None) == 'bbox'
+        if existing_is_bbox != obj_is_bbox:
+            # One of them is the AABB seed of the other: keep the shape.
+            report['bbox_shadows_removed'] += 1
+            if existing_is_bbox:
+                kept[kept.index(existing)] = obj
+                by_id[oid] = obj
+            continue
+        obj.id = str(uuid.uuid4())
+        report['ids_reassigned'] += 1
+        kept.append(obj)
+        by_id[obj.id] = obj
+    ann_data.objects = kept
+
+    for obj in ann_data.objects:
+        if getattr(obj, 'type', None) != 'bbox' and getattr(obj, 'bbox', None):
+            aabb = geometry_aabb(obj)
+            if aabb is not None and [float(v) for v in obj.bbox] != [float(v) for v in aabb]:
+                obj.bbox = [float(v) for v in aabb]
+                report['bbox_fields_synced'] += 1
+    ann_data.sanitize_classifications()
+    return report
+
+
+def _materialize_text_frame(bboxes_text, tags_text, annotation_type=None, report=None):
+    """Build ann_data for a frame that only has legacy text columns.
+
+    Pure bboxes_text/tags frames are materialized into annotations_json
+    so the text columns become projections instead of a second truth.
+    Malformed text lines are skipped (counted), never guessed.
+    """
+    from annotation_model import AnnotationData, AnnotationObject
+    from bbox_writer import parse_bbox_line
+    if report is None:
+        report = {}
+    report.setdefault('malformed_text_lines', 0)
+    ann_data = AnnotationData()
+    materialized = False
+    if bboxes_text and str(bboxes_text).strip():
+        for line in str(bboxes_text).split('\n'):
+            if not line.strip():
+                continue
+            parsed = parse_bbox_line(line)
+            if parsed is None or not parsed['label']:
+                report['malformed_text_lines'] += 1
+                continue
+            x1, y1, x2, y2 = parsed['rect']
+            rect = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
+            if rect[2] <= rect[0] or rect[3] <= rect[1]:
+                report['malformed_text_lines'] += 1
+                continue
+            oid = parsed['object_id'] or str(uuid.uuid4())
+            if not parsed['object_id']:
+                report['empty_ids_assigned'] = report.get('empty_ids_assigned', 0) + 1
+            kind, points, angle, holes = _parse_extra_geometry(parsed['extra'])
+            obj = None
+            if kind == 'obb' and annotation_type in ('obb', 'mixed'):
+                obj = _make_obb_object(oid, parsed['label'], points, angle)
+            elif kind in ('obb', 'polygon') and annotation_type in ('segmentation', 'mixed'):
+                obj = AnnotationObject(id=oid, type='polygon', label=parsed['label'],
+                                       points=points, holes=holes, bbox=rect)
+            if obj is None:
+                obj = AnnotationObject(id=oid, type='bbox', label=parsed['label'], bbox=rect)
+            ann_data.objects.append(obj)
+            materialized = True
+    if tags_text and str(tags_text).strip() and str(tags_text).strip() != '[]':
+        try:
+            parsed_tags = json.loads(tags_text)
+        except (TypeError, ValueError):
+            parsed_tags = None
+            report['corrupt_tags'] = report.get('corrupt_tags', 0) + 1
+        if isinstance(parsed_tags, list):
+            ann_data.classifications = [str(t) for t in parsed_tags if str(t).strip()]
+            ann_data.sanitize_classifications()
+            if ann_data.classifications:
+                materialized = True
+    if materialized:
+        report['pure_text_materialized'] = report.get('pure_text_materialized', 0) + 1
+    return ann_data
+
+
+def _make_obb_object(oid, label, corners, angle):
+    import math as _math
+    from annotation_model import AnnotationObject
+    cx = sum(p[0] for p in corners) / len(corners)
+    cy = sum(p[1] for p in corners) / len(corners)
+    w = _math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1])
+    h = _math.hypot(corners[2][0] - corners[1][0], corners[2][1] - corners[1][1])
+    aabb = [min(p[0] for p in corners), min(p[1] for p in corners),
+            max(p[0] for p in corners), max(p[1] for p in corners)]
+    return AnnotationObject(
+        id=oid, type='obb', label=label, points=[list(p) for p in corners],
+        bbox=aabb, angle_deg=angle,
+        obb={'corners': [list(p) for p in corners], 'cx': cx, 'cy': cy,
+             'w': w, 'h': h, 'angle_deg': angle})
+
+
+def normalize_frame_payload(annotations_json, bboxes_text, tags,
+                            annotation_type=None):
+    """One normalization for import / restore / migration.
+
+    Returns (ann_data, canonical_aj, canonical_bt, canonical_tags, report).
+    Raises CorruptAnnotationsError for an unparseable annotations_json:
+    the caller skips the whole frame instead of overwriting it.
+    """
+    report = {}
+    if annotations_json and str(annotations_json).strip():
+        ann_data = _parse_annotations_strict(annotations_json)
+        # Merge classifications that only exist in the tags column
+        # instead of silently dropping them when aj is non-empty.
+        if tags and str(tags).strip() and str(tags).strip() != '[]':
+            try:
+                parsed_tags = json.loads(tags)
+            except (TypeError, ValueError):
+                parsed_tags = None
+                report['corrupt_tags'] = report.get('corrupt_tags', 0) + 1
+            if isinstance(parsed_tags, list):
+                merged = 0
+                for tag in parsed_tags:
+                    tag = str(tag).strip()
+                    if tag and tag not in ann_data.classifications:
+                        ann_data.classifications.append(tag)
+                        merged += 1
+                if merged:
+                    report['merged_tag_classifications'] = \
+                        report.get('merged_tag_classifications', 0) + merged
+                    ann_data.sanitize_classifications()
+        # Legacy bbox lines not represented in aj are ghost residue:
+        # never resurrect them, but count them in the report instead
+        # of dropping them silently.
+        if bboxes_text and str(bboxes_text).strip():
+            aj_ids = {str(o.id) for o in ann_data.objects}
+            ghost = 0
+            for line in str(bboxes_text).split('\n'):
+                if not line.strip():
+                    continue
+                from bbox_writer import parse_bbox_line
+                parsed_line = parse_bbox_line(line)
+                if parsed_line is None:
+                    report['malformed_text_lines'] = \
+                        report.get('malformed_text_lines', 0) + 1
+                    continue
+                oid = parsed_line['object_id']
+                if oid and oid in aj_ids:
+                    continue
+                # An id-less line matching an aj bbox exactly is its
+                # projection; anything else is residue.
+                rect = parsed_line['rect']
+                if not oid and any(
+                        getattr(o, 'type', None) == 'bbox'
+                        and o.bbox and len(o.bbox) == 4
+                        and all(abs(float(o.bbox[i]) - float(rect[i])) <= 0.5
+                                for i in range(4))
+                        and str(o.label).strip() == parsed_line['label']
+                        for o in ann_data.objects):
+                    continue
+                ghost += 1
+            if ghost:
+                report['bt_ghost_lines_dropped'] = \
+                    report.get('bt_ghost_lines_dropped', 0) + ghost
+    else:
+        ann_data = _materialize_text_frame(bboxes_text, tags, annotation_type, report)
+    normalize_annotation_data(ann_data, report)
+    return (ann_data, _canonical_annotations_json(ann_data),
+            _project_bboxes_text(ann_data), _project_tags(ann_data), report)
+
+
+def load_frame_ann_data(video_uuid, frame_number, annotation_type=None):
+    """Strict read-modify-write load for AI/background writers.
+
+    Returns (ann_data, error_message).  Corrupt annotations_json is
+    an error (never an empty frame to overwrite); pure bt/tags frames
+    are materialized with the video's annotation_type so polygon/OBB
+    shape suffixes survive.  Missing frame is an error too.
+    """
+    from annotation_model import AnnotationData
+    with engine.connect() as conn:
+        row = conn.execute(
+            text('SELECT annotations_json, bboxes_text, tags FROM video_frames '
+                 'WHERE video_uuid = :u AND frame_number = :fn'),
+            {"u": video_uuid, "fn": int(frame_number)}).fetchone()
+        if row is None:
+            return None, f"Frame #{frame_number} not found."
+        aj, bt, tg = row[0], row[1], row[2]
+        if annotation_type is None:
+            at_row = conn.execute(
+                text('SELECT annotation_type FROM videos WHERE video_uuid = :u'),
+                {"u": video_uuid}).fetchone()
+            annotation_type = at_row[0] if at_row and at_row[0] else None
+    if aj and str(aj).strip():
+        try:
+            ann_data = _parse_annotations_strict(aj)
+        except CorruptAnnotationsError as exc:
+            return None, (f"Frame #{frame_number} has corrupt "
+                          f"annotations_json and was not modified: {exc}")
+        # Merge tags-only classifications (same rule as normalize).
+        if tg and str(tg).strip() and str(tg).strip() != '[]':
+            try:
+                parsed_tags = json.loads(tg)
+            except (TypeError, ValueError):
+                parsed_tags = None
+            if isinstance(parsed_tags, list):
+                for tag in parsed_tags:
+                    tag = str(tag).strip()
+                    if tag and tag not in ann_data.classifications:
+                        ann_data.classifications.append(tag)
+                ann_data.sanitize_classifications()
+        return ann_data, None
+    return _materialize_text_frame(bt, tg, annotation_type), None
+
+
+def _apply_retained_command(obj, rect, label, extra):
+    """Apply a tracking AABB command to a retained non-bbox object.
+
+    The command rect is the object's new AABB seed. With a geometry
+    suffix (OBB corners / polygon points) the shape is replaced by the
+    tracked geometry; without one the shape is rigidly translated by
+    the AABB delta measured on the geometry itself (the derived bbox
+    field may be stale and must not define the delta). Afterwards
+    obj.bbox is the geometry AABB and the label matches the command.
+    """
+    import math as _math
+    from annotation_model import geometry_aabb, translate_object_geometry
+    kind, points, angle, holes = _parse_extra_geometry(extra)
+    old_aabb = geometry_aabb(obj)
+    old_holes = [ [list(p) for p in hole]
+                  for hole in (getattr(obj, 'holes', None) or []) ]
+    if kind == 'obb' and getattr(obj, 'type', None) == 'obb':
+        old_center = None
+        if old_aabb is not None:
+            old_center = [(old_aabb[0] + old_aabb[2]) / 2, (old_aabb[1] + old_aabb[3]) / 2]
+        obj.points = [list(p) for p in points]
+        cx = sum(p[0] for p in points) / len(points)
+        cy = sum(p[1] for p in points) / len(points)
+        w = _math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1])
+        h = _math.hypot(points[2][0] - points[1][0], points[2][1] - points[1][1])
+        if not isinstance(getattr(obj, 'obb', None), dict):
+            obj.obb = {}
+        # Auxiliary point lists ride along by the centroid delta so they
+        # do not keep pointing at the pre-tracking location.
+        if old_center is not None:
+            from annotation_model import _translate_points_in_place
+            seen = set()
+            for key in ("polygon", "semantic_polygon", "orientation_axis"):
+                _translate_points_in_place(obj.obb.get(key),
+                                           cx - old_center[0], cy - old_center[1], seen)
+        obj.obb['corners'] = [list(p) for p in points]
+        obj.obb['cx'] = cx
+        obj.obb['cy'] = cy
+        obj.obb['w'] = w
+        obj.obb['h'] = h
+        if angle is not None:
+            obj.obb['angle_deg'] = angle
+            obj.angle_deg = angle
+    elif kind in ('obb', 'polygon') and getattr(obj, 'type', None) in ('polygon', 'mask'):
+        obj.points = [list(p) for p in points]
+        if holes:
+            obj.holes = holes
+        elif old_holes and old_aabb is not None:
+            # Extra replaced the outer ring but carried no holes:
+            # carry existing holes along by the same AABB affine map
+            # instead of leaving them at the pre-tracking location.
+            new_aabb = [min(p[0] for p in points), min(p[1] for p in points),
+                        max(p[0] for p in points), max(p[1] for p in points)]
+            sw = float(old_aabb[2]) - float(old_aabb[0])
+            sh = float(old_aabb[3]) - float(old_aabb[1])
+            if sw > 0 and sh > 0:
+                sx = (new_aabb[2] - new_aabb[0]) / sw
+                sy = (new_aabb[3] - new_aabb[1]) / sh
+                obj.holes = [
+                    [[new_aabb[0] + (float(p[0]) - float(old_aabb[0])) * sx,
+                      new_aabb[1] + (float(p[1]) - float(old_aabb[1])) * sy]
+                     for p in hole]
+                    for hole in old_holes]
+    else:
+        if old_aabb is not None:
+            # Follow center AND size: affine-map the shape from its
+            # old AABB onto the tracked rect.
+            from annotation_model import affine_object_geometry
+            affine_object_geometry(
+                obj, [float(v) for v in old_aabb],
+                [float(v) for v in rect])
+    obj.label = str(label).strip()
+    new_aabb = geometry_aabb(obj)
+    if new_aabb is not None:
+        obj.bbox = [float(v) for v in new_aabb]
+    else:
+        obj.bbox = [float(v) for v in rect]
+
+
+def _rebuild_frame_labels_conn(conn, frame_id, video_uuid, ann_data):
+    """frame_labels from ann_data only (registered subset)."""
+    conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
+    unique_labels = _norm_label_set(ann_data.get_unique_labels())
+    if not unique_labels:
+        return unique_labels, set()
+    reg_rows = conn.execute(
+        text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
+        {"vu": video_uuid}
+    ).fetchall()
+    reg_set = _norm_label_set(r[0] for r in reg_rows)
+    allowed = [lbl for lbl in unique_labels if lbl in reg_set]
+    if allowed:
+        conn.execute(
+            text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'),
+            [{"fid": frame_id, "ln": label} for label in allowed])
+    return unique_labels, reg_set
+
+DUAL_WRITE_MIGRATION_KEY = 'dual_write_dedupe_v1'
+
+
+def migrate_dedupe_dual_write(dry_run=False, force=False):
+    """One-time stock cleanup of dual-write residue.
+
+    Every frame is run through normalize_frame_payload: exact duplicates
+    and bbox shadows drop, distinct same-id objects keep geometry under
+    a fresh id, empty ids mint, pure-text frames materialize into
+    annotations_json, and bboxes_text/tags are regenerated as
+    projections. Corrupt annotations_json frames are skipped whole
+    (never overwritten) and frames whose normalized form still fails
+    validation are left untouched; both are counted in the report.
+    Changed frames get version+1 and rebuilt frame_labels. A marker row
+    makes the migration one-time; dry_run reports without writing (and
+    without setting the marker), force re-runs (idempotent: a second
+    run changes nothing).
+    """
+    report = {
+        'dry_run': bool(dry_run),
+        'skipped_marker': False,
+        'frames_scanned': 0,
+        'frames_changed': 0,
+        'corrupt_skipped': 0,
+        'invalid_skipped': 0,
+        'exact_duplicates_removed': 0,
+        'bbox_shadows_removed': 0,
+        'ids_reassigned': 0,
+        'empty_ids_assigned': 0,
+        'bbox_fields_synced': 0,
+        'pure_text_materialized': 0,
+        'malformed_text_lines': 0,
+        'corrupt_tags': 0,
+        'merged_tag_classifications': 0,
+        'bt_ghost_lines_dropped': 0,
+        'projection_residue_cleared': 0,
+    }
+    now_ms = int(time.time() * 1000)
+    with engine.begin() as conn:
+        conn.execute(text(
+            'CREATE TABLE IF NOT EXISTS schema_migrations '
+            '(migration_key TEXT PRIMARY KEY, applied_at_ms INTEGER, report_json TEXT)'))
+        marker = conn.execute(
+            text('SELECT migration_key FROM schema_migrations WHERE migration_key = :k'),
+            {"k": DUAL_WRITE_MIGRATION_KEY}).fetchone()
+        if marker and not force and not dry_run:
+            report['skipped_marker'] = True
+            return report
+
+        rows = conn.execute(text(
+            'SELECT vf.frame_id, vf.video_uuid, vf.frame_number, vf.annotations_json, '
+            'vf.bboxes_text, vf.tags, v.annotation_type '
+            'FROM video_frames vf LEFT JOIN videos v ON v.video_uuid = vf.video_uuid'
+        )).fetchall()
+        affected_videos = set()
+        for row in rows:
+            fid, vu, _fn, aj_raw, bt_raw, tags_raw, ann_type = row
+            report['frames_scanned'] += 1
+            try:
+                ann_data, canon_aj, canon_bt, canon_tags, frame_report = \
+                    normalize_frame_payload(aj_raw, bt_raw, tags_raw, ann_type)
+            except CorruptAnnotationsError:
+                report['corrupt_skipped'] += 1
+                continue
+            if ann_data.validate():
+                report['invalid_skipped'] += 1
+                continue
+            for key in ('exact_duplicates_removed', 'bbox_shadows_removed',
+                        'ids_reassigned', 'empty_ids_assigned',
+                        'bbox_fields_synced', 'pure_text_materialized',
+                        'malformed_text_lines', 'corrupt_tags',
+                        'merged_tag_classifications',
+                        'bt_ghost_lines_dropped'):
+                report[key] += frame_report.get(key, 0)
+            identity_changed = any(frame_report.get(k, 0) for k in (
+                'exact_duplicates_removed', 'bbox_shadows_removed',
+                'ids_reassigned', 'empty_ids_assigned',
+                'bbox_fields_synced', 'pure_text_materialized',
+                'merged_tag_classifications'))
+            # Semantic projection comparison: trailing newline / '[]'
+            # tags / NULL vs '' are the same projection, not residue.
+            bt_stored = (bt_raw or '').strip()
+            tags_stored = (tags_raw or '').strip()
+            if tags_stored == '[]':
+                tags_stored = ''
+            projection_changed = (bt_stored != canon_bt.strip()
+                                  or tags_stored != canon_tags.strip())
+            if projection_changed:
+                report['projection_residue_cleared'] += 1
+            if not identity_changed and not projection_changed:
+                continue
+            report['frames_changed'] += 1
+            if dry_run:
+                continue
+            conn.execute(
+                text('UPDATE video_frames SET annotations_json = :aj, bboxes_text = :bt, '
+                     'tags = :tg, version = COALESCE(version, 1) + 1, updated_at_ms = :t '
+                     'WHERE frame_id = :fid'),
+                {"aj": canon_aj, "bt": canon_bt, "tg": canon_tags,
+                 "t": now_ms, "fid": fid})
+            _rebuild_frame_labels_conn(conn, fid, vu, ann_data)
+            if vu:
+                affected_videos.add(vu)
+        if not dry_run:
+            for vu in affected_videos:
+                conn.execute(
+                    text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
+                    {"c": _recompute_labeled_count(conn, vu), "u": vu})
+            conn.execute(
+                text('INSERT INTO schema_migrations (migration_key, applied_at_ms, report_json) '
+                     'VALUES (:k, :t, :r) ON CONFLICT(migration_key) DO UPDATE SET '
+                     'applied_at_ms = :t, report_json = :r'),
+                {"k": DUAL_WRITE_MIGRATION_KEY, "t": now_ms,
+                 "r": json.dumps(report, ensure_ascii=False)})
+    logging.info(f"Dual-write dedupe migration report: {report}")
+    return report
 
 def _decode_json_string_token(raw_token):
     """Decode a JSON string body (unicode/quote/backslash escapes)."""
@@ -1191,15 +1895,9 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
         ann_data = AnnotationData.empty()
         annotations_json_str = ''
 
-    # Keep legacy dual-track columns synchronized so deleted items cannot resurrect
-    synced_tags = _json.dumps(ann_data.classifications, ensure_ascii=False) if ann_data.classifications else ''
-    bbox_lines = []
-    for obj in ann_data.objects:
-        if getattr(obj, 'type', None) == 'bbox':
-            line = _format_bbox_line(obj)
-            if line:
-                bbox_lines.append(line)
-    synced_bboxes_text = "\n".join(bbox_lines)
+    # Projection columns are derived from ann_data, never caller text.
+    synced_tags = _project_tags(ann_data)
+    synced_bboxes_text = _project_bboxes_text(ann_data)
 
     now_ms = int(time.time() * 1000)
     _warn_pending = []
@@ -1334,6 +2032,8 @@ def save_frame_annotations(video_uuid, frame_number, annotations_json_str, expec
             "success": True,
             "version": new_version,
             "last_modified_by": user or 'system',
+            "bboxes_text": synced_bboxes_text,
+            "tags": synced_tags,
             **_class_registration_warning_fields(newly_registered, skipped_unregistered),
         }
     _mark_skipped_warned(user or 'system', video_uuid, frame_number, _warn_pending)
@@ -1371,6 +2071,11 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
     skipped_unregistered_all = set()
     _warn_pending = []  # (video_uuid, frame_number, label) marked on success
     _removed_by_frame = []
+    _ann_type_cache = {}
+    # skip_existing scan is per-video, not per-frame: cache the label
+    # set so a batch touching N frames does not full-scan the video
+    # N times.
+    _other_labels_cache = {}
 
     # Group mutators by (video_uuid, frame_number) so multi-object/multi-track edits on
     # the same frame inside one batch never self-conflict with their own CAS bump.
@@ -1437,17 +2142,33 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
 
                 raw_aj = (m.get('annotations_json') or '').strip()
                 if raw_aj:
-                    ann_data = AnnotationData.from_json(raw_aj)
+                    try:
+                        ann_data = _parse_annotations_strict(raw_aj)
+                    except CorruptAnnotationsError as exc:
+                        # Never let a mutator overwrite a corrupt payload
+                        # it could not read: abort the whole batch.
+                        raise _AtomicBatchAbort({
+                            "success": False,
+                            "corrupt": True,
+                            "video_uuid": vu,
+                            "frame_number": fn,
+                            "message": f"Frame #{fn} has corrupt annotations_json and was not modified: {exc}",
+                        })
                 else:
-                    ann_data = AnnotationData()
-                    raw_tags = (m.get('tags') or '').strip()
-                    if raw_tags and raw_tags != '[]':
-                        try:
-                            tlist = _json.loads(raw_tags)
-                            if isinstance(tlist, list):
-                                ann_data.classifications = [str(x) for x in tlist if isinstance(x, str) and x.strip()]
-                        except Exception:
-                            pass
+                    # Legacy pure-text frame: materialize bboxes_text/tags
+                    # (with the video's annotation_type, so polygon/OBB
+                    # suffixes keep their shape) so the mutator (and
+                    # the projection write) cannot silently wipe boxes
+                    # that only exist as text.
+                    if vu not in _ann_type_cache:
+                        _at = conn.execute(
+                            text('SELECT annotation_type FROM videos '
+                                 'WHERE video_uuid = :u'),
+                            {"u": vu}).fetchone()
+                        _ann_type_cache[vu] = _at[0] if _at else None
+                    ann_data = _materialize_text_frame(
+                        m.get('bboxes_text'), m.get('tags'),
+                        _ann_type_cache[vu])
 
                 pre_labels = _norm_label_set(ann_data.get_unique_labels())
                 if raw_aj:
@@ -1506,14 +2227,8 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                     })
                 assert_finite_numbers(new_ann.to_dict())
                 aj_str = _json.dumps(new_ann.to_dict(), ensure_ascii=False, allow_nan=False)
-                synced_tags = _json.dumps(new_ann.classifications, ensure_ascii=False) if new_ann.classifications else ''
-                bbox_lines = []
-                for obj in new_ann.objects:
-                    if getattr(obj, 'type', None) == 'bbox':
-                        line = _format_bbox_line(obj)
-                        if line:
-                            bbox_lines.append(line)
-                synced_bt = "\n".join(bbox_lines)
+                synced_tags = _project_tags(new_ann)
+                synced_bt = _project_bboxes_text(new_ann)
 
                 if exp_ver is not None:
                     res = conn.execute(
@@ -1573,15 +2288,20 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                     if auto_register_classes:
                         newly_introduced = [lbl for lbl in unique_labels if lbl not in pre_labels]
                         if skip_existing_unregistered_in_video and newly_introduced:
-                            other_rows = conn.execute(
+                            if vu in _other_labels_cache:
+                                other_labels = _other_labels_cache[vu]
+                                kept = [lbl for lbl in newly_introduced if lbl in reg_set or lbl not in other_labels]
+                                newly_introduced = kept
+                            else:
+                              other_rows = conn.execute(
                                 text(
                                     "SELECT annotations_json, bboxes_text, tags FROM video_frames "
                                     "WHERE video_uuid = :vu AND frame_id != :fid"
                                 ),
                                 {"vu": vu, "fid": fid}
-                            ).fetchall()
-                            other_labels = set()
-                            for o_aj, o_bt, o_tg in other_rows:
+                              ).fetchall()
+                              other_labels = set()
+                              for o_aj, o_bt, o_tg in other_rows:
                                 if o_aj and str(o_aj).strip():
                                     # Corrupt planted payload: its labels
                                     # still count as existing-unregistered.
@@ -1596,6 +2316,7 @@ def apply_atomic_frame_updates(updates, user='system', auto_register_classes=Fal
                                     except Exception:
                                         other_labels.update(_labels_from_corrupt_annotations(str(o_tg)))
                             other_labels = _norm_label_set(other_labels)
+                            _other_labels_cache.setdefault(vu, other_labels)
                             kept = [lbl for lbl in newly_introduced if lbl in reg_set or lbl not in other_labels]
                             newly_introduced = kept
                         newly_registered_all.update(
@@ -1716,39 +2437,86 @@ def get_video_keypoint_schema(video_uuid):
 
 
 @db_retry()
-@db_retry()
 def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=None, user=None, auto_register_classes=False):
-    from annotation_model import is_valid_class_label
-    for _lbl in extract_labels(bboxes_text or ''):
-        if not is_valid_class_label(_lbl):
-            return {"success": False, "message": f"Invalid class label {_lbl!r}: non-finite numeric labels are not allowed."}
-    # Canonicalize the stored label field (' car ' -> 'car') so bboxes_text
-    # matches the registered class exactly, like annotations_json.
-    if bboxes_text:
-        _lines = []
-        for _line in str(bboxes_text).split('\n'):
-            _parts = _line.split(',')
-            if len(_parts) >= 5:
-                try:
-                    [float(_c) for _c in _parts[:4]]
-                    _parts[4] = _parts[4].strip()
-                    _line = ','.join(_parts)
-                except ValueError:
-                    pass
-            _lines.append(_line)
-        bboxes_text = '\n'.join(_lines)
+    """Apply a bboxes_text command to a frame.
+
+    The text is a command, not a column value: lines are parsed, applied
+    to annotations_json (the source of truth), and bboxes_text/tags are
+    stored as canonical projections of the result. The response carries
+    the canonical bboxes_text so client caches never keep the raw input
+    (AABB seed rows of retained objects, duplicate rows, id-less rows).
+
+    Command semantics per line ``x1,y1,x2,y2,label[,id[,extra]]``:
+    - id matches a bbox object      -> update its rect/label in place
+    - id matches a non-bbox object  -> retained: translate/replace its
+                                       geometry to the tracked AABB
+    - id is new                     -> create (obb/polygon from a geometry
+                                       suffix on obb/segmentation/mixed
+                                       videos, bbox otherwise)
+    - no id                         -> reuse an unmatched bbox object with
+                                       identical label+rect (identity does
+                                       not churn on re-save), else create
+                                       with a fresh id
+    Bbox objects absent from the command are deleted; non-bbox objects
+    absent from the command are kept untouched. Exact duplicate lines
+    are deduplicated; the same id with different geometry/label, a
+    malformed line, or a corrupt stored annotations_json rejects the
+    save without writing anything.
+    """
+    from annotation_model import AnnotationData, AnnotationObject, is_valid_class_label
+    from bbox_writer import parse_bbox_line
+
+    if bboxes_text is not None and not isinstance(bboxes_text, str):
+        return {"success": False, "message": "Invalid bboxes_text: must be a string."}
+    commands = []
+    seen_signatures = {}
+    seen_idless = set()
+    skipped_degenerate = 0
+    for raw_line in str(bboxes_text or '').split('\n'):
+        if not raw_line.strip():
+            continue
+        parsed = parse_bbox_line(raw_line)
+        if parsed is None:
+            return {"success": False,
+                    "message": f"Invalid bbox line {raw_line.strip()!r}: expected x1,y1,x2,y2,label[,id[,extra]]."}
+        x1, y1, x2, y2 = parsed['rect']
+        rect = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
+        if rect[2] - rect[0] < 1 or rect[3] - rect[1] < 1:
+            # Degenerate tracking rows are dropped and counted, not
+            # allowed to fail (or silently shrink) the whole frame.
+            skipped_degenerate += 1
+            continue
+        label = parsed['label']
+        if not is_valid_class_label(label):
+            return {"success": False,
+                    "message": f"Invalid class label {label!r}: non-finite numeric labels are not allowed."}
+        oid = parsed['object_id']
+        if oid:
+            signature = (tuple(rect), label, parsed['extra'])
+            if oid in seen_signatures:
+                if seen_signatures[oid] != signature:
+                    return {"success": False,
+                            "message": f"Duplicate object id '{oid}' with different geometry or label."}
+                continue  # exact duplicate line: deduplicate
+            seen_signatures[oid] = signature
+        else:
+            signature = (tuple(rect), label, parsed['extra'])
+            if signature in seen_idless:
+                continue  # id-less exact duplicate line
+            seen_idless.add(signature)
+        commands.append({'rect': rect, 'label': label, 'id': oid, 'extra': parsed['extra']})
+
     _warn_pending = []
     _newly_registered_done = []
     _removed_labels = set()
     now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
-            text('SELECT frame_id, annotations_json, bboxes_text, version, last_modified_by FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            text('SELECT frame_id, annotations_json, bboxes_text, tags, version, last_modified_by FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
             {"u": video_uuid, "fn": frame_number}
         ).fetchone()
-
         if not frame:
-            logging.error(f"无法为 video {video_uuid}, frame {frame_number} 找到 frame_id。")
+            logging.error(f"Failed to find frame_id for video {video_uuid}, frame {frame_number}.")
             return {"success": False, "not_found": True, "message": "Frame not found."}
 
         curr_ver = frame._mapping.get('version') or 1
@@ -1763,46 +2531,131 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
             }
 
         frame_id = frame._mapping['frame_id']
+        if not commands and skipped_degenerate:
+            # Every row was degenerate: leave existing annotations
+            # untouched instead of applying an empty command (which
+            # would delete bbox objects).
+            return {"success": True, "version": int(curr_ver),
+                    "skipped_degenerate": skipped_degenerate,
+                    "warnings": [f"{skipped_degenerate} degenerate bbox "
+                                 "row(s) were dropped; frame unchanged."],
+                    "bboxes_text": frame._mapping.get('bboxes_text') or '',
+                    "tags": frame._mapping.get('tags') or ''}
         aj = frame._mapping.get('annotations_json')
-        from annotation_model import AnnotationData, AnnotationObject
-        from bbox_writer import convert_text_to_rects_and_labels
-
-        if aj and isinstance(aj, str) and aj.strip():
+        if aj and str(aj).strip():
             try:
-                ann_data = AnnotationData.from_json(aj)
-            except Exception:
-                ann_data = AnnotationData()
+                ann_data = _parse_annotations_strict(aj)
+            except CorruptAnnotationsError as exc:
+                return {"success": False, "corrupt": True,
+                        "message": f"Frame #{frame_number} has corrupt annotations_json and was not modified: {exc}"}
         else:
-            ann_data = AnnotationData()
+            # Legacy frame: classifications may live only in tags; keep
+            # them (bboxes are replaced by the command below).
+            ann_data = _materialize_text_frame(None, frame._mapping.get('tags'))
 
         pre_labels = _norm_label_set(ann_data.get_unique_labels())
         pre_counts = _label_counts(ann_data)
         prev_bt = (frame._mapping.get('bboxes_text') or '').strip()
         if prev_bt:
             pre_labels.update(extract_labels(prev_bt))
-        # Replace bbox objects in annotations_json to match bboxes_text (prevents resurrection)
-        ann_data.objects = [o for o in ann_data.objects if getattr(o, 'type', None) != 'bbox']
-        if bboxes_text and str(bboxes_text).strip():
-            rects, labels, ids = convert_text_to_rects_and_labels(bboxes_text)
-            for idx, rect in enumerate(rects):
-                lbl = labels[idx] if idx < len(labels) else ''
-                oid = ids[idx] if ids and idx < len(ids) and ids[idx] else f"bbox_{now_ms}_{idx}"
-                ann_data.objects.append(AnnotationObject(
-                    id=oid,
-                    type='bbox',
-                    label=lbl,
-                    bbox=[float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])],
-                ))
 
-        synced_aj = ann_data.to_json() if (ann_data.objects or ann_data.classifications or ann_data.is_ambiguous) else ''
+        existing_by_id = {}
+        for obj in ann_data.objects:
+            oid = str(getattr(obj, 'id', '') or '').strip()
+            if oid and oid not in existing_by_id:
+                existing_by_id[oid] = obj
+        # Unmatched bbox objects available for id-less identity reuse.
+        reusable = [o for o in ann_data.objects if getattr(o, 'type', None) == 'bbox']
+        annotation_type = None
+        original_objects = list(ann_data.objects)
+        created_objects = []
+        claimed = set()
+
+        for cmd in commands:
+            rect, label, oid, extra = cmd['rect'], cmd['label'], cmd['id'], cmd['extra']
+            target = existing_by_id.get(oid) if oid else None
+            if target is not None and id(target) in claimed:
+                return {"success": False,
+                        "message": f"Duplicate object id '{oid}'."}
+            if target is not None and getattr(target, 'type', None) != 'bbox':
+                _apply_retained_command(target, rect, label, extra)
+                claimed.add(id(target))
+                continue
+            if target is None and not oid:
+                # Tolerance match (<= 0.5px per coordinate, the
+                # projection rounding bound) choosing the nearest
+                # candidate, so identity/metadata do not churn when
+                # a sub-pixel box round-trips through integer text.
+                best = None
+                best_err = None
+                for candidate in reusable:
+                    if id(candidate) in claimed:
+                        continue
+                    cand_bbox = getattr(candidate, 'bbox', None) or []
+                    if str(getattr(candidate, 'label', '') or '').strip() != label \
+                            or len(cand_bbox) != 4:
+                        continue
+                    try:
+                        errs = [abs(float(cand_bbox[i]) - float(rect[i]))
+                                for i in range(4)]
+                    except (TypeError, ValueError):
+                        continue
+                    if max(errs) <= 0.5 and (best_err is None
+                                             or sum(errs) < best_err):
+                        best, best_err = candidate, sum(errs)
+                target = best
+            if target is not None:
+                # In-place update: metadata bboxes_text cannot express
+                # (attributes, occluded, z_order, track identity) is
+                # preserved, so a geometry save never wipes
+                # attribute-panel edits. Frame attributes likewise
+                # survive via _canonical_annotations_json below.
+                target.bbox = [float(v) for v in rect]
+                target.label = label
+                claimed.add(id(target))
+                continue
+            if annotation_type is None:
+                _at_row = conn.execute(
+                    text('SELECT annotation_type FROM videos WHERE video_uuid = :u'),
+                    {"u": video_uuid}).fetchone()
+                annotation_type = (_at_row[0] if _at_row and _at_row[0] else 'detection')
+            kind, points, angle, holes = _parse_extra_geometry(extra)
+            new_id = oid or str(uuid.uuid4())
+            if kind == 'obb' and annotation_type in ('obb', 'mixed'):
+                created_objects.append(_make_obb_object(new_id, label, points, angle))
+            elif kind in ('obb', 'polygon') and annotation_type in ('segmentation', 'mixed'):
+                created_objects.append(AnnotationObject(
+                    id=new_id, type='polygon', label=label, points=points,
+                    holes=holes, bbox=[float(v) for v in rect]))
+            else:
+                created_objects.append(AnnotationObject(
+                    id=new_id, type='bbox', label=label,
+                    bbox=[float(v) for v in rect]))
+
+        # Original order for survivors (unclaimed non-bbox objects are
+        # kept; unclaimed bbox objects are deleted by the command),
+        # then newly created objects in command order.
+        ann_data.objects = [
+            o for o in original_objects
+            if id(o) in claimed or getattr(o, 'type', None) != 'bbox'
+        ] + created_objects
+        val_errors = ann_data.validate()
+        if val_errors:
+            return {"success": False,
+                    "message": f"Invalid annotation object(s): {val_errors[0]}",
+                    "errors": val_errors}
+
+        synced_aj = _canonical_annotations_json(ann_data)
+        synced_bt = _project_bboxes_text(ann_data)
+        synced_tags = _project_tags(ann_data)
         if expected_version is not None:
             upd_res = conn.execute(
                 text(
-                    'UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, '
+                    'UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, tags = :tg, suggested_bboxes_text = :sb, '
                     'version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u '
                     'WHERE frame_id = :fid AND (version = :exp OR (version IS NULL AND :exp = 1))'
                 ),
-                {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id, "exp": int(expected_version)}
+                {"bt": synced_bt, "aj": synced_aj, "tg": synced_tags, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id, "exp": int(expected_version)}
             )
             if upd_res.rowcount == 0:
                 latest = conn.execute(
@@ -1820,17 +2673,17 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                 }
         else:
             conn.execute(
-                text('UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
-                {"bt": bboxes_text or '', "aj": synced_aj, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
+                text('UPDATE video_frames SET bboxes_text = :bt, annotations_json = :aj, tags = :tg, suggested_bboxes_text = :sb, version = COALESCE(version, 1) + 1, updated_at_ms = :t, last_modified_by = :u WHERE frame_id = :fid'),
+                {"bt": synced_bt, "aj": synced_aj, "tg": synced_tags, "sb": '', "t": now_ms, "u": user or 'system', "fid": frame_id}
             )
 
-        conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
-        unique_labels = _norm_label_set(extract_labels(bboxes_text or ''))
-        unique_labels.update(_norm_label_set(ann_data.get_unique_labels()))
+        # frame_labels only from ann_data: a retained object's label was
+        # synced above, so no ghost label from the raw command text.
+        unique_labels = _norm_label_set(ann_data.get_unique_labels())
         pre_labels = _norm_label_set(pre_labels)
-
         newly_registered = []
         skipped_unregistered = []
+        conn.execute(text('DELETE FROM frame_labels WHERE frame_id = :fid'), {"fid": frame_id})
         if unique_labels:
             reg_rows = conn.execute(
                 text("SELECT label_name FROM class_labels WHERE video_uuid = :vu OR video_uuid IS NULL OR video_uuid = ''"),
@@ -1848,7 +2701,6 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                     )
                     reg_set.add(label)
             allowed_labels = [lbl for lbl in unique_labels if lbl in reg_set]
-            # Warn for every role, deduped per user/frame/label.
             _skipped_all = [lbl for lbl in unique_labels if lbl not in reg_set]
             skipped_unregistered = _skipped_to_warn(
                 user or 'system', video_uuid, frame_number, _skipped_all,
@@ -1861,12 +2713,17 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                 conn.execute(text('INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)'), labels_to_insert)
 
         new_labeled_count = _recompute_labeled_count(conn, video_uuid)
-
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
 
-        _result = {"success": True, "version": int(curr_ver) + 1, "labeled_count": new_labeled_count,
-                **_class_registration_warning_fields(newly_registered, skipped_unregistered)}
+        _result = {"success": True, "version": int(curr_ver) + 1,
+                   "labeled_count": new_labeled_count,
+                   "bboxes_text": synced_bt, "tags": synced_tags,
+                   **_class_registration_warning_fields(newly_registered, skipped_unregistered)}
+        if skipped_degenerate:
+            _result["skipped_degenerate"] = skipped_degenerate
+            _result.setdefault("warnings", []).append(
+                f"{skipped_degenerate} degenerate bbox row(s) were dropped.")
     _mark_skipped_warned(user or 'system', video_uuid, frame_number, _warn_pending)
     if _newly_registered_done:
         _forget_skipped_warnings(video_uuid, labels=set(_newly_registered_done))
@@ -1875,167 +2732,266 @@ def save_frame_bboxes(video_uuid, frame_number, bboxes_text, expected_version=No
                                  frame_number=frame_number)
     return _result
 
-
-
 def convert_suggestions_to_formal_annotations(video_uuid, frame_number, suggested_bboxes_text):
-    if not suggested_bboxes_text or not suggested_bboxes_text.strip():
-        return
+    """Convert suggestion text to formal annotations without inventing geometry.
 
+    Degenerate suggestions (non-finite coords, box w/h < 1 after
+    rounding, collinear polygon, degenerate OBB) are skipped and
+    counted, never materialized as a rectangle fallback.  Existing
+    annotations are loaded strict/materialized first, so a corrupt
+    frame, a pure bboxes_text frame, or a tags-only frame is never
+    cleared by appending suggestions; on a corrupt frame the
+    conversion fails and the suggestions are kept.
+
+    Segmentation requires a real polygon payload, OBB requires real corners,
+    points becomes a centre point object, detection/mixed become bbox objects.
+    Polyline/ellipse/cuboid/pose/classification suggestions are skipped and
+    counted (never downgraded to bbox text).  Existing objects and legacy
+    bboxes_text-only boxes are preserved.  Returns a stats dict.
+    """
+    stats = {"success": True, "converted": 0, "added": 0,
+             "skipped_unsupported": 0, "skipped_degenerate": 0,
+             "skipped_duplicate": 0, "save_failed": False}
+    if not suggested_bboxes_text or not suggested_bboxes_text.strip():
+        return stats
     annotation_type = get_video_annotation_type(video_uuid)
     lines = [line.strip() for line in suggested_bboxes_text.strip().split('\n') if line.strip()]
     if not lines:
-        return
+        return stats
 
-    if annotation_type == 'segmentation':
-        from annotation_model import AnnotationData, AnnotationObject
-        existing_ann_dict = get_frame_annotations(video_uuid, frame_number)
-        if existing_ann_dict:
-            ann_data = AnnotationData.from_dict(existing_ann_dict)
+    from prediction_validation import (
+        finite_number, is_valid_obb, is_valid_polygon, rounded_box,
+        valid_holes,
+    )
+    from annotation_model import AnnotationObject
+    import uuid as _uuid
+
+    def _parse_ring(text_value):
+        pts = []
+        for chunk in str(text_value or '').split('|'):
+            if ';' not in chunk:
+                continue
+            a, b = chunk.split(';', 1)
+            x, y = finite_number(a), finite_number(b)
+            if x is None or y is None:
+                return []
+            pts.append([x, y])
+        return pts
+
+    ann_data, load_error = load_frame_ann_data(
+        video_uuid, frame_number, annotation_type)
+    if load_error:
+        logging.warning(
+            f"convert_suggestions {video_uuid}/{frame_number}: "
+            f"{load_error} Suggestions kept.")
+        stats.update({"success": False, "converted": 0,
+                      "message": load_error})
+        return stats
+
+    def _is_dup(candidate):
+        for o in ann_data.objects:
+            if o.type != candidate.type or o.label != candidate.label:
+                continue
+            if candidate.type == 'points':
+                op = (o.points or [[None, None]])[0]
+                cp = (candidate.points or [[None, None]])[0]
+                if (None not in op and None not in cp
+                        and abs(op[0] - cp[0]) <= 4
+                        and abs(op[1] - cp[1]) <= 4):
+                    return True
+                continue
+            ob, cb = o.get_bbox(), candidate.get_bbox()
+            if ob and cb and len(ob) == 4 and len(cb) == 4:
+                ix = max(0.0, min(ob[2], cb[2]) - max(ob[0], cb[0]))
+                iy = max(0.0, min(ob[3], cb[3]) - max(ob[1], cb[1]))
+                inter = ix * iy
+                union = ((ob[2] - ob[0]) * (ob[3] - ob[1])
+                         + (cb[2] - cb[0]) * (cb[3] - cb[1]) - inter)
+                if union > 0 and inter / union >= 0.9:
+                    return True
+        return False
+
+    for idx, line in enumerate(lines):
+        parts = line.split(',')
+        if len(parts) < 5:
+            stats["skipped_degenerate"] += 1
+            continue
+        label = parts[4].strip()
+        if not label:
+            stats["skipped_degenerate"] += 1
+            continue
+        box = rounded_box(parts[:4])
+        payload = parts[6] if len(parts) >= 7 else ""
+        stamp = int(time.time() * 1000)
+        suffix = _uuid.uuid4().hex[:6]
+        obj = None
+        if annotation_type == 'segmentation':
+            poly_pts = _parse_ring(payload) if payload else []
+            if not is_valid_polygon(poly_pts):
+                # No real polygon payload: never present the suggestion
+                # box as a segmentation rectangle.
+                stats["skipped_degenerate"] += 1
+                continue
+            holes_pts = []
+            if len(parts) >= 8 and parts[7]:
+                holes_pts = valid_holes(
+                    [_parse_ring(h) for h in parts[7].split('#')])
+            obj = AnnotationObject(
+                id=f"poly_{stamp}_{idx}_{suffix}", type='polygon',
+                label=label, points=poly_pts, holes=holes_pts)
+        elif annotation_type == 'obb':
+            corners = _parse_ring(payload) if payload else []
+            angle_deg = 0.0
+            if payload:
+                tokens = payload.split('|')
+                if tokens and ';' not in tokens[-1]:
+                    parsed_angle = finite_number(tokens[-1])
+                    if parsed_angle is not None:
+                        angle_deg = parsed_angle
+            corners = corners[:4]
+            if not is_valid_obb(corners):
+                # No real corners: never invent an axis-aligned OBB.
+                stats["skipped_degenerate"] += 1
+                continue
+            import math as _math
+            obb_info = {
+                'corners': corners,
+                'cx': round(sum(pt[0] for pt in corners) / len(corners), 2),
+                'cy': round(sum(pt[1] for pt in corners) / len(corners), 2),
+                'w': round(_math.hypot(corners[1][0] - corners[0][0],
+                                       corners[1][1] - corners[0][1]), 2),
+                'h': round(_math.hypot(corners[2][0] - corners[1][0],
+                                       corners[2][1] - corners[1][1]), 2),
+                'angle_deg': angle_deg,
+            }
+            obj = AnnotationObject(
+                id=f"obb_{stamp}_{idx}_{suffix}", type='obb',
+                label=label, points=corners, angle_deg=angle_deg,
+                obb=obb_info)
+        elif annotation_type == 'points':
+            if box is None:
+                stats["skipped_degenerate"] += 1
+                continue
+            obj = AnnotationObject(
+                id=f"points_{stamp}_{idx}_{suffix}", type='points',
+                label=label,
+                points=[[(box[0] + box[2]) / 2.0,
+                         (box[1] + box[3]) / 2.0]])
+        elif annotation_type in ('detection', 'mixed'):
+            if box is None:
+                stats["skipped_degenerate"] += 1
+                continue
+            obj = AnnotationObject(
+                id=f"bbox_{stamp}_{idx}_{suffix}", type='bbox',
+                label=label, bbox=[float(v) for v in box])
         else:
-            ann_data = AnnotationData()
+            stats["skipped_unsupported"] += 1
+            continue
+        if _is_dup(obj):
+            stats["skipped_duplicate"] += 1
+            continue
+        ann_data.objects.append(obj)
+        stats["added"] += 1
 
-        for idx, line in enumerate(lines):
-            parts = line.split(',')
-            if len(parts) >= 5:
-                xmin, ymin, xmax, ymax = float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])
-                label = parts[4]
-                poly_str = parts[6] if len(parts) >= 7 else ""
-                poly_pts = []
-                if poly_str and '|' in poly_str:
-                    try:
-                        poly_pts = [[float(p.split(';')[0]), float(p.split(';')[1])] for p in poly_str.split('|') if ';' in p]
-                    except:
-                        poly_pts = []
-
-                if not poly_pts or len(poly_pts) < 3:
-                    poly_pts = [[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]]
-
-                holes_str = parts[7] if len(parts) >= 8 else ""
-                holes_pts = []
-                if holes_str:
-                    try:
-                        for h_s in holes_str.split('#'):
-                            h_pts = [[float(p.split(';')[0]), float(p.split(';')[1])] for p in h_s.split('|') if ';' in p]
-                            if len(h_pts) >= 3:
-                                holes_pts.append(h_pts)
-                    except:
-                        holes_pts = []
-
-                obj_id = f"poly_{int(time.time()*1000)}_{idx}"
-                ann_data.objects.append(AnnotationObject(id=obj_id, type='polygon', label=label, points=poly_pts, holes=holes_pts))
-
-        save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
-
-    elif annotation_type == 'obb':
-        from annotation_model import AnnotationData, AnnotationObject
-        existing_ann_dict = get_frame_annotations(video_uuid, frame_number)
-        if existing_ann_dict:
-            ann_data = AnnotationData.from_dict(existing_ann_dict)
-        else:
-            ann_data = AnnotationData()
-
-        for idx, line in enumerate(lines):
-            parts = line.split(',')
-            if len(parts) >= 5:
-                xmin, ymin, xmax, ymax = float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3])
-                label = parts[4]
-                obb_str = parts[6] if len(parts) >= 7 else ""
-                corners = []
-                angle_deg = 0.0
-                if obb_str and '|' in obb_str:
-                    try:
-                        tokens = obb_str.split('|')
-                        token_pts = [p for p in tokens if ';' in p]
-                        corners = [[float(p.split(';')[0]), float(p.split(';')[1])] for p in token_pts]
-                        if len(tokens) > len(token_pts):
-                            try:
-                                angle_deg = float(tokens[-1])
-                            except ValueError:
-                                pass
-                    except Exception:
-                        corners = []
-
-                if not corners or len(corners) < 4:
-                    corners = [[xmin, ymin], [xmax, ymin], [xmax, ymax], [xmin, ymax]]
-
-                obj_id = f"obb_{int(time.time()*1000)}_{idx}"
-                ann_data.objects.append(AnnotationObject(
-                    id=obj_id,
-                    type='obb',
-                    label=label,
-                    points=corners,
-                    angle_deg=angle_deg,
-                    obb={'corners': corners, 'angle_deg': angle_deg}
-                ))
-
-        save_frame_annotations(video_uuid, frame_number, ann_data.to_json())
-
-    else:
-        new_bbox_lines = []
-        for line in lines:
-            parts = line.split(',')
-            if len(parts) >= 5:
-                xmin, ymin, xmax, ymax, label = parts[0], parts[1], parts[2], parts[3], parts[4]
-                new_bbox_lines.append(f"{xmin},{ymin},{xmax},{ymax},{label}")
-
-        existing = get_frame_bboxes(video_uuid, frame_number)
-        if existing and existing.get('bboxes_text') and existing['bboxes_text'].strip():
-            combined_text = existing['bboxes_text'].strip() + "\n" + "\n".join(new_bbox_lines)
-        else:
-            combined_text = "\n".join(new_bbox_lines)
-
-        save_frame_bboxes(video_uuid, frame_number, combined_text)
-
+    if stats["added"]:
+        # Save only when something converted: with nothing added the
+        # stored frame (legacy text / tags / existing objects) is left
+        # exactly as it was instead of being rewritten.
+        result = save_frame_annotations(
+            video_uuid, frame_number, ann_data.to_json()) or {}
+        if isinstance(result, dict) and result.get('success') is False:
+            logging.warning(
+                f"convert_suggestions {video_uuid}/{frame_number}: formal "
+                f"save failed ({result.get('message')}); suggestions kept.")
+            stats.update({"success": False, "converted": 0,
+                          "save_failed": True,
+                          "message": result.get('message', 'Save failed.')})
+            return stats
+    skipped_total = (stats["skipped_degenerate"]
+                     + stats["skipped_unsupported"]
+                     + stats["skipped_duplicate"])
+    if skipped_total:
+        logging.info(
+            f"convert_suggestions {video_uuid}/{frame_number}: skipped "
+            f"{skipped_total} suggestion(s), converted {stats['added']}.")
     with engine.begin() as conn:
         conn.execute(
             text("UPDATE video_frames SET suggested_bboxes_text = '' WHERE video_uuid = :u AND frame_number = :fn"),
             {"u": video_uuid, "fn": frame_number}
         )
+    stats["converted"] = stats["added"]
+    return stats
 
 def save_frame_suggestions(video_uuid, frame_number, suggested_bboxes_text):
-    convert_suggestions_to_formal_annotations(video_uuid, frame_number, suggested_bboxes_text)
+    return convert_suggestions_to_formal_annotations(video_uuid, frame_number, suggested_bboxes_text)
 
 
 def save_frame_tags(video_uuid, frame_number, tags_json_string):
+    """Set classifications; tags/bboxes_text stay projections of ann_data."""
     import json as _json
-    from annotation_model import AnnotationData
+    from annotation_model import is_valid_class_label
     tags_list = []
     if tags_json_string and str(tags_json_string).strip():
         try:
             parsed_tags = _json.loads(tags_json_string) if isinstance(tags_json_string, str) else tags_json_string
             if isinstance(parsed_tags, list):
-                tags_list = [str(t) for t in parsed_tags if str(t).strip()]
+                tags_list = [str(t).strip() for t in parsed_tags if str(t).strip()]
             else:
                 return {"success": False, "message": "Invalid tags: expected a JSON array."}
         except (TypeError, ValueError) as exc:
             return {"success": False, "message": f"Invalid tags JSON: {exc}"}
+    for tag in tags_list:
+        if not is_valid_class_label(tag):
+            return {"success": False, "message": f"Invalid class label {tag!r}: non-finite numeric labels are not allowed."}
 
+    now_ms = int(time.time() * 1000)
     with engine.begin() as conn:
         frame = conn.execute(
-            text('SELECT frame_id, annotations_json FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
+            text('SELECT frame_id, annotations_json, bboxes_text, version FROM video_frames WHERE video_uuid = :u AND frame_number = :fn'),
             {"u": video_uuid, "fn": frame_number}
         ).fetchone()
         if not frame:
             return {"success": False, "not_found": True, "message": "Frame not found."}
-
+        frame_id = frame._mapping['frame_id']
         aj = frame._mapping.get('annotations_json')
-        try:
-            ann_data = AnnotationData.from_json(aj) if (aj and str(aj).strip()) else AnnotationData()
-        except Exception:
-            ann_data = AnnotationData()
+        if aj and str(aj).strip():
+            try:
+                ann_data = _parse_annotations_strict(aj)
+            except CorruptAnnotationsError as exc:
+                return {"success": False, "corrupt": True,
+                        "message": f"Frame #{frame_number} has corrupt annotations_json and was not modified: {exc}"}
+        else:
+            # Pure-text frame: materialize boxes (keeping polygon/OBB
+            # shape from the suffix) so the projection write below
+            # cannot wipe them.
+            _at_row = conn.execute(
+                text('SELECT annotation_type FROM videos WHERE video_uuid = :u'),
+                {"u": video_uuid}).fetchone()
+            ann_data = _materialize_text_frame(
+                frame._mapping.get('bboxes_text'), None,
+                _at_row[0] if _at_row else None)
         ann_data.classifications = tags_list
-        synced_aj = ann_data.to_json() if (ann_data.objects or ann_data.classifications or ann_data.is_ambiguous) else ''
-        synced_tags = _json.dumps(tags_list, ensure_ascii=False) if tags_list else ''
-
+        ann_data.sanitize_classifications()
+        val_errors = ann_data.validate()
+        if val_errors:
+            return {"success": False,
+                    "message": f"Invalid annotation object(s): {val_errors[0]}",
+                    "errors": val_errors}
+        synced_aj = _canonical_annotations_json(ann_data)
+        synced_bt = _project_bboxes_text(ann_data)
+        synced_tags = _project_tags(ann_data)
         conn.execute(
-            text('UPDATE video_frames SET tags = :t, annotations_json = :aj WHERE video_uuid = :u AND frame_number = :fn'),
-            {"t": synced_tags, "aj": synced_aj, "u": video_uuid, "fn": frame_number}
+            text('UPDATE video_frames SET tags = :t, bboxes_text = :bt, annotations_json = :aj, '
+                 'version = COALESCE(version, 1) + 1, updated_at_ms = :um WHERE frame_id = :fid'),
+            {"t": synced_tags, "bt": synced_bt, "aj": synced_aj, "um": now_ms, "fid": frame_id}
         )
+        _rebuild_frame_labels_conn(conn, frame_id, video_uuid, ann_data)
         new_labeled_count = _recompute_labeled_count(conn, video_uuid)
         conn.execute(text('UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u'),
                      {"c": new_labeled_count, "u": video_uuid})
-        return {"success": True, "labeled_count": new_labeled_count}
-
+        return {"success": True, "labeled_count": new_labeled_count,
+                "version": int(frame._mapping.get('version') or 1) + 1,
+                "bboxes_text": synced_bt, "tags": synced_tags}
 
 def get_next_safe_frame_number(video_uuid):
     with engine.connect() as conn:
@@ -3056,10 +4012,14 @@ def bulk_create_video_frames(video_uuid, frame_count, batch_size=5000, preserve_
                 )
         new_labeled_count = _recompute_labeled_count(conn, video_uuid) if preserve_annotations else 0
         conn.execute(
-            text('''UPDATE videos SET frame_count = :fc, extracted_frame_count = 0,
+            text('''UPDATE videos SET frame_count = :fc,
                     included_frame_count = :fc, labeled_frame_count = :lc WHERE video_uuid = :u'''),
             {"fc": total, "lc": new_labeled_count, "u": video_uuid}
         )
+        # Frame rows are not frame files: keep the count at the actual
+        # files on disk (appended imports / already materialized
+        # frames survive row creation) instead of resetting to 0.
+        recount_extracted_frame_count(video_uuid, conn=conn)
     return total
 
 
@@ -3122,19 +4082,30 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
                     if isinstance(o, dict):
                         assert_no_bool_numbers(o, f'$.objects[{idx}]')
                 ann_obj = AnnotationData.from_dict(parsed)
+                # Import path normalizes identity instead of rejecting:
+                # exact duplicates / bbox shadows drop, distinct same-id
+                # objects keep geometry under a fresh id, empty ids mint.
+                normalize_annotation_data(ann_obj)
+                ann_obj.assign_z_orders()
                 if ann_obj.validate():
                     continue
                 assert_finite_numbers(ann_obj.to_dict())
-                aj_str = ann_obj.to_json()
+                aj_str = _canonical_annotations_json(ann_obj)
+                bt_str = _project_bboxes_text(ann_obj)
+                tg_str = _project_tags(ann_obj)
+                labels = ann_obj.get_unique_labels()
             except (TypeError, ValueError):
                 continue
         else:
             aj_str = ''
+            bt_str = ''
+            tg_str = ''
+            labels = set()
         if fn in seen_fns:
             # Keep latest entry per frame_number
-            items = [(efn, eaj) for efn, eaj in items if efn != fn]
+            items = [item for item in items if item[0] != fn]
         seen_fns.add(fn)
-        items.append((fn, aj_str))
+        items.append((fn, aj_str, bt_str, tg_str, labels))
     if not items:
         return 0
     written = 0
@@ -3146,7 +4117,7 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
                 {"u": video_uuid}
             ).fetchall()
         }
-        missing = [fn for fn, _ in items if fn not in existing]
+        missing = [fn for fn, *_rest in items if fn not in existing]
         for start in range(0, len(missing), 5000):
             rows = [{"u": video_uuid, "fn": fn, "bt": "", "sb": "", "t": "", "aj": "", "inc": 1}
                     for fn in missing[start:start + 5000]]
@@ -3168,17 +4139,12 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
         label_cache = set()
         label_rows = []
         update_rows = []
-        for fn, aj in items:
+        for fn, aj, bt, tg, labels in items:
             fid = frame_ids.get(fn)
             if fid is None:
                 continue
-            update_rows.append({"fid": fid, "aj": aj, "t": now_ms, "u": user})
-            try:
-                ann = AnnotationData.from_json(aj)
-                ann.assign_z_orders()
-                labels = ann.get_unique_labels()
-            except Exception:
-                labels = set()
+            update_rows.append({"fid": fid, "aj": aj, "bt": bt, "tg": tg,
+                                "t": now_ms, "u": user})
             for label in labels:
                 if (fid, label) not in label_cache:
                     label_rows.append({"fid": fid, "ln": label})
@@ -3187,6 +4153,7 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
             for start in range(0, len(update_rows), 2000):
                 conn.execute(
                     text('''UPDATE video_frames SET annotations_json = :aj,
+                            bboxes_text = :bt, tags = :tg,
                             version = COALESCE(version, 1) + 1,
                             updated_at_ms = :t, last_modified_by = :u
                             WHERE frame_id = :fid'''),
@@ -3194,44 +4161,49 @@ def bulk_save_frame_annotations(video_uuid, frame_annotations, user='importer', 
                 )
             written = len(update_rows)
 
-        if rebuild_labels and update_rows:
+        if update_rows:
+            # frame_labels for written frames are always maintained
+            # (stale rows would break the dual-write invariant);
+            # rebuild_labels=False only skips registering new class
+            # labels, so unregistered labels stay out of frame_labels.
             frame_ids_written = [r["fid"] for r in update_rows]
             for start in range(0, len(frame_ids_written), 900):
                 chunk = frame_ids_written[start:start + 900]
                 placeholders = ",".join(str(int(x)) for x in chunk)
                 conn.execute(text(f"DELETE FROM frame_labels WHERE frame_id IN ({placeholders})"))
-            if label_rows:
-                for start in range(0, len(label_rows), 5000):
+            rows_to_insert = label_rows
+            if not rebuild_labels:
+                reg_set = _norm_label_set(
+                    r[0] for r in conn.execute(
+                        text("SELECT label_name FROM class_labels WHERE "
+                             "video_uuid = :vu OR video_uuid IS NULL "
+                             "OR video_uuid = ''"),
+                        {"vu": video_uuid}).fetchall())
+                rows_to_insert = [r for r in label_rows
+                                  if str(r["ln"]).strip() in reg_set]
+            if rows_to_insert:
+                for start in range(0, len(rows_to_insert), 5000):
                     conn.execute(
                         text("INSERT INTO frame_labels (frame_id, label_name) VALUES (:fid, :ln)"),
-                        label_rows[start:start + 5000]
+                        rows_to_insert[start:start + 5000]
                     )
 
-            # Sync per-video class registry inside the SAME transaction so uncommitted rows are visible.
-            video_labels = [r[0] for r in conn.execute(
-                text('''SELECT DISTINCT fl.label_name FROM frame_labels fl
-                        INNER JOIN video_frames vf ON vf.frame_id = fl.frame_id
-                        WHERE vf.video_uuid = :u'''),
-                {"u": video_uuid}
-            ).fetchall()]
-            for label in video_labels:
-                conn.execute(
-                    text('INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) '
-                         'ON CONFLICT(video_uuid, label_name) DO NOTHING'),
-                    {"vu": video_uuid, "ln": label, "c": now_ms}
-                )
+            if rebuild_labels:
+                # Sync per-video class registry inside the SAME transaction so uncommitted rows are visible.
+                video_labels = [r[0] for r in conn.execute(
+                    text('''SELECT DISTINCT fl.label_name FROM frame_labels fl
+                            INNER JOIN video_frames vf ON vf.frame_id = fl.frame_id
+                            WHERE vf.video_uuid = :u'''),
+                    {"u": video_uuid}
+                ).fetchall()]
+                for label in video_labels:
+                    conn.execute(
+                        text('INSERT INTO class_labels (video_uuid, label_name, create_time_ms) VALUES (:vu, :ln, :c) '
+                             'ON CONFLICT(video_uuid, label_name) DO NOTHING'),
+                        {"vu": video_uuid, "ln": label, "c": now_ms}
+                    )
 
-            labeled_count = conn.execute(
-                text("""
-                    SELECT COUNT(DISTINCT vf.frame_id) FROM video_frames vf
-                    WHERE vf.video_uuid = :u AND (
-                        vf.frame_id IN (SELECT DISTINCT frame_id FROM frame_labels)
-                        OR (vf.annotations_json IS NOT NULL AND TRIM(vf.annotations_json) != ''
-                            AND vf.annotations_json NOT LIKE '%"objects": [], "classifications": []%')
-                        OR (vf.bboxes_text IS NOT NULL AND TRIM(vf.bboxes_text) != ''))
-                """),
-                {"u": video_uuid}
-            ).scalar() or 0
+            labeled_count = _recompute_labeled_count(conn, video_uuid)
             conn.execute(text("UPDATE videos SET labeled_frame_count = :c WHERE video_uuid = :u"),
                          {"c": labeled_count, "u": video_uuid})
     return written

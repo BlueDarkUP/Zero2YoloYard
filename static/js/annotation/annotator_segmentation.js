@@ -1,7 +1,11 @@
 // SegmentationAnnotator
 class SegmentationAnnotator {
-    constructor(core) {
+    // options.headless: paint-engine-only instance (mixed mode shares
+    // finishBrushStroke / closeHole / validation through one); DOM
+    // buttons and keyboard stay with the owning annotator.
+    constructor(core, options = {}) {
         this.core = core;
+        this.headless = Boolean(options.headless);
         this.currentPolygonPoints = [];
         this.currentHolePoints = [];
         this.hoverPoint = null;
@@ -31,6 +35,7 @@ class SegmentationAnnotator {
         this._bboxCache = new WeakMap(); // obj -> { polygon, len, bbox }
         this._sortedCache = null;
 
+        if (this.headless) return;
         $(document).on('click', '#btn-brush-tool', (e) => {
             e.stopPropagation();
             this.activeTool = (this.activeTool === 'brush') ? 'manual' : 'brush';
@@ -71,7 +76,13 @@ class SegmentationAnnotator {
             if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
 
-            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            if ((e.key === 'u' || e.key === 'U') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                const target = e.shiftKey ? 'eraser' : 'brush';
+                this.activeTool = (this.activeTool === target) ? 'manual' : target;
+                this.updateToolUI();
+                this.core.render();
+            } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.activeTool === 'add_hole' && this.currentHolePoints.length >= 3) {
                     this.closeHole();
                 } else {
@@ -213,6 +224,59 @@ class SegmentationAnnotator {
         obj.polygon.splice(index, 1);
         if (wasMirror) obj.points = obj.polygon.map(q => [q[0], q[1]]);
         this.invalidateBBoxCache(obj);
+        return true;
+    }
+
+    // Insert a vertex at the edge midpoint nearest the pointer
+    // (outer ring or a hole ring of the selected polygon). The
+    // candidate ring is validated before anything mutates.
+    insertVertexAtMidpoint(pt) {
+        const obj = (this.core.annotations.objects || [])
+            .find(o => o.id === this.core.selectedObjectId);
+        if (!obj || obj.type !== 'polygon' || !obj.polygon || obj.polygon.length < 3) return false;
+        const radius = this.px(12);
+        let best = null;
+        const scan = (ring, holeIndex) => {
+            for (let i = 0; i < ring.length; i++) {
+                const a = ring[i], b = ring[(i + 1) % ring.length];
+                const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+                const d = Math.hypot(pt.x - mid[0], pt.y - mid[1]);
+                if (d <= radius && (!best || d < best.d)) {
+                    best = { d, holeIndex, afterIndex: i, mid };
+                }
+            }
+        };
+        scan(obj.polygon, -1);
+        (obj.holes || []).forEach((hole, h) => {
+            if (hole && hole.length >= 3) scan(hole, h);
+        });
+        if (!best) return false;
+        if (best.holeIndex >= 0) {
+            const hole = obj.holes[best.holeIndex];
+            const candidate = hole.slice();
+            candidate.splice(best.afterIndex + 1, 0, best.mid);
+            const result = this.validateHole(candidate, obj, 0, 0, best.holeIndex);
+            if (!result.ok) {
+                this.toast(`Vertex insertion rejected: ${result.reason}`, 3000);
+                return false;
+            }
+            obj.holes[best.holeIndex] = result.points;
+        } else {
+            const candidate = obj.polygon.slice();
+            candidate.splice(best.afterIndex + 1, 0, best.mid);
+            const result = this.validateOuterRing({ polygon: candidate, holes: obj.holes || [] });
+            if (!result.ok) {
+                this.toast(`Vertex insertion rejected: ${result.reason}`, 3000);
+                return false;
+            }
+            const wasMirror = Array.isArray(obj.points) &&
+                obj.points.length === obj.polygon.length;
+            obj.polygon = candidate;
+            if (wasMirror) obj.points = candidate.map(q => [q[0], q[1]]);
+        }
+        this.invalidateBBoxCache(obj);
+        this.core.saveAnnotations();
+        this.core.render();
         return true;
     }
 
@@ -512,12 +576,18 @@ class SegmentationAnnotator {
                 this.core.selectedObjectId = targetObj.id;
                 this.core.updateSidebarList();
             } else {
-                const currentClass = this.getSelectedClass();
-                if (!currentClass) {
+                const selectedObj = (this.core.annotations.objects || [])
+                    .find(o => o.id === this.core.selectedObjectId);
+                const growTarget = (selectedObj && selectedObj.type === 'polygon' &&
+                    Array.isArray(selectedObj.polygon) &&
+                    selectedObj.polygon.length >= 3) ? selectedObj : null;
+                // Growing an existing polygon inherits its label; a
+                // class is only required to create a new polygon.
+                if (!growTarget && !this.getSelectedClass()) {
                     this.toast("Please select a Class from the right sidebar first!", 3000);
                     return;
                 }
-                this.paintTargetId = this.core.selectedObjectId || null;
+                this.paintTargetId = growTarget ? growTarget.id : null;
             }
             this.isPainting = true;
             this.brushStrokePoints = [[pt.x, pt.y]];
@@ -526,7 +596,17 @@ class SegmentationAnnotator {
         }
 
         if (e.detail === 2) {
-            this.closePolygon();
+            if (this.currentPolygonPoints.length >= 3) {
+                this.closePolygon();
+            } else if (this.currentPolygonPoints.length <= 1) {
+                // Double-click an edge midpoint of the selected polygon
+                // to insert a vertex there. A 1-point buffer is just
+                // the first click of this double-click.
+                if (this.insertVertexAtMidpoint(pt)) {
+                    this.currentPolygonPoints = [];
+                    this.core.render();
+                }
+            }
             return;
         }
 
@@ -1113,8 +1193,20 @@ class SegmentationAnnotator {
             for (let c of components) {
                 if (c.overlap > keep.overlap || (c.overlap === keep.overlap && c.area > keep.area)) keep = c;
             }
+            // A points ring that was not an exact mirror of the old
+            // polygon is separate data: paint must not overwrite it.
+            const wasMirror = Array.isArray(mergeTarget.points) &&
+                mergeTarget.points.length === mergeTarget.polygon.length &&
+                mergeTarget.points.every((q, i) =>
+                    Number(q[0]) === Number(mergeTarget.polygon[i][0]) &&
+                    Number(q[1]) === Number(mergeTarget.polygon[i][1]));
+            const origPoints = Array.isArray(mergeTarget.points)
+                ? mergeTarget.points.map(q => [q[0], q[1]]) : null;
             mergeTarget.polygon = keep.boundary;
-            mergeTarget.points = keep.boundary.map(q => [q[0], q[1]]);
+            mergeTarget.points = wasMirror
+                ? keep.boundary.map(q => [q[0], q[1]])
+                : origPoints;
+            if (!wasMirror && !origPoints) delete mergeTarget.points;
             mergeTarget.holes = keep.holes;
             const keepBb = this.ringBBox(keep.boundary);
             if (keepBb && Array.isArray(mergeTarget.bbox)) mergeTarget.bbox = keepBb;
@@ -1779,6 +1871,22 @@ class SegmentationAnnotator {
                     ctx.stroke();
                     ctx.restore();
                 };
+                // Edge-midpoint markers: double-click one to insert a vertex.
+                ctx.save();
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+                const drawMidpoints = (ring) => {
+                    for (let i = 0; i < ring.length; i++) {
+                        const a = ring[i], b = ring[(i + 1) % ring.length];
+                        ctx.beginPath();
+                        ctx.arc((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, this.px(2.5), 0, 2 * Math.PI);
+                        ctx.fill();
+                    }
+                };
+                drawMidpoints(obj.polygon);
+                (obj.holes || []).forEach(hole => {
+                    if (hole && hole.length >= 3) drawMidpoints(hole);
+                });
+                ctx.restore();
                 for (let i = 0; i < obj.polygon.length; i++) {
                     const isVertexHovered = Boolean(this.hoveredVertexTarget &&
                         this.hoveredVertexTarget.ring === 'outer' && this.hoveredVertexTarget.index === i);

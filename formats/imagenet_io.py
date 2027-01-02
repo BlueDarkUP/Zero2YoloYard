@@ -8,12 +8,18 @@ import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
     frame_image_name,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
     space_delimited_label,
     warn_label_rename_collisions,
@@ -179,6 +185,25 @@ def _frame_class(frame: Dict[str, Any]) -> Tuple[Optional[str], bool, bool]:
     return None, False, False
 
 
+def _note_imagenet_frame_loss(exporter, frame, format_name) -> None:
+    from annotation_model import AnnotationData
+    ann = frame.get("annotations")
+    if isinstance(ann, dict):
+        ann = AnnotationData.from_dict(ann)
+    if not isinstance(ann, AnnotationData):
+        return
+    frame_number = frame.get("frame_number")
+    note_frame_metadata_loss(exporter, format_name, ann, frame_number,
+                             preserved=("classifications",))
+    for obj in ann.objects:
+        note_export_loss(
+            exporter, format_name,
+            "dropped object geometry in classification mode "
+            "(only the frame label is exported)",
+            obj_type=obj.type,
+            example=export_loss_example(obj, frame_number))
+
+
 def _warn_multilabel(exporter: Any, truncated: int, skipped: int,
                      format_name: str) -> None:
     if truncated > 0:
@@ -212,12 +237,14 @@ class ImageNetExporter(BaseFormatExporter):
     key = "imagenet"
     display_name = "ImageNet (class folders)"
     media = "images"
+    # The class folder containing each image is the label.
+    media_is_label = True
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
         from .base import is_multi_video
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         os.makedirs(export_dir, exist_ok=True)
         multi = is_multi_video(frames_data)
         classes_used = set()
@@ -237,6 +264,7 @@ class ImageNetExporter(BaseFormatExporter):
                 if not skipped:
                     skipped_unlabeled += 1
                 continue
+            _note_imagenet_frame_loss(self, frame_info, "ImageNet")
             safe_cls = _safe_path_segment(cls)
             label_pairs.append((cls, safe_cls))
             classes_used.add(safe_cls)
@@ -244,14 +272,8 @@ class ImageNetExporter(BaseFormatExporter):
             os.makedirs(target_dir, exist_ok=True)
             if not save_media:
                 continue
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"],
-                                                             int(frame_info.get("frame_number", idx)))
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(
+                frame_info, save_media, int(frame_info.get("frame_number", idx)))
             if image_path and os.path.exists(image_path):
                 # Uniquify per class folder: same stem in another class
                 # folder is a different path and needs no suffix.
@@ -276,6 +298,12 @@ class ImageNetExporter(BaseFormatExporter):
         warn_label_rename_collisions(self, label_pairs, "ImageNet")
         with open(_safe_join_under(export_dir, "class_names.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(sorted(classes_used)))
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "ImageNet",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "ImageNet")
         flush_missing_source_image_warnings(
             self, "ImageNet",
             detail="class folders were written but no image was copied")
@@ -291,9 +319,11 @@ class ImageNetTxtExporter(BaseFormatExporter):
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
         from .base import is_multi_video
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
+        os.makedirs(export_dir, exist_ok=True)
         images_dir = _safe_join_under(export_dir, "images")
-        os.makedirs(images_dir, exist_ok=True)
+        if save_media:
+            os.makedirs(images_dir, exist_ok=True)
         multi = is_multi_video(frames_data)
         allocator = UniqueNameAllocator()
         media_copied = 0
@@ -316,6 +346,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
             # labels.txt is "path class" split on whitespace by the
             # importer (rsplit), so a spaced class name would be
             # truncated to its last word and corrupt the path.
+            _note_imagenet_frame_loss(self, frame_info, "ImageNet TXT")
             safe_cls, cls_changed = space_delimited_label(cls)
             label_pairs.append((cls, safe_cls))
             if cls_changed:
@@ -323,14 +354,8 @@ class ImageNetTxtExporter(BaseFormatExporter):
             cls = safe_cls
             if cls not in classes:
                 classes.append(cls)
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"],
-                                                             int(frame_info.get("frame_number", idx)))
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(
+                frame_info, save_media, int(frame_info.get("frame_number", idx)))
             _stem, filename = frame_image_name(
                 allocator, frame_info, idx, multi_video=multi,
                 image_path=image_path, save_media=save_media,
@@ -354,5 +379,11 @@ class ImageNetTxtExporter(BaseFormatExporter):
         warn_label_rename_collisions(self, label_pairs, "ImageNet TXT")
         with open(_safe_join_under(export_dir, "labels.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "ImageNet TXT",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "ImageNet TXT")
         flush_missing_source_image_warnings(self, "ImageNet TXT")
         warn_invalid_image_format(self, options, media_copied)

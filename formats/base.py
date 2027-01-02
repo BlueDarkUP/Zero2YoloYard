@@ -79,6 +79,121 @@ class ExportOptions:
     attribute_schemas: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
 
 
+def parse_bool_option(value: Any, default: bool = True) -> bool:
+    """Parse a boolean option that may arrive as a string.
+
+    JSON clients and stored dataset options can carry "false"/"0"/
+    "no"/"off"; bool("false") is True, which silently turned
+    labels-only exports back into media exports.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes", "on"):
+            return True
+        if lowered in ("false", "0", "no", "off", ""):
+            return False
+        return default
+    return bool(value)
+
+
+def resolve_save_media(options: Optional[Dict[str, Any]]) -> bool:
+    """Effective save_media from top-level or nested export_options.
+
+    The background task nests user options under export_options while
+    exporters read a top-level save_media; accept both (top-level
+    wins) and parse string booleans correctly.
+    """
+    options = options or {}
+    if "save_media" in options and options.get("save_media") is not None:
+        return parse_bool_option(options.get("save_media"), True)
+    nested = options.get("export_options")
+    if isinstance(nested, dict) and nested.get("save_media") is not None:
+        return parse_bool_option(nested.get("save_media"), True)
+    return True
+
+
+def augmentation_enabled(options: Optional[Dict[str, Any]]) -> bool:
+    """True when augmentation_options requests augmentation."""
+    options = options or {}
+    aug = options.get("augmentation_options")
+    if not isinstance(aug, dict):
+        nested = options.get("export_options")
+        if isinstance(nested, dict):
+            aug = nested.get("augmentation_options")
+    if isinstance(aug, dict):
+        return parse_bool_option(aug.get("enabled"), False)
+    return parse_bool_option(aug, False) if aug is not None else False
+
+
+def validate_save_media_options(options, format_name, media_is_label=False):
+    """Resolve save_media and reject incompatible combinations early.
+
+    Augmentation produces new images, so it cannot run labels-only.
+    Media-is-label formats (class folders, plain image/video dumps)
+    encode the label in the media layout itself, so save_media=False
+    would silently produce an empty or label-free export; reject it
+    instead of writing class_names.txt next to empty folders.
+    """
+    save_media = resolve_save_media(options)
+    if not save_media and augmentation_enabled(options):
+        raise ValueError(
+            f"Augmentation requires save_media=True: augmented images "
+            f"cannot be produced by a labels-only (save_media=False) "
+            f"{format_name} export.")
+    if not save_media and media_is_label:
+        raise ValueError(
+            f"{format_name} export does not support save_media=False: "
+            f"the media layout itself carries the label, so a "
+            f"labels-only export would contain no labels. "
+            f"Use save_media=True or a label-file format.")
+    return save_media
+
+
+def warn_augmentation_ignored(exporter, options, format_name):
+    """Warn when augmentation was requested from a format without it."""
+    if augmentation_enabled(options):
+        _append_warning(
+            exporter,
+            f"Augmentation was requested but {format_name} export does "
+            f"not support augmentation; exported without augmentation.")
+
+
+def resolve_frame_image_path(frame_info: Dict[str, Any], save_media: bool,
+                             frame_number: Optional[int] = None) -> Optional[str]:
+    """Source image path for one frame, honoring save_media.
+
+    With save_media, indexed frames are materialized on demand
+    (ensure).  Without it, this is a pure path lookup (peek): the
+    reference name is available for labels-only output but no GOP
+    frame is decoded into frames/ as a side effect.  An explicit
+    image_path on the frame always wins and is never materialized.
+    Returns None when the frame has neither image_path nor video_uuid.
+    """
+    image_path = frame_info.get("image_path")
+    if image_path:
+        return image_path
+    video_uuid = frame_info.get("video_uuid")
+    if not video_uuid:
+        return None
+    if frame_number is None:
+        if frame_info.get("frame_number") is None:
+            return None
+        frame_number = int(frame_info["frame_number"])
+    try:
+        import file_storage
+        if save_media:
+            return file_storage.ensure_frame_image(video_uuid, int(frame_number))
+        return file_storage.peek_frame_image(video_uuid, int(frame_number))
+    except Exception:
+        return None
+
+
 def natural_key(value: str):
     import re
     return [int(part) if part.isdigit() else part.lower()
@@ -334,6 +449,230 @@ def _append_warning(exporter: Any, message: str) -> None:
         warnings.append(message)
 
 
+def note_export_loss(exporter: Any, format_name: str, reason: str,
+                     obj_type: Optional[str] = None,
+                     example: Optional[str] = None, count: int = 1,
+                     examples: Optional[Sequence[str]] = None) -> None:
+    """Record export degradation, aggregated by (format, reason, type).
+
+    Exporters call this only when data is actually dropped or degraded.
+    flush_export_loss_warnings turns each group into one warning with
+    the total count and at most three examples, so 100 identical losses
+    produce one line (the background status message only shows the
+    first few warnings).  The collector is keyed to the exporter's
+    current last_warnings list, which exporters reset per export, so a
+    reused exporter cannot leak counts into the next export.
+    """
+    if exporter is None or count <= 0:
+        return
+    warnings = getattr(exporter, "last_warnings", None)
+    if warnings is None:
+        warnings = exporter.last_warnings = []
+    state = getattr(exporter, "_export_loss_state", None)
+    if state is None or state[0] is not warnings:
+        state = [warnings, {}]
+        exporter._export_loss_state = state
+    key = (str(format_name), str(reason),
+           str(obj_type) if obj_type else None)
+    entry = state[1].setdefault(key, [0, []])
+    entry[0] += int(count)
+    shown = list(examples or ([example] if example else []))
+    for item in shown:
+        text = str(item)
+        if text and text not in entry[1] and len(entry[1]) < 3:
+            entry[1].append(text)
+
+
+def _collector(exporter: Any, attr: str) -> Dict[Any, Any]:
+    """Per-export aggregation dict keyed to the current warnings list."""
+    warnings = getattr(exporter, "last_warnings", None)
+    if warnings is None:
+        warnings = exporter.last_warnings = []
+    state = getattr(exporter, attr, None)
+    if state is None or state[0] is not warnings:
+        state = [warnings, {}]
+        setattr(exporter, attr, state)
+    return state[1]
+
+
+def _flush_label_whitespace(exporter: Any,
+                            format_name: Optional[str] = None) -> None:
+    state = getattr(exporter, "_label_whitespace_state", None)
+    warnings = getattr(exporter, "last_warnings", None)
+    if state is None or state[0] is not warnings:
+        return
+    groups = state[1]
+    keys = [k for k in groups
+            if format_name is None or k[0] == str(format_name)]
+    by_format: Dict[str, List[Tuple[str, str, int]]] = {}
+    for key in keys:
+        by_format.setdefault(key[0], []).append(
+            (key[1], key[2], groups.pop(key)))
+    for fmt, entries in by_format.items():
+        shown = "; ".join(
+            f"{original!r} -> {safe!r}" for original, safe, _ in entries[:5])
+        if len(entries) > 5:
+            shown += f"; and {len(entries) - 5} more label(s)"
+        total = sum(count for _o, _s, count in entries)
+        _append_warning(
+            exporter,
+            f"{len(entries)} class label(s) contain whitespace, which "
+            f"{fmt} cannot represent; exported with underscores "
+            f"({total} use(s)): {shown}.")
+
+
+def _flush_clean_numeric(exporter: Any,
+                         format_name: Optional[str] = None) -> None:
+    state = getattr(exporter, "_clean_numeric_state", None)
+    warnings = getattr(exporter, "last_warnings", None)
+    if state is None or state[0] is not warnings:
+        return
+    groups = state[1]
+    keys = [k for k in groups
+            if format_name is None or k[0] == str(format_name)]
+    by_format: Dict[str, List[Tuple[str, int]]] = {}
+    for key in keys:
+        by_format.setdefault(key[0], []).append((key[1], groups.pop(key)))
+    for fmt, entries in by_format.items():
+        shown = ", ".join(repr(name) for name, _ in entries[:5])
+        if len(entries) > 5:
+            shown += f", and {len(entries) - 5} more"
+        where = f" during {fmt} export" if fmt else ""
+        _append_warning(
+            exporter,
+            f"Non-finite numeric value(s) in attribute(s) {shown}"
+            f"{where} were dropped or replaced with null in the "
+            f"exported annotations.")
+
+
+def flush_all_export_warnings(exporter: Any,
+                              format_name: Optional[str] = None) -> None:
+    """Flush every aggregated collector (loss, missing source, renames).
+
+    Exporter wrappers call this in a finally block so an exception
+    mid-export does not silently discard warnings collected so far.
+    """
+    flush_export_loss_warnings(exporter, format_name)
+    flush_missing_source_image_warnings(
+        exporter, format_name or getattr(exporter, "display_name", "")
+        or getattr(exporter, "key", "") or "export")
+
+
+def flush_export_loss_warnings(exporter: Any,
+                               format_name: Optional[str] = None) -> None:
+    """Append one aggregated warning per (reason, type) group."""
+    _flush_label_whitespace(exporter, format_name)
+    _flush_clean_numeric(exporter, format_name)
+    warnings = getattr(exporter, "last_warnings", None)
+    state = getattr(exporter, "_export_loss_state", None)
+    if warnings is None or state is None or state[0] is not warnings:
+        return
+    groups = state[1]
+    if format_name is None:
+        state[1] = {}
+        items = list(groups.items())
+    else:
+        items = [(k, v) for k, v in groups.items()
+                 if k[0] == str(format_name)]
+        for key, _value in items:
+            groups.pop(key, None)
+    for (fmt, reason, obj_type), (count, examples) in items:
+        type_part = f" ({obj_type})" if obj_type else ""
+        message = (f"{fmt} export: {reason}{type_part} "
+                   f"for {count} item(s)")
+        if examples:
+            message += "; examples: " + "; ".join(examples)
+        _append_warning(exporter, message + ".")
+
+
+def export_loss_example(obj: Any = None, frame_number: Any = None,
+                        detail: Optional[str] = None) -> str:
+    """Short example label for an aggregated export-loss warning."""
+    parts = []
+    if obj is not None:
+        if getattr(obj, "id", None) is not None:
+            parts.append(f"id={obj.id}")
+        if getattr(obj, "label", None):
+            parts.append(f"label={obj.label!r}")
+    if frame_number is not None:
+        parts.append(f"frame={frame_number}")
+    if detail:
+        parts.append(str(detail))
+    return ", ".join(parts) or "item"
+
+
+def object_metadata_fields(obj: Any, preserved: Sequence[str] = ()) -> List[str]:
+    """Non-default object fields a format may be unable to represent.
+
+    Callers pass the fields the format does preserve; whatever remains
+    is real metadata loss (defaults such as z_order=0, group=0 or
+    source='manual' are not loss and stay silent).
+    """
+    keep = set(preserved)
+    fields = []
+    def present(name: str, value: bool) -> None:
+        if value and name not in keep:
+            fields.append(name)
+    present("attributes", bool(getattr(obj, "attributes", None)))
+    present("z_order", getattr(obj, "z_order", None) not in (None, 0))
+    present("occluded", bool(getattr(obj, "occluded", False)))
+    present("outside", bool(getattr(obj, "outside", False)))
+    present("group", getattr(obj, "group", 0) not in (None, 0))
+    source = getattr(obj, "source", "") or ""
+    present("source", bool(source) and source != "manual")
+    present("score", getattr(obj, "score", None) is not None)
+    present("track_id", getattr(obj, "track_id", None) is not None)
+    present("point_cloud", bool(getattr(obj, "point_cloud", None)))
+    return fields
+
+
+def note_object_metadata_loss(exporter: Any, format_name: str, obj: Any,
+                              preserved: Sequence[str] = (),
+                              frame_number: Any = None,
+                              extra_fields: Sequence[str] = ()) -> None:
+    """Aggregate all unrepresentable object metadata into one group.
+
+    Metadata is P2: one summary line per format, however many fields
+    or objects are involved; examples name the fields lost.
+    """
+    fields = object_metadata_fields(obj, preserved)
+    for field in extra_fields:
+        if field not in fields:
+            fields.append(field)
+    if fields:
+        note_export_loss(
+            exporter, format_name,
+            "dropped metadata the format cannot represent",
+            example=export_loss_example(
+                obj, frame_number, "fields=" + ",".join(fields)))
+
+
+def note_frame_metadata_loss(exporter: Any, format_name: str, ann: Any,
+                             frame_number: Any = None,
+                             preserved: Sequence[str] = ()) -> None:
+    """Aggregate dropped frame classifications/attributes (P2 summary,
+    except classifications, which callers note separately when the
+    format has no tag concept at all)."""
+    if ann is None:
+        return
+    keep = set(preserved)
+    fields = []
+    if getattr(ann, "classifications", None) \
+            and "classifications" not in keep:
+        fields.append("classifications")
+    if getattr(ann, "frame_attributes", None) \
+            and "frame_attributes" not in keep:
+        fields.append("frame_attributes")
+    if getattr(ann, "is_ambiguous", False) and "is_ambiguous" not in keep:
+        fields.append("is_ambiguous")
+    if fields:
+        note_export_loss(
+            exporter, format_name,
+            "dropped metadata the format cannot represent",
+            example=export_loss_example(
+                None, frame_number, "fields=" + ",".join(fields)))
+
+
 def space_delimited_label(label: Any) -> Tuple[str, bool]:
     """Label safe for a space-delimited format (KITTI, ImageNet TXT).
 
@@ -353,10 +692,18 @@ def space_delimited_label(label: Any) -> Tuple[str, bool]:
 
 def warn_label_whitespace(exporter: Any, original: Any, safe: str,
                           format_name: str) -> None:
-    _append_warning(
-        exporter,
-        f"Class label {original!r} contains whitespace, which "
-        f"{format_name} cannot represent; exported as {safe!r}.")
+    """Record a whitespace label rename, aggregated per format.
+
+    Called once per object/frame by some exporters; the collector
+    turns any number of distinct labels into one warning line when
+    flush_export_loss_warnings runs (exporter wrappers also flush
+    on the exception path).
+    """
+    if exporter is None:
+        return
+    groups = _collector(exporter, "_label_whitespace_state")
+    key = (str(format_name), str(original), str(safe))
+    groups[key] = groups.get(key, 0) + 1
 
 
 def warn_label_rename_collisions(exporter: Any, pairs: Any,
@@ -379,16 +726,22 @@ def warn_label_rename_collisions(exporter: Any, pairs: Any,
             entry[0].append(str(original))
         if str(safe) not in entry[1]:
             entry[1].append(str(safe))
-    for originals, safes in groups.values():
-        if len(originals) > 1:
-            shown = safes[0] if len(safes) == 1 else safes
-            _append_warning(
-                exporter,
-                f"Class labels {originals!r} all export as {shown!r} in "
-                f"{format_name}; they are merged into a single class "
-                f"in the exported dataset (comparison is "
-                f"case-insensitive, as on case-insensitive "
-                f"filesystems).")
+    collisions = [(originals, safes) for originals, safes in groups.values()
+                  if len(originals) > 1]
+    if collisions:
+        shown_groups = "; ".join(
+            f"{originals!r} -> "
+            f"{(safes[0] if len(safes) == 1 else safes)!r}"
+            for originals, safes in collisions[:5])
+        if len(collisions) > 5:
+            shown_groups += f"; and {len(collisions) - 5} more group(s)"
+        _append_warning(
+            exporter,
+            f"{len(collisions)} group(s) of class labels all export "
+            f"as the same label in {format_name} and are merged into "
+            f"a single class in the exported dataset (comparison is "
+            f"case-insensitive, as on case-insensitive filesystems): "
+            f"{shown_groups}.")
 
 
 def _warn_numeric_fallback(exporter: Any, field: str, default: Any,
@@ -475,12 +828,9 @@ def clean_numeric_attributes(attrs: Optional[Dict[str, Any]],
     def warn(name: Any) -> None:
         if exporter is None:
             return
-        where = f" during {format_name} export" if format_name else ""
-        _append_warning(
-            exporter,
-            f"Non-finite numeric value(s) in attribute '{name}'{where} "
-            f"were dropped or replaced with null in the exported "
-            f"annotations.")
+        groups = _collector(exporter, "_clean_numeric_state")
+        key = (str(format_name or ""), str(name))
+        groups[key] = groups.get(key, 0) + 1
 
     def clean(value: Any, name: Any, path: frozenset) -> Any:
         if isinstance(value, float):
@@ -874,6 +1224,47 @@ class BaseFormatExporter(ABC):
     description: str = ""
     media: str = "images"
     datumaro_key: Optional[str] = None
+    # True when the media layout itself is the label (class folders,
+    # plain media dumps): save_media=False is rejected up front.
+    media_is_label: bool = False
+    supports_augmentation: bool = False
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        original = cls.__dict__.get("export")
+        if original is None or getattr(original, "_z2yy_wrapped", False):
+            return
+        import functools
+
+        @functools.wraps(original)
+        def export(self, export_dir, frames_data, class_list, **options):
+            # Reset first: a reused instance must never leak the
+            # previous export's warnings into this one, including
+            # when validation or the export itself raises.
+            self.last_warnings = []
+            for attr in ("_export_loss_state", "_missing_source_state",
+                         "_label_whitespace_state", "_clean_numeric_state"):
+                if attr in self.__dict__:
+                    delattr(self, attr)
+            format_name = self.display_name or self.key or "export"
+            validate_save_media_options(
+                options, format_name,
+                media_is_label=bool(getattr(self, "media_is_label", False)))
+            try:
+                return original(self, export_dir, frames_data,
+                                class_list, **options)
+            finally:
+                # Bodies reset last_warnings themselves, so the
+                # augmentation-ignored warning is appended here or
+                # it would be wiped.  Exception path included:
+                # aggregated loss/missing/rename warnings collected
+                # so far must surface.
+                if not getattr(self, "supports_augmentation", False):
+                    warn_augmentation_ignored(self, options, format_name)
+                flush_all_export_warnings(self)
+
+        export._z2yy_wrapped = True
+        cls.export = export
 
     @abstractmethod
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],

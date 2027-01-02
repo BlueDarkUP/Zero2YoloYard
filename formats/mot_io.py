@@ -9,14 +9,21 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     copy_image_as,
     exported_image_size,
     finite_float,
     finite_int,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
+    note_object_metadata_loss,
     warn_locked_image_format,
     ImportBundle,
     ImportedFrame,
@@ -192,6 +199,47 @@ class MotImporter(BaseImporter):
         )
 
 
+def _note_mot_degradation(exporter, obj, frame_number,
+                          class_index) -> None:
+    example = export_loss_example(obj, frame_number)
+    if obj.type != "bbox":
+        note_export_loss(
+            exporter, "MOTChallenge",
+            "reduced object geometry to its bounding box",
+            obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "MOTChallenge",
+                         "dropped polygon holes",
+                         obj_type=obj.type, example=example)
+    if obj.rotation:
+        note_export_loss(exporter, "MOTChallenge", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.label not in class_index:
+        note_export_loss(
+            exporter, "MOTChallenge",
+            "exported object label not in the class list as class_id 0",
+            obj_type=obj.type, example=example)
+    if obj.track_id is None:
+        note_export_loss(
+            exporter, "MOTChallenge",
+            "assigned a synthetic track_id (object had none)",
+            obj_type=obj.type, example=example)
+    extra_attrs = [n for n in (obj.attributes or {})
+                   if n != "visibility"]
+    if extra_attrs:
+        note_export_loss(
+            exporter, "MOTChallenge",
+            "dropped object attributes (only visibility is kept)",
+            obj_type=obj.type,
+            example=export_loss_example(
+                obj, frame_number,
+                "fields=" + ",".join(extra_attrs)))
+    note_object_metadata_loss(
+        exporter, "MOTChallenge", obj,
+        preserved=("attributes", "score", "track_id"),
+        frame_number=frame_number)
+
+
 class MotExporter(BaseFormatExporter):
     key = "mot"
     display_name = "MOTChallenge (gt/gt.txt + img1)"
@@ -202,8 +250,9 @@ class MotExporter(BaseFormatExporter):
         self.last_warnings: List[str] = []
         media_copied = 0
         os.makedirs(os.path.join(export_dir, "gt"), exist_ok=True)
-        os.makedirs(os.path.join(export_dir, "img1"), exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
+        if save_media:
+            os.makedirs(os.path.join(export_dir, "img1"), exist_ok=True)
         from .base import is_multi_video
         multi = is_multi_video(frames_data)
         class_index = {name: i + 1 for i, name in enumerate(class_list)}
@@ -246,20 +295,48 @@ class MotExporter(BaseFormatExporter):
                 ann = AnnotationData.from_dict(ann)
             if not isinstance(ann, AnnotationData):
                 continue
-            objects = [o for o in ann.sorted_objects() if o.type in ("bbox", "obb", "cuboid", "ellipse", "polygon")]
+            if ann.classifications:
+                note_export_loss(
+                    self, "MOTChallenge", "dropped frame classifications",
+                    example=export_loss_example(
+                        None, frame_number,
+                        "labels=" + ",".join(ann.classifications)))
+            note_frame_metadata_loss(
+                self, "MOTChallenge", ann, frame_number,
+                preserved=("classifications",))
+            objects = []
+            for obj in ann.sorted_objects():
+                if obj.type in ("bbox", "obb", "cuboid", "ellipse",
+                                "polygon"):
+                    objects.append(obj)
+                else:
+                    note_export_loss(
+                        self, "MOTChallenge",
+                        "dropped unsupported object type",
+                        obj_type=obj.type,
+                        example=export_loss_example(obj, frame_number))
             for oi, obj in enumerate(objects):
                 bbox = obj.get_bbox()
                 if not bbox:
+                    note_export_loss(
+                        self, "MOTChallenge",
+                        "dropped object with empty or invalid geometry",
+                        obj_type=obj.type,
+                        example=export_loss_example(obj, frame_number))
                     continue
                 x1, y1, x2, y2 = bbox
                 import math
                 if not all(math.isfinite(float(v))
                            for v in (x1, y1, x2, y2)):
-                    warning = ("Skipped object(s) with non-finite bbox "
-                               "coordinates during MOTChallenge export.")
-                    if warning not in self.last_warnings:
-                        self.last_warnings.append(warning)
+                    note_export_loss(
+                        self, "MOTChallenge",
+                        "dropped object with empty or invalid geometry "
+                        "(non-finite bbox coordinates)",
+                        obj_type=obj.type,
+                        example=export_loss_example(obj, frame_number))
                     continue
+                _note_mot_degradation(self, obj, frame_number,
+                                      class_index)
                 track_id = obj.track_id
                 if track_id is None:
                     try:
@@ -283,13 +360,7 @@ class MotExporter(BaseFormatExporter):
                              float(x2) - float(x1), float(y2) - float(y1),
                              conf, class_id, visibility))
             if save_media:
-                image_path = frame_info.get("image_path")
-                if not image_path:
-                    try:
-                        import file_storage
-                        image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                    except Exception:
-                        image_path = None
+                image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
                 if image_path and os.path.exists(image_path):
                     # MOT img1 is JPEG by specification (seqinfo imExt=.jpg):
                     # transcode for real instead of copying other bytes in.
@@ -314,30 +385,33 @@ class MotExporter(BaseFormatExporter):
         width = 0
         height = 0
         for frame in frames_data:
-            if frame.get("width") and frame.get("height"):
-                image_path = frame.get("image_path")
-                if not image_path:
-                    try:
-                        import file_storage
-                        image_path = file_storage.ensure_frame_image(
-                            frame["video_uuid"],
-                            int(frame.get("frame_number", 0)))
-                    except Exception:
-                        image_path = None
-                width, height = exported_image_size(frame, image_path)
+            # Peek (labels-only) or ensure (media) for the display
+            # size; missing recorded dimensions fall back to the
+            # source image instead of a fabricated 1920x1080.
+            image_path = resolve_frame_image_path(
+                frame, save_media, int(frame.get("frame_number", 0)))
+            width, height = exported_image_size(
+                frame,
+                image_path if image_path and os.path.exists(image_path)
+                else None)
+            if width and height:
                 break
-            width = width or int(frame.get("width") or 0)
-            height = height or int(frame.get("height") or 0)
         with open(os.path.join(export_dir, "seqinfo.ini"), "w", encoding="utf-8") as fh:
             fh.write("[Sequence]\n")
             fh.write(f"name={options.get('name') or 'z2yy_mot'}\n")
             fh.write(f"imDir=img1\n")
             fh.write(f"frameRate={int(options.get('fps') or 30)}\n")
             fh.write(f"seqLength={max_frame + 1}\n")
-            fh.write(f"imWidth={width or 1920}\nimHeight={height or 1080}\n")
+            fh.write(f"imWidth={width}\nimHeight={height}\n")
             fh.write("imExt=.jpg\n")
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(class_list))
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "MOTChallenge",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "MOTChallenge")
         flush_missing_source_image_warnings(self, "MOTChallenge")
         warn_locked_image_format(self, options, ".jpg", "MOTChallenge",
                                  media_copied)

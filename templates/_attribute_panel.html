@@ -22,7 +22,7 @@
         <div class="form-group mb-2">
             <label class="small font-weight-bold text-muted font-monospace mb-1">Z-ORDER</label>
             <div class="input-group input-group-sm">
-                <input type="number" class="form-control tool-input" id="attribute-zorder" step="1">
+                <input type="number" class="form-control tool-input" id="attribute-zorder" step="1" aria-label="Z-order" title="Layer; colliding objects shift up so no two share a layer">
                 <div class="input-group-append">
                     <button class="btn btn-outline-secondary" type="button" id="attribute-z-back" title="Send to back">&darr;</button>
                     <button class="btn btn-outline-secondary" type="button" id="attribute-z-forward" title="Bring forward">&uarr;</button>
@@ -40,6 +40,7 @@
                     <option value="number">number</option>
                     <option value="checkbox">checkbox</option>
                     <option value="select">select</option>
+                    <option value="radio">radio</option>
                 </select>
             </div>
             <div class="input-group input-group-sm mb-1">

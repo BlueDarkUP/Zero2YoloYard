@@ -3,6 +3,8 @@ import os
 import random
 import re
 import shutil
+import threading
+import time
 
 import cv2
 import numpy as np
@@ -102,17 +104,172 @@ def delete_video_index_files(video_uuid):
             shutil.rmtree(target, ignore_errors=True)
 
 
+def peek_frame_image(video_uuid, frame_number):
+    """Return the frame file path without decoding or touching disk state.
+
+    Labels-only exports (save_media=False) use this to reference the
+    source frame name without materializing GOP frames into frames/.
+    The file may not exist; callers must not treat the path as media.
+    """
+    return get_frame_path(video_uuid, frame_number)
+
+
+FRAME_FILE_RE = re.compile(r'^frame_(\d+)\.(?:jpg|jpeg|png|bmp|webp)$', re.IGNORECASE)
+
+
+def count_frame_files(video_uuid):
+    """Actual number of non-empty frame files in frames/<uuid>/.
+
+    This is the single definition of extracted_frame_count: files on
+    disk, not frame rows and not the size of the last materialized
+    subset.  Zero-byte poison files from interrupted writes and
+    unrelated files in the directory do not count.
+    """
+    frame_dir = get_frame_dir(video_uuid)
+    if not os.path.isdir(frame_dir):
+        return 0
+    numbers = set()
+    try:
+        names = os.listdir(frame_dir)
+    except OSError:
+        return 0
+    for name in names:
+        match = FRAME_FILE_RE.match(name)
+        if not match:
+            continue
+        try:
+            path = os.path.join(frame_dir, name)
+            if os.path.isfile(path) and os.path.getsize(path) > 0:
+                # frame_1.jpg and frame_00001.png are one frame.
+                numbers.add(int(match.group(1)))
+        except OSError:
+            continue
+    return len(numbers)
+
+
+def _nonempty_file(path):
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _materialized_file_is_fresh(path, video):
+    """True when a frames/ file may be trusted for an indexed video.
+
+    A derived JPEG is only trustworthy when it was written after the
+    current index was built (mtime > indexed_at_ms).  Anything older
+    may belong to a replaced video/index (rebuild, overwrite restore)
+    and must be re-decoded instead of served as current pixels.
+    """
+    if not _nonempty_file(path):
+        return False
+    indexed_at_ms = (video or {}).get('indexed_at_ms')
+    if not indexed_at_ms:
+        return False
+    try:
+        return os.path.getmtime(path) * 1000.0 > float(indexed_at_ms)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _remove_zero_byte_if_stable(path):
+    """Delete a zero-byte poison file only when it is not a write in
+    flight: a fresh zero-byte file may be a non-atomic writer between
+    truncate and write, and deleting it would unlink its inode.
+    Atomic writers (save_frame_image) never expose a zero-byte file.
+    Returns True when the file was removed."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if st.st_size > 0:
+        return False
+    if time.time() - st.st_mtime < 5.0:
+        return False
+    try:
+        # Re-check identity/size right before unlinking.
+        st2 = os.stat(path)
+        if st2.st_size > 0 or st2.st_ino != st.st_ino:
+            return False
+        os.remove(path)
+        return True
+    except OSError:
+        return False
+
+
 def ensure_frame_image(video_uuid, frame_number):
-    """Return a JPEG path for a frame, decoding indexed videos on demand."""
-    path = get_frame_path(video_uuid, frame_number)
-    if os.path.exists(path):
-        return path
+    """Return a JPEG path for a frame, decoding indexed videos on demand.
+
+    Mode is checked before the file: for indexed ('video') storage a
+    pre-existing frames/ file is a derived cache and is only trusted
+    when fresh (see _materialized_file_is_fresh); stale files are
+    re-materialized over, and deleted when decoding fails so stale
+    pixels never impersonate the current video.  Frames at or beyond
+    frame_count are appended imported frames, not derived cache, and
+    are always kept.  Frames-mode files are the source media (they may
+    legitimately be PNG/BMP/WebP bytes under a .jpg name) and are
+    never deleted while non-empty.
+    """
+    path = peek_frame_image(video_uuid, frame_number)
+    frame_number = int(frame_number)
+    video = None
     try:
         import database
         video = database.get_video_entity(video_uuid)
-        if video and video.get('storage_mode') == 'video':
-            from video_index.service import get_video_index_service
-            get_video_index_service().materialize_frame(video_uuid, int(frame_number), path)
+    except Exception:
+        video = None
+    if not video or video.get('storage_mode') != 'video':
+        if os.path.exists(path) and not _nonempty_file(path):
+            _remove_zero_byte_if_stable(path)
+        return path
+    frame_count = video.get('frame_count')
+    if frame_count is not None and frame_number >= int(frame_count):
+        # Appended imported frame: no GOP frame exists for it.
+        if os.path.exists(path) and not _nonempty_file(path):
+            _remove_zero_byte_if_stable(path)
+        return path
+    # No freshness shortcut outside the lock: a file that looks fresh
+    # may be mid-replacement by a restore/rebuild holding the lock,
+    # and returning it would serve half-written/stale pixels.  The
+    # freshness check runs inside the lock below.
+    try:
+        from video_index.service import get_video_index_service
+        service = get_video_index_service()
+        # Same per-video lock as rebuild/restore/materialize: the
+        # freshness re-check, decode and overwrite are one unit, so a
+        # concurrent rebuild cannot swap the source mid-decode and a
+        # concurrent ensure cannot resurrect a just-invalidated file.
+        with service.video_lock(video_uuid):
+            try:
+                import database
+                current = database.get_video_entity(video_uuid) or video
+            except Exception:
+                current = video
+            if current.get('storage_mode') != 'video':
+                return path
+            current_count = current.get('frame_count')
+            if current_count is not None and frame_number >= int(current_count):
+                return path
+            if _materialized_file_is_fresh(path, current):
+                return path
+            try:
+                service.materialize_frame(video_uuid, frame_number, path)
+            except Exception as exc:
+                # Never leave stale pixels behind a failed decode.
+                try:
+                    if os.path.exists(path):
+                        os.remove(path)
+                except OSError:
+                    pass
+                logging.warning(
+                    f"On-demand frame decode failed for {video_uuid}/{frame_number}: {exc}")
+                return path
+            try:
+                import database
+                database.note_materialized_frame_count(video_uuid)
+            except Exception:
+                pass
     except Exception as exc:
         logging.warning(f"On-demand frame decode failed for {video_uuid}/{frame_number}: {exc}")
     return path
@@ -146,8 +303,20 @@ def save_frame_image(video_uuid, frame_number, image_data_bytes):
     frame_dir = get_frame_dir(video_uuid)
     os.makedirs(frame_dir, exist_ok=True)
     frame_path = get_frame_path(video_uuid, frame_number)
-    with open(frame_path, 'wb') as f:
-        f.write(image_data_bytes)
+    # Atomic write: readers/ensure never see a truncated or
+    # zero-byte frame file while a save is in flight.
+    tmp_path = f"{frame_path}.tmp{os.getpid()}-{threading.get_ident()}"
+    try:
+        with open(tmp_path, 'wb') as f:
+            f.write(image_data_bytes)
+        os.replace(tmp_path, frame_path)
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+    return frame_path
 
 
 def delete_frames_for_video(video_uuid):
@@ -522,4 +691,4 @@ def delete_label_file(model_uuid):
 
 def delete_model_files(model_uuid):
     delete_model_file(model_uuid)
-    delete_label_file(model_uuid)
+    delete_label_file(model_uuid)

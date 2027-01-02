@@ -16,6 +16,8 @@ from annotation_model import (
 )
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
@@ -24,9 +26,14 @@ from .base import (
     exported_image_size,
     finite_float,
     finite_int,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
     frame_image_name,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
+    note_object_metadata_loss,
     warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
@@ -146,7 +153,7 @@ class ViaExporter(BaseFormatExporter):
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
         from .base import is_multi_video
@@ -156,13 +163,7 @@ class ViaExporter(BaseFormatExporter):
         media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
             _stem, filename = frame_image_name(
                 allocator, frame_info, idx, multi_video=multi,
                 image_path=image_path, save_media=save_media,
@@ -178,10 +179,30 @@ class ViaExporter(BaseFormatExporter):
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
+                if ann.classifications:
+                    note_export_loss(
+                        self, "VIA", "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, "VIA", ann, frame_number,
+                    preserved=("classifications",))
                 for obj in ann.sorted_objects():
                     shape = _object_to_via_shape(obj, self)
                     if shape is None:
+                        supported = obj.type in (
+                            "bbox", "polygon", "polyline", "points",
+                            "ellipse")
+                        note_export_loss(
+                            self, "VIA",
+                            "dropped object with empty or invalid geometry"
+                            if supported else
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(obj, frame_number))
                         continue
+                    _note_via_degradation(self, obj, frame_number)
                     region_attrs = {"label": obj.label}
                     region_attrs.update(clean_numeric_attributes(
                         obj.attributes, self, "VIA"))
@@ -221,8 +242,44 @@ class ViaExporter(BaseFormatExporter):
                           allow_nan=False)
         with open(os.path.join(export_dir, "via_annotations.json"), "w", encoding="utf-8") as fh:
             fh.write(text)
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "VIA",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "VIA")
         flush_missing_source_image_warnings(self, "VIA")
         warn_invalid_image_format(self, options, media_copied)
+
+
+def _note_via_degradation(exporter, obj, frame_number) -> None:
+    example = export_loss_example(obj, frame_number)
+    if obj.type == "points" and obj.points and len(obj.points) > 1:
+        note_export_loss(
+            exporter, "VIA",
+            "exported only the first point; remaining points dropped",
+            obj_type=obj.type, example=example)
+    if obj.type in ("polygon", "polyline") and obj.points:
+        minimum = 3 if obj.type == "polygon" else 2
+        if len(obj.points) < minimum:
+            note_export_loss(
+                exporter, "VIA",
+                "exported object with insufficient points for its type",
+                obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "VIA", "dropped polygon holes",
+                         obj_type=obj.type, example=example)
+    if obj.type != "ellipse" and obj.rotation:
+        note_export_loss(exporter, "VIA", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.attributes and "label" in obj.attributes:
+        note_export_loss(
+            exporter, "VIA",
+            "object attribute named 'label' overwrote the exported label",
+            obj_type=obj.type, example=example)
+    note_object_metadata_loss(exporter, "VIA", obj,
+                              preserved=("attributes",),
+                              frame_number=frame_number)
 
 
 def _object_to_via_shape(obj: AnnotationObject,
@@ -361,9 +418,10 @@ class SuperviselyExporter(BaseFormatExporter):
         self.last_warnings: List[str] = []
         img_dir = os.path.join(export_dir, "img")
         ann_dir = os.path.join(export_dir, "ann")
-        os.makedirs(img_dir, exist_ok=True)
         os.makedirs(ann_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
+        if save_media:
+            os.makedirs(img_dir, exist_ok=True)
         with open(os.path.join(export_dir, "meta.json"), "w", encoding="utf-8") as fh:
             json.dump({"classes": [{"title": name, "shape": "any"} for name in class_list]},
                       fh, indent=2)
@@ -374,13 +432,7 @@ class SuperviselyExporter(BaseFormatExporter):
         media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
             # ann/<stem>.json pairs with img/<filename> by stem, so the
             # stem itself must be unique (case-insensitive) even when
             # save_media=False keeps a.jpg and a.png side by side.
@@ -401,10 +453,38 @@ class SuperviselyExporter(BaseFormatExporter):
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
+                if ann.classifications:
+                    note_export_loss(
+                        self, "Supervisely",
+                        "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, "Supervisely", ann, frame_number,
+                    preserved=("classifications",))
                 for obj in ann.sorted_objects():
                     geom = _object_to_supervisely(obj, self)
                     if geom is None:
+                        supported = obj.type in (
+                            "bbox", "polygon", "polyline", "points",
+                            "ellipse")
+                        note_export_loss(
+                            self, "Supervisely",
+                            "dropped object with empty or invalid geometry"
+                            if supported else
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(obj, frame_number))
                         continue
+                    if class_list and obj.label not in class_list:
+                        note_export_loss(
+                            self, "Supervisely",
+                            "exported object label not in the class "
+                            "list (not declared in meta.json)",
+                            example=export_loss_example(
+                                obj, frame_number))
+                    _note_supervisely_degradation(self, obj, frame_number)
                     objects.append(geom)
             payload = {
                 "size": {"width": width, "height": height},
@@ -412,8 +492,46 @@ class SuperviselyExporter(BaseFormatExporter):
             }
             with open(os.path.join(ann_dir, stem + ".json"), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2)
+        if schema:
+            note_export_loss(
+                self, "Supervisely",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "Supervisely")
         flush_missing_source_image_warnings(self, "Supervisely")
         warn_invalid_image_format(self, options, media_copied)
+
+
+def _note_supervisely_degradation(exporter, obj, frame_number) -> None:
+    example = export_loss_example(obj, frame_number)
+    if obj.type in ("polygon", "polyline") and obj.points:
+        minimum = 3 if obj.type == "polygon" else 2
+        if len(obj.points) < minimum:
+            note_export_loss(
+                exporter, "Supervisely",
+                "exported object with insufficient points for its type",
+                obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "Supervisely",
+                         "dropped polygon holes (interior rings)",
+                         obj_type=obj.type, example=example)
+    if obj.rotation:
+        note_export_loss(exporter, "Supervisely", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    nested = [name for name, value in (obj.attributes or {}).items()
+              if isinstance(value, (dict, list))]
+    if nested:
+        note_export_loss(
+            exporter, "Supervisely",
+            "dropped nested (dict/list) object attributes",
+            obj_type=obj.type,
+            example=export_loss_example(
+                obj, frame_number, "fields=" + ",".join(nested)))
+    # Scalar attributes survive; nested ones are noted above, so the
+    # attributes field itself is not double-counted as metadata.
+    note_object_metadata_loss(exporter, "Supervisely", obj,
+                              preserved=("attributes",),
+                              frame_number=frame_number)
 
 
 def _object_to_supervisely(obj: AnnotationObject,
@@ -503,6 +621,43 @@ class CsvImporter(BaseImporter):
                             metadata={"csv_path": csv_path, "row_count": len(rows)})
 
 
+def _note_csv_degradation(exporter, obj, frame_number,
+                          points_only: bool = False) -> None:
+    example = export_loss_example(obj, frame_number)
+    if points_only:
+        note_export_loss(
+            exporter, "generic CSV",
+            "exported points without the object type or other geometry",
+            obj_type=obj.type, example=example)
+    elif obj.type != "bbox":
+        note_export_loss(
+            exporter, "generic CSV",
+            "reduced object geometry to its bounding box",
+            obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "generic CSV",
+                         "dropped polygon holes",
+                         obj_type=obj.type, example=example)
+    if obj.rotation:
+        note_export_loss(exporter, "generic CSV", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.type == "keypoint" and obj.keypoints and any(
+            isinstance(kp, dict) and (kp.get("name") or "v" in kp)
+            for kp in obj.keypoints):
+        note_export_loss(
+            exporter, "generic CSV",
+            "dropped keypoint names and visibility (v)",
+            obj_type=obj.type, example=example)
+    if obj.attributes:
+        note_export_loss(exporter, "generic CSV",
+                         "dropped object attributes",
+                         obj_type=obj.type, example=example)
+    note_object_metadata_loss(
+        exporter, "generic CSV", obj,
+        preserved=("attributes", "z_order", "occluded"),
+        frame_number=frame_number)
+
+
 class CsvExporter(BaseFormatExporter):
     key = "generic_csv"
     display_name = "Generic CSV (image,label,x1,y1,x2,y2)"
@@ -512,7 +667,7 @@ class CsvExporter(BaseFormatExporter):
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         if save_media:
             os.makedirs(os.path.join(export_dir, "images"), exist_ok=True)
         from .base import is_multi_video
@@ -522,13 +677,7 @@ class CsvExporter(BaseFormatExporter):
         media_copied = 0
         for idx, frame_info in enumerate(frames_data):
             frame_number = int(frame_info.get("frame_number", idx))
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                except Exception:
-                    image_path = None
+            image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
             _stem, name = frame_image_name(
                 allocator, frame_info, idx, multi_video=multi,
                 image_path=image_path, save_media=save_media,
@@ -543,6 +692,16 @@ class CsvExporter(BaseFormatExporter):
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
+                if ann.classifications:
+                    note_export_loss(
+                        self, "generic CSV",
+                        "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, "generic CSV", ann, frame_number,
+                    preserved=("classifications",))
                 for obj in ann.sorted_objects():
                     bbox = obj.get_bbox()
                     z_order = finite_int(obj.z_order or 0, 0, self,
@@ -550,22 +709,44 @@ class CsvExporter(BaseFormatExporter):
                     if bbox:
                         import math
                         if not all(math.isfinite(float(v)) for v in bbox):
-                            warning = ("Skipped object(s) with non-finite "
-                                       "bbox coordinates during generic "
-                                       "CSV export.")
-                            if warning not in self.last_warnings:
-                                self.last_warnings.append(warning)
+                            note_export_loss(
+                                self, "generic CSV",
+                                "dropped object with empty or invalid "
+                                "geometry (non-finite bbox coordinates)",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
                             continue
+                        _note_csv_degradation(self, obj, frame_number)
                         rows.append([name, obj.label, bbox[0], bbox[1], bbox[2], bbox[3],
                                      z_order, 1 if obj.occluded else 0])
                     elif obj.points:
+                        _note_csv_degradation(self, obj, frame_number,
+                                              points_only=True)
                         rows.append([name, obj.label, "", "", "", "",
                                      z_order, 1 if obj.occluded else 0,
                                      json.dumps(obj.points)])
+                    else:
+                        supported = obj.type in (
+                            "bbox", "polygon", "polyline", "points",
+                            "ellipse", "cuboid", "obb", "keypoint")
+                        note_export_loss(
+                            self, "generic CSV",
+                            "dropped object with empty or invalid geometry"
+                            if supported else
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(obj, frame_number))
         with open(os.path.join(export_dir, "annotations.csv"), "w", encoding="utf-8", newline="") as fh:
             writer = csv.writer(fh)
             writer.writerow(["image", "label", "x1", "y1", "x2", "y2", "z_order", "occluded", "points"])
             writer.writerows(rows)
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "generic CSV",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "generic CSV")
         flush_missing_source_image_warnings(self, "generic CSV")
         warn_invalid_image_format(self, options, media_copied)
 
@@ -652,7 +833,7 @@ class Z2YYJsonExporter(BaseFormatExporter):
                class_list: List[str], **options) -> None:
         self.last_warnings: List[str] = []
         os.makedirs(export_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         images_dir = os.path.join(export_dir, "images")
         if save_media:
             os.makedirs(images_dir, exist_ok=True)
@@ -681,14 +862,8 @@ class Z2YYJsonExporter(BaseFormatExporter):
             if not isinstance(ann, AnnotationData):
                 ann = AnnotationData.empty()
             image_name = None
-            image_path = frame_info.get("image_path")
-            if not image_path:
-                try:
-                    import file_storage
-                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                except Exception:
-                    image_path = None
-            if image_path and os.path.exists(image_path):
+            image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
+            if image_path and (os.path.exists(image_path) or not save_media):
                 # save_media=False keeps the source filename/extension:
                 # nothing was transcoded, so the reference must name the
                 # original file the user still has.

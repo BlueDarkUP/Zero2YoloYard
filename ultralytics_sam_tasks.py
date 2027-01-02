@@ -35,6 +35,10 @@ import database
 import file_storage
 from bbox_writer import convert_text_to_rects_and_labels
 import settings_manager
+from prediction_validation import (
+    PredictionList, finite_number, is_valid_box, is_valid_obb,
+    is_valid_obb_dict, is_valid_polygon, rounded_box, valid_holes,
+)
 
 _sam_cache = {
     "sam2_video_predictor": None,
@@ -289,6 +293,7 @@ def sam3_query_frame(video_uuid, frame_number, text_prompt=None, positive_boxes=
         scores = state.get("scores", [])
 
     results = []
+    skipped_degenerate = 0
     masks_tensor = state.get("masks", None)
     masks_np = None
     if masks_tensor is not None and torch.is_tensor(masks_tensor):
@@ -303,15 +308,28 @@ def sam3_query_frame(video_uuid, frame_number, text_prompt=None, positive_boxes=
 
     for i in range(len(boxes)):
         box_data = boxes[i]
-        score = float(scores[i])
+        score = finite_number(scores[i]) if i < len(scores) else None
         if torch.is_tensor(box_data):
             box_data = box_data.detach().cpu().numpy().tolist()
-        x1, y1, x2, y2 = map(int, box_data)
-        polygon = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+        # int() truncation of a sub-pixel-wide box used to manufacture a
+        # zero-width/height box; round, then let the unified validation decide.
+        rounded = rounded_box(list(box_data)[:4]) if isinstance(box_data, (list, tuple)) else None
+        if score is None:
+            skipped_degenerate += 1
+            continue
+        if rounded is not None:
+            x1, y1, x2, y2 = rounded
+            polygon = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+        else:
+            # Box alone is degenerate; a valid mask polygon below may
+            # still save the instance (thin diagonal object).
+            x1 = y1 = x2 = y2 = None
+            polygon = []
 
         # 直接利用 SAM3 自身前向传播产出的高分辨率精确 Mask 提取多边形与内部空洞，毫秒级响应，彻底消除卡顿
         holes = []
         obb_dict = None
+        polygon_source = "box_fallback"
         if masks_np is not None and i < len(masks_np):
             try:
                 mask_i = (masks_np[i] > 0).astype(np.uint8)
@@ -323,22 +341,45 @@ def sam3_query_frame(video_uuid, frame_number, text_prompt=None, positive_boxes=
                 if _sam3_img_rgb is not None:
                     mask_i = _recover_interior_holes(_sam3_img_rgb, mask_i)
                 poly, h_list = mask_to_polygon_and_holes(mask_i, epsilon_factor=0.0015)
-                if len(poly) >= 3:
+                if is_valid_polygon(poly):
                     polygon = poly
-                    holes = h_list
+                    holes = valid_holes(h_list)
+                    polygon_source = "mask"
 
                 from obb_engine import compute_obb_from_mask
                 obb_dict = compute_obb_from_mask(mask_i, mode="smart")
+                if not is_valid_obb_dict(obb_dict):
+                    obb_dict = None
             except Exception as e:
                 logging.debug(f"[SAM3 多边形/OBB解析异常]: {e}")
 
-        res_item = {"box": [x1, y1, x2, y2], "polygon": polygon, "holes": holes, "score": score}
+        if x1 is None:
+            # Degenerate box: only a valid mask polygon can stand in,
+            # with the box re-derived from it.
+            if not is_valid_polygon(polygon):
+                skipped_degenerate += 1
+                continue
+            xs = [pt[0] for pt in polygon]
+            ys = [pt[1] for pt in polygon]
+            derived = rounded_box([min(xs), min(ys), max(xs), max(ys)])
+            if derived is None:
+                skipped_degenerate += 1
+                continue
+            x1, y1, x2, y2 = derived
+        if not is_valid_polygon(polygon):
+            polygon = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+            holes = []
+            polygon_source = "box_fallback"
+        res_item = {"box": [x1, y1, x2, y2], "polygon": polygon, "holes": holes,
+                    "score": score, "polygon_source": polygon_source}
         if obb_dict is not None:
             res_item["obb"] = obb_dict
         results.append(res_item)
 
     results.sort(key=lambda r: r["score"], reverse=True)
-    return results
+    if skipped_degenerate:
+        logging.info(f"[SAM3] Skipped {skipped_degenerate} degenerate prediction(s).")
+    return PredictionList(results, skipped_degenerate=skipped_degenerate)
 
 
 def warm_frame_cache(video_uuid, frame_number, image_path=None):
@@ -688,10 +729,23 @@ def predict_box_from_point_ultralytics(image_path, point_coords=None, points=Non
                         y_min, y_max = np.where(rows)[0][[0, -1]]
                         x_min, x_max = np.where(cols)[0][[0, -1]]
                         bbox = {'x1': int(x_min), 'y1': int(y_min), 'x2': int(x_max) + 1, 'y2': int(y_max) + 1}
+                        if not is_valid_box([bbox['x1'], bbox['y1'], bbox['x2'], bbox['y2']]):
+                            return None
 
                         polygon, holes = mask_to_polygon_and_holes(mask_np, epsilon_factor=0.0025)
+                        polygon_source = 'mask'
+                        if not is_valid_polygon(polygon):
+                            polygon = [[bbox['x1'], bbox['y1']], [bbox['x2'], bbox['y1']],
+                                       [bbox['x2'], bbox['y2']], [bbox['x1'], bbox['y2']]]
+                            holes = []
+                            polygon_source = 'box_fallback'
                         bbox['polygon'] = polygon
-                        bbox['holes'] = holes
+                        bbox['holes'] = valid_holes(holes)
+                        bbox['polygon_source'] = polygon_source
+                        if scores is not None and best_idx < len(scores):
+                            _score = finite_number(scores[best_idx])
+                            if _score is not None:
+                                bbox['score'] = _score
                         return bbox
     except Exception as e:
         logging.error(f"[SAM2] Point predict failed: {e}", exc_info=True)
@@ -736,6 +790,7 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
         }
 
     session['results'][start_frame] = init_bboxes_text
+    session.setdefault('object_results', {})
     session['total'] = (end_frame - start_frame) + 1
     session['progress'] = 0
 
@@ -781,6 +836,7 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
                 if global_frame_num == start_frame: continue
 
                 current_frame_lines = []
+                current_frame_objects = []
                 for i, out_obj_id in enumerate(out_obj_ids):
                     internal_id = int(out_obj_id)
                     target_oid = None
@@ -795,8 +851,16 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
                     if cnts:
                         c = max(cnts, key=cv2.contourArea)
                         x, y, w, h = cv2.boundingRect(c)
-                        x1, y1 = int(x * scale_x), int(y * scale_y)
-                        x2, y2 = int((x + w) * scale_x), int((y + h) * scale_y)
+                        # Round instead of truncating (truncation shrank
+                        # thin tracks to zero width), then skip whatever
+                        # is still degenerate instead of writing it; the
+                        # previous last_box stays as the next prompt.
+                        tracked = rounded_box([x * scale_x, y * scale_y,
+                                               (x + w) * scale_x, (y + h) * scale_y])
+                        if tracked is None:
+                            session['skipped_degenerate'] = session.get('skipped_degenerate', 0) + 1
+                            continue
+                        x1, y1, x2, y2 = tracked
 
                         active_objects[target_oid]['last_box'] = [x1, y1, x2, y2]
                         label = active_objects[target_oid]['label']
@@ -811,14 +875,52 @@ def track_video_ultralytics(video_uuid, start_frame, end_frame, init_bboxes_text
                             ang = float(rect[2]) % 180.0
                             if rect[1][1] > rect[1][0]:
                                 ang = (ang + 90.0) % 180.0
-                            pts_str = "|".join(f"{pt[0]:.1f};{pt[1]:.1f}" for pt in box_pts)
-                            obb_str = f",{pts_str}|{ang:.1f}"
+                            if is_valid_obb([[float(pt[0]), float(pt[1])] for pt in box_pts],
+                                            float(rect[1][0]), float(rect[1][1])):
+                                pts_str = "|".join(f"{pt[0]:.1f};{pt[1]:.1f}" for pt in box_pts)
+                                obb_str = f",{pts_str}|{ang:.1f}"
                         except Exception:
                             obb_str = ""
 
                         current_frame_lines.append(f"{x1},{y1},{x2},{y2},{label},{target_oid}{obb_str}")
+                        # Shape-faithful result: keep the mask polygon/holes
+                        # and OBB corners, not just the AABB text line.
+                        try:
+                            poly_raw, holes_raw = mask_to_polygon_and_holes(
+                                mask_np, epsilon_factor=0.0015)
+                        except Exception:
+                            poly_raw, holes_raw = [], []
+                        polygon = [[round(pt[0] * scale_x, 2), round(pt[1] * scale_y, 2)]
+                                   for pt in poly_raw]
+                        holes = valid_holes(
+                            [[[round(pt[0] * scale_x, 2), round(pt[1] * scale_y, 2)]
+                              for pt in hole] for hole in holes_raw])
+                        obj_pred = {
+                            'id': target_oid, 'label': label,
+                            'box': [x1, y1, x2, y2],
+                            'polygon': polygon, 'holes': holes,
+                            'polygon_source': ('mask' if is_valid_polygon(polygon)
+                                               else 'box_fallback'),
+                        }
+                        if obb_str:
+                            try:
+                                rect2 = cv2.minAreaRect(c_scaled)
+                                corners = [[round(float(pt[0]), 2), round(float(pt[1]), 2)]
+                                           for pt in cv2.boxPoints(rect2)]
+                                obj_pred['obb'] = {
+                                    'corners': corners,
+                                    'cx': round(float(rect2[0][0]), 2),
+                                    'cy': round(float(rect2[0][1]), 2),
+                                    'w': round(float(rect2[1][0]), 2),
+                                    'h': round(float(rect2[1][1]), 2),
+                                    'angle_deg': round(ang, 4),
+                                    'method_used': 'TRACK_MIN_AREA_RECT'}
+                            except Exception:
+                                pass
+                        current_frame_objects.append(obj_pred)
 
                 session['results'][global_frame_num] = "\n".join(current_frame_lines)
+                session.setdefault('object_results', {})[global_frame_num] = current_frame_objects
                 session['progress'] = global_frame_num - start_frame
 
             predictor.reset_state(inference_state)

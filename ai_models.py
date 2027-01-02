@@ -17,6 +17,7 @@ import database
 import file_storage
 import settings_manager
 from bbox_writer import convert_text_to_rects_and_labels
+from prediction_validation import PredictionList, skipped_of
 
 try:
     import ultralytics_sam_tasks as sam_tasks
@@ -265,7 +266,7 @@ def predict_from_one_shot(video_uuid, frame_number, positive_prompt_box, negativ
                         cand_hist = _calculate_region_color_hist(image_bgr, r['box'])
                         if cand_hist is None or _color_hist_distance(cand_hist, pos_hist) < color_veto_threshold:
                             filtered.append(r)
-                    results = filtered
+                    results = PredictionList(filtered, skipped_degenerate=skipped_of(results))
 
     return results
 

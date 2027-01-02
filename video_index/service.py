@@ -39,6 +39,10 @@ class VideoIndexService:
         self._manifests: Dict[str, VideoManifest] = {}
         self._video_locks: Dict[str, threading.RLock] = {}
         self._chunk_locks: Dict[Tuple[str, int], threading.Lock] = {}
+        # Bumped on every invalidate/rebuild: a manifest/chunk load
+        # that started before a source swap must not write its stale
+        # result back into the caches afterwards.
+        self._generations: Dict[str, int] = {}
         settings = _load_settings()
         mem_bytes = int(float(settings.get("video_chunk_cache_mb", 256)) * 1024 * 1024)
         disk_bytes = int(float(settings.get("video_disk_cache_mb", 4096)) * 1024 * 1024)
@@ -58,11 +62,24 @@ class VideoIndexService:
         import file_storage
         return file_storage.get_video_path(video_uuid)
 
-    def _video_lock(self, video_uuid: str) -> threading.RLock:
+    def video_lock(self, video_uuid: str) -> threading.RLock:
+        """Per-video lock serializing source swaps against decoding.
+
+        Rebuild, overwrite restore, ensure/materialize decoding all
+        take this same RLock, so a frame can never be decoded from a
+        half-replaced video/index and a just-invalidated derived
+        frame can never be resurrected by a racing ensure.  RLock:
+        nested materialize -> get_frame_jpeg on one thread is fine.
+        The lock object is never dropped (see invalidate), otherwise
+        two holders could end up with different locks for one video.
+        """
         with self._manifest_lock:
             if video_uuid not in self._video_locks:
                 self._video_locks[video_uuid] = threading.RLock()
             return self._video_locks[video_uuid]
+
+    def _video_lock(self, video_uuid: str) -> threading.RLock:
+        return self.video_lock(video_uuid)
 
     def _chunk_lock(self, video_uuid: str, chunk_index: int) -> threading.Lock:
         key = (video_uuid, int(chunk_index))
@@ -130,6 +147,23 @@ class VideoIndexService:
                 self.memory.invalidate_video(video_uuid)
                 self.disk.invalidate_video(video_uuid)
                 self._manifests.pop(video_uuid, None)
+                self._bump_generation(video_uuid)
+                # Derived frames from the previous index/video are
+                # stale the moment the new index lands.  Delete the
+                # in-range derived JPEGs (appended imported frames at
+                # or beyond frame_count are source media and stay) so
+                # no reader can serve old pixels; the mtime freshness
+                # check in ensure_frame_image covers any file that
+                # could not be removed.  Still under the video lock.
+                try:
+                    self._delete_derived_frames(video_uuid, frame_count)
+                    database.recount_extracted_frame_count(video_uuid)
+                except Exception as exc:
+                    # Index itself succeeded; stale files are still
+                    # caught by the ensure freshness check.
+                    logging.warning(
+                        "[VideoIndex] Derived-frame invalidation after "
+                        "rebuild failed for %s: %s", video_uuid, exc)
                 return result
             except Exception as exc:
                 database.set_video_index_status(video_uuid, "FAILED")
@@ -147,27 +181,80 @@ class VideoIndexService:
             logging.warning("[VideoIndex] Failed loading manifest for %s: %s", video_uuid, exc)
         return None
 
+    def _generation(self, video_uuid: str) -> int:
+        with self._manifest_lock:
+            return self._generations.get(video_uuid, 0)
+
+    def _bump_generation(self, video_uuid: str) -> int:
+        with self._manifest_lock:
+            self._generations[video_uuid] = \
+                self._generations.get(video_uuid, 0) + 1
+            return self._generations[video_uuid]
+
     def get_manifest(self, video_uuid: str, *, auto_build: bool = True) -> VideoManifest:
-        with self._manifest_lock:
-            cached = self._manifests.get(video_uuid)
-            if cached is not None:
-                return cached
-        manifest = self._try_load(video_uuid)
-        if manifest is None:
-            if not auto_build:
-                raise VideoIndexError(f"No GOP index available for video {video_uuid}")
-            self.build_index(video_uuid)
+        # Hold the per-video lock for load/build + cache write-back so
+        # a restore/rebuild source swap cannot interleave; the
+        # generation re-check covers an invalidate() that does not
+        # take the video lock.
+        with self.video_lock(video_uuid):
+            with self._manifest_lock:
+                cached = self._manifests.get(video_uuid)
+                if cached is not None:
+                    return cached
+                generation = self._generations.get(video_uuid, 0)
             manifest = self._try_load(video_uuid)
-        if manifest is None:
-            raise VideoIndexError(f"Could not load GOP index for video {video_uuid}")
-        with self._manifest_lock:
-            self._manifests[video_uuid] = manifest
-        return manifest
+            if manifest is None:
+                if not auto_build:
+                    raise VideoIndexError(f"No GOP index available for video {video_uuid}")
+                self.build_index(video_uuid)
+                manifest = self._try_load(video_uuid)
+                with self._manifest_lock:
+                    generation = self._generations.get(video_uuid, 0)
+            if manifest is None:
+                raise VideoIndexError(f"Could not load GOP index for video {video_uuid}")
+            with self._manifest_lock:
+                if self._generations.get(video_uuid, 0) == generation:
+                    self._manifests[video_uuid] = manifest
+                else:
+                    # Source swapped while loading: do not cache the
+                    # stale manifest; reload under the lock.
+                    self._manifests.pop(video_uuid, None)
+                    fresh = self._try_load(video_uuid)
+                    if fresh is not None:
+                        manifest = fresh
+                        self._manifests[video_uuid] = manifest
+            return manifest
+
+    def _delete_derived_frames(self, video_uuid: str, frame_count: int) -> int:
+        """Remove derived frame_* image files (any extension) below frame_count."""
+        import file_storage
+        frame_dir = file_storage.get_frame_dir(video_uuid)
+        if not os.path.isdir(frame_dir):
+            return 0
+        removed = 0
+        for name in os.listdir(frame_dir):
+            match = file_storage.FRAME_FILE_RE.match(name)
+            if not match:
+                continue
+            if int(match.group(1)) >= int(frame_count):
+                continue  # appended imported frame, not derived cache
+            try:
+                os.remove(os.path.join(frame_dir, name))
+                removed += 1
+            except OSError as exc:
+                logging.warning(
+                    "[VideoIndex] Could not delete stale derived frame %s/%s: %s",
+                    video_uuid, name, exc)
+        return removed
 
     def invalidate(self, video_uuid: str) -> None:
         with self._manifest_lock:
             self._manifests.pop(video_uuid, None)
-            self._video_locks.pop(video_uuid, None)
+            self._generations[video_uuid] = \
+                self._generations.get(video_uuid, 0) + 1
+            # Deliberately keep _video_locks[video_uuid]: dropping it
+            # would hand the next caller a different lock object than
+            # a current holder (e.g. restore) is using.
         self.memory.invalidate_video(video_uuid)
         self.disk.invalidate_video(video_uuid)
 
@@ -189,6 +276,16 @@ class VideoIndexService:
 
     def get_chunk_bytes(self, video_uuid: str, chunk_index: int,
                         *, allow_disk: bool = True) -> bytes:
+        # Whole decode + cache backfill under the per-video lock: a
+        # chunk decoded from the old source must never be written
+        # into memory/disk caches after a restore/rebuild swapped
+        # the source and invalidated them.
+        with self.video_lock(video_uuid):
+            return self._get_chunk_bytes_locked(
+                video_uuid, chunk_index, allow_disk=allow_disk)
+
+    def _get_chunk_bytes_locked(self, video_uuid: str, chunk_index: int,
+                                *, allow_disk: bool = True) -> bytes:
         manifest = self.get_manifest(video_uuid)
         size = self.chunk_size(video_uuid)
         chunk_index = int(chunk_index)
@@ -247,6 +344,12 @@ class VideoIndexService:
         return unpack_chunk(self.get_chunk_bytes(video_uuid, chunk_index))
 
     def get_frame_jpeg(self, video_uuid: str, frame_number: int) -> bytes:
+        # Decode under the per-video lock so a rebuild/restore source
+        # swap cannot interleave with reading the video/manifest.
+        with self.video_lock(video_uuid):
+            return self._get_frame_jpeg_locked(video_uuid, frame_number)
+
+    def _get_frame_jpeg_locked(self, video_uuid: str, frame_number: int) -> bytes:
         frame_number = int(frame_number)
         manifest = self.get_manifest(video_uuid)
         if not (0 <= frame_number < manifest.frame_count):
@@ -275,6 +378,13 @@ class VideoIndexService:
         first = max(0, int(start_frame) // size)
         last = max(0, (int(start_frame) + safe_count - 1) // size)
         warmed = []
+        # One lock for the whole warm range so all chunks come from
+        # the same source generation.
+        with self.video_lock(video_uuid):
+            return self._warm_frames_locked(video_uuid, first, last)
+
+    def _warm_frames_locked(self, video_uuid, first, last):
+        warmed = []
         for idx in range(first, last + 1):
             try:
                 data = self.get_chunk_bytes(video_uuid, idx)
@@ -283,13 +393,55 @@ class VideoIndexService:
                 warmed.append({"chunk_index": idx, "error": str(exc)})
         return {"chunks": warmed, "count": len(warmed)}
 
+    @staticmethod
+    def _atomic_write(dest_path: str, data: bytes) -> None:
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        tmp = f"{dest_path}.tmp{os.getpid()}-{threading.get_ident()}"
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, dest_path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+
+    def _touch_after_index(self, video_uuid: str, dest_path: str,
+                           indexed_at_ms: Optional[int] = None) -> None:
+        """Make a just-decoded file pass the mtime freshness check.
+
+        A frame decoded in the same millisecond the index was built
+        would otherwise look stale (mtime must be > indexed_at_ms)
+        and be re-decoded on every ensure.
+        """
+        try:
+            if indexed_at_ms is None:
+                import database
+                video = database.get_video_entity(video_uuid) or {}
+                indexed_at_ms = video.get("indexed_at_ms")
+            if indexed_at_ms and os.path.getmtime(dest_path) * 1000.0 <= float(indexed_at_ms):
+                target = (float(indexed_at_ms) + 1.0) / 1000.0
+                os.utime(dest_path, (target, target))
+        except Exception:
+            pass
+
     def materialize_frame(self, video_uuid: str, frame_number: int,
                           dest_path: str) -> str:
-        data = self.get_frame_jpeg(video_uuid, frame_number)
-        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        with open(dest_path, "wb") as fh:
-            fh.write(data)
-        return dest_path
+        with self.video_lock(video_uuid):
+            data = self.get_frame_jpeg(video_uuid, frame_number)
+            self._atomic_write(dest_path, data)
+            self._touch_after_index(video_uuid, dest_path)
+            try:
+                import file_storage
+                if os.path.abspath(dest_path) == os.path.abspath(
+                        file_storage.get_frame_path(video_uuid, frame_number)):
+                    import database
+                    database.note_materialized_frame_count(video_uuid)
+            except Exception:
+                pass
+            return dest_path
 
     def materialize_frames(self, video_uuid: str, frame_numbers: List[int]) -> int:
         """Decode only the requested frames and materialize them as JPEG files.
@@ -301,7 +453,20 @@ class VideoIndexService:
         wanted = sorted({int(n) for n in frame_numbers})
         if not wanted:
             return 0
+        with self.video_lock(video_uuid):
+            return self._materialize_frames_locked(video_uuid, wanted)
+
+    def _materialize_frames_locked(self, video_uuid: str,
+                                   wanted: List[int]) -> int:
+        import file_storage
         size = self.chunk_size(video_uuid)
+        indexed_at_ms = None
+        try:
+            import database
+            indexed_at_ms = (database.get_video_entity(video_uuid)
+                             or {}).get("indexed_at_ms")
+        except Exception:
+            indexed_at_ms = None
         by_chunk: Dict[int, List[int]] = {}
         for n in wanted:
             by_chunk.setdefault(n // size, []).append(n)
@@ -323,14 +488,16 @@ class VideoIndexService:
                     except Exception:
                         continue
                 path = file_storage.get_frame_path(video_uuid, n)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "wb") as fh:
-                    fh.write(data)
+                self._atomic_write(path, data)
+                self._touch_after_index(video_uuid, path,
+                                        indexed_at_ms=indexed_at_ms)
                 written += 1
         if written:
             try:
                 import database
-                database.update_extracted_frame_count(video_uuid, written)
+                # Actual files on disk, only ever growing: writing a
+                # subset must not overwrite the total with `written`.
+                database.note_materialized_frame_count(video_uuid)
             except Exception:
                 pass
         return written

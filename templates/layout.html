@@ -867,6 +867,44 @@
             $('#' + toastId).toast('show');
             $('#' + toastId).on('hidden.bs.toast', function () { $(this).remove(); });
         };
+        // Expandable warnings toast: first few inline, the rest behind
+        // a Show-all toggle (never silently truncated to "... and N more").
+        window.sysWarnings = function(title, warnings) {
+            const list = (Array.isArray(warnings) ? warnings : [warnings])
+                .map(w => String(w)).filter(Boolean);
+            if (!list.length) return;
+            const container = $('#sys-toast-container');
+            while (container.children().length >= 4) container.children().first().remove();
+            const toastId = 'toast-warn-' + Date.now() + Math.floor(Math.random() * 1000);
+            const head = list.slice(0, 3);
+            const rest = list.slice(3);
+            const item = (w) => '<div>&gt; ' + escapeHtmlText(w) + '</div>';
+            const toastHtml = `
+                <div id="${toastId}" class="toast sys-toast toast-warning" role="alert" data-autohide="false">
+                    <div class="toast-header">
+                        <i class="bi bi-exclamation-circle-fill text-warning mr-2"></i>
+                        <strong class="mr-auto font-monospace tracking-wider">${escapeHtmlText(title || 'Warnings')} (${list.length})</strong>
+                        <button type="button" class="close" data-dismiss="toast" aria-label="Close">
+                            <span aria-hidden="true">&times;</span>
+                        </button>
+                    </div>
+                    <div class="toast-body font-monospace">
+                        ${head.map(item).join('')}
+                        ${rest.length ? `<div class="sys-warnings-rest" style="display:none; max-height:220px; overflow-y:auto;">${rest.map(item).join('')}</div>
+                        <button type="button" class="btn btn-xs btn-link p-0 sys-warnings-toggle">Show all ${list.length} warnings</button>` : ''}
+                    </div>
+                </div>`;
+            container.append(toastHtml);
+            const el = $('#' + toastId);
+            el.find('.sys-warnings-toggle').on('click', function () {
+                const restEl = el.find('.sys-warnings-rest');
+                const showing = restEl.is(':visible');
+                restEl.toggle(!showing);
+                $(this).text(showing ? `Show all ${list.length} warnings` : 'Show fewer');
+            });
+            el.toast('show');
+            el.on('hidden.bs.toast', function () { $(this).remove(); });
+        };
         // Global showToast (root.html calls this; labelVideo overrides with its own).
         // Accepts (msg, 'success'|'error'|'warning'|'info') or (msg, durationMs).
         window.showToast = function(message, typeOrDuration) {

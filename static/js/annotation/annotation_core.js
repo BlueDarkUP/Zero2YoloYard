@@ -166,6 +166,318 @@ class AnnotationCore {
         this.render();
     }
 
+    // ---- Duplicate / copy-to-adjacent-frame (all core modes) ----
+    // Duplicate: deep copy, new id, small offset, attributes kept,
+    // track identity cleared (a duplicate is a new track, like a
+    // brush split piece). Copy to prev/next frame: same id kept on
+    // purpose, so the copy seeds an interpolation track; an existing
+    // same-id object on the target frame is replaced.
+    _offsetObjectGeometry(obj, dx, dy) {
+        const movePt = (p) => {
+            if (Array.isArray(p) && p.length >= 2) { p[0] = Math.round(p[0] + dx); p[1] = Math.round(p[1] + dy); }
+        };
+        const movePts = (pts) => { if (Array.isArray(pts)) pts.forEach(movePt); };
+        if (Array.isArray(obj.bbox) && obj.bbox.length === 4) {
+            obj.bbox = [obj.bbox[0] + dx, obj.bbox[1] + dy, obj.bbox[2] + dx, obj.bbox[3] + dy]
+                .map(v => Math.round(v));
+        }
+        // Polygon mirrors: a points ring that is not an exact mirror of
+        // polygon is separate data; move each stored ring once. Shared
+        // array references (points === polygon) must not move twice.
+        const movedArrays = new Set();
+        const movePtsOnce = (pts) => {
+            if (!Array.isArray(pts) || movedArrays.has(pts)) return;
+            movedArrays.add(pts); movePts(pts);
+        };
+        movePtsOnce(obj.points);
+        movePtsOnce(obj.polygon);
+        if (Array.isArray(obj.holes)) obj.holes.forEach(movePtsOnce);
+        if (obj.ellipse && typeof obj.ellipse === 'object') {
+            const el = obj.ellipse;
+            const cxKey = ('cx' in el) ? 'cx' : (('x' in el) ? 'x' : 'cx');
+            const cyKey = ('cy' in el) ? 'cy' : (('y' in el) ? 'y' : 'cy');
+            el[cxKey] = Math.round((+el[cxKey] || 0) + dx);
+            el[cyKey] = Math.round((+el[cyKey] || 0) + dy);
+            if ('cx' in el && 'x' in el) el.x = el.cx;
+            if ('cy' in el && 'y' in el) el.y = el.cy;
+            const rot = (el.rotation !== undefined ? el.rotation
+                : (el.rotation_deg !== undefined ? el.rotation_deg : obj.rotation));
+            if (rot !== undefined) {
+                el.rotation = rot;
+                if ('rotation_deg' in el) el.rotation_deg = rot;
+                obj.rotation = rot;
+            }
+            // Center-point mirror follows the ellipse center.
+            if (obj.type === 'ellipse' && Array.isArray(obj.points) &&
+                obj.points.length === 1) {
+                obj.points = [[el[cxKey], el[cyKey]]];
+            }
+        }
+        if (obj.cuboid && typeof obj.cuboid === 'object') {
+            movePtsOnce(obj.cuboid.points);
+            movePtsOnce(obj.cuboid.corners_2d);
+            movePtsOnce(obj.cuboid.points2d);
+            // Metric (non-image) center is not in pixels: a 2D offset
+            // moves only the projected corners, never center/location.
+            const system = String(obj.cuboid.coordinate_system || 'image')
+                .trim().toLowerCase();
+            if (!system || system === 'image') {
+                ['center', 'location'].forEach(k => {
+                    const v = obj.cuboid[k];
+                    if (Array.isArray(v) && v.length >= 2) {
+                        v[0] = Math.round(v[0] + dx);
+                        v[1] = Math.round(v[1] + dy);
+                    } else if (v && typeof v === 'object') {
+                        if (Number.isFinite(Number(v.x))) v.x = Math.round(Number(v.x) + dx);
+                        if (Number.isFinite(Number(v.y))) v.y = Math.round(Number(v.y) + dy);
+                    }
+                });
+            }
+        }
+        if (obj.obb) {
+            movePts(obj.obb.corners);
+            if (typeof obj.obb.cx === 'number') obj.obb.cx = Math.round(obj.obb.cx + dx);
+            if (typeof obj.obb.cy === 'number') obj.obb.cy = Math.round(obj.obb.cy + dy);
+        }
+        if (Array.isArray(obj.keypoints)) {
+            obj.keypoints.forEach(k => { k.x = Math.round(k.x + dx); k.y = Math.round(k.y + dy); });
+        }
+        return obj;
+    }
+
+    makeDuplicate(source) {
+        const copy = JSON.parse(JSON.stringify(source));
+        const type = copy.type || 'bbox';
+        copy.id = `${type}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        if (copy.track_id !== undefined) copy.track_id = null;
+        copy.z_order = this.nextZOrder();
+        const off = Math.min(40, Math.max(4, Math.round(this.screenToCanvasPx(12))));
+        return this._offsetObjectGeometry(copy, off, off);
+    }
+
+    duplicateObjectById(id) {
+        if (!this.guardFrameReady('duplicate objects')) return null;
+        // An explicit id that is gone (stale list row) is an error, not
+        // a reason to silently duplicate whatever is selected instead.
+        const source = (id === null || id === undefined)
+            ? this.getSelectedObject()
+            : this.getObjects().find(o => o.id === id);
+        if (!source) {
+            if (typeof window.showToast === 'function') {
+                window.showToast((id === null || id === undefined)
+                    ? 'Select an object first to duplicate it (Ctrl+D).'
+                    : 'That object no longer exists on this frame; nothing was duplicated.', 2600);
+            }
+            return null;
+        }
+        const copy = this.makeDuplicate(source);
+        this.annotations.objects.push(copy);
+        this.selectedObjectId = copy.id;
+        this.saveAnnotations();
+        this.updateSidebarList();
+        if (this.annotator && typeof this.annotator.updateSidebarList === 'function') {
+            this.annotator.updateSidebarList();
+        }
+        this.render();
+        if (typeof window.showToast === 'function') {
+            window.showToast(`Duplicated ${(copy.type || 'object').toUpperCase()} [${copy.label || ''}]`, 1600);
+        }
+        return copy;
+    }
+
+    duplicateSelectedObject() {
+        return this.duplicateObjectById(this.selectedObjectId);
+    }
+
+    _frameBounds() {
+        const slider = (typeof document !== 'undefined') ? document.getElementById('frame-slider') : null;
+        if (!slider) return null;
+        const min = parseInt(slider.min, 10), max = parseInt(slider.max, 10);
+        return (Number.isInteger(min) && Number.isInteger(max)) ? { min, max } : null;
+    }
+
+    async _fetchFrameAnnotations(frameNum) {
+        const res = await fetch(`/getFrameAnnotations?video_uuid=${encodeURIComponent(this.videoUuid)}&frame_number=${frameNum}`);
+        let data = null;
+        try { data = await res.json(); } catch (_e) { /* handled below */ }
+        if (!res.ok || !data || data.success !== true || !Number.isInteger(data.version)) {
+            throw new Error((data && data.message) || `HTTP ${res.status}`);
+        }
+        let ann = data.annotations;
+        if (typeof ann === 'string') ann = JSON.parse(ann);
+        if (!ann || typeof ann !== 'object' || Array.isArray(ann)) ann = { objects: [], classifications: [] };
+        if (!Array.isArray(ann.objects)) ann.objects = [];
+        if (!Array.isArray(ann.classifications)) ann.classifications = [];
+        return { annotations: ann, version: data.version };
+    }
+
+    async _postFrameAnnotations(frameNum, ann, expectedVersion) {
+        const res = await fetch('/saveFrameAnnotations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                video_uuid: this.videoUuid,
+                frame_number: frameNum,
+                annotations_json: JSON.stringify(ann),
+                expected_version: expectedVersion
+            })
+        });
+        let data = null;
+        try { data = await res.json(); } catch (_e) { /* handled below */ }
+        if (!res.ok || !data || data.success !== true) {
+            const err = new Error((data && data.message) || `HTTP ${res.status}`);
+            err.conflict = Boolean(data && data.conflict) || res.status === 409;
+            throw err;
+        }
+        return data;
+    }
+
+    // Shared guard + write path for copy-to-adjacent-frame. `mutate`
+    // edits the fetched target annotations in place and returns a
+    // short result word for the toast, or null to cancel (the user
+    // declined replacing existing target content). The source frame
+    // is flushed first so the copy is built from saved content, and
+    // a target frame with unsaved / conflicted local state is
+    // refused, never clobbered.
+    async _copyToAdjacentFrame(delta, mutate, whatLabel) {
+        if (!this.guardFrameReady('copy to another frame')) return false;
+        const sourceFrame = this.currentFrame;
+        const targetFrame = sourceFrame + delta;
+        const bounds = this._frameBounds();
+        if (bounds && (targetFrame < bounds.min || targetFrame > bounds.max)) {
+            if (typeof window.showToast === 'function') {
+                window.showToast(delta < 0 ? 'Already at the first frame.' : 'Already at the last frame.', 2200);
+            }
+            return false;
+        }
+        const targetState = this._frameStates ? this._frameStates.get(targetFrame) : null;
+        if (targetState && (targetState.dirtySnapshot || targetState.conflictSnapshot)) {
+            if (typeof window.showToast === 'function') {
+                window.showToast(`Frame #${targetFrame} has unsaved or conflicted edits; resolve them before copying onto it.`, 3500);
+            }
+            return false;
+        }
+        try {
+            if (typeof this.flushSaves === 'function') {
+                const flushed = await this.flushSaves();
+                const blockers = ((flushed && flushed.failedFrames) || [])
+                    .concat((flushed && flushed.conflictFrames) || []);
+                if (flushed && (!flushed.success && (flushed.timeout ||
+                        blockers.includes(sourceFrame)))) {
+                    if (typeof window.showToast === 'function') {
+                        window.showToast(`Copy aborted: frame #${sourceFrame} could not be saved first; resolve its save/conflict, then copy again.`, 4000);
+                    }
+                    return false;
+                }
+            }
+            const fetched = await this._fetchFrameAnnotations(targetFrame);
+            const resultWord = await mutate(fetched.annotations, targetFrame);
+            if (resultWord === null || resultWord === false) return false;
+            const saved = await this._postFrameAnnotations(targetFrame, fetched.annotations, fetched.version);
+            if (this._frameVersions && Number.isInteger(saved.version)) {
+                this._frameVersions.set(targetFrame, saved.version);
+            }
+            if (targetState && Number.isInteger(saved.version)) targetState.version = saved.version;
+            if (typeof window.showToast === 'function') {
+                window.showToast(`${whatLabel} ${resultWord} on frame #${targetFrame} (same ID, interpolation seed).`, 2800);
+            }
+            return true;
+        } catch (err) {
+            if (typeof window.showToast === 'function') {
+                window.showToast(err && err.conflict
+                    ? `Copy failed: frame #${targetFrame} changed elsewhere (conflict); nothing was overwritten.`
+                    : `Copy to frame #${targetFrame} failed: ${(err && err.message) || err}`, 4000);
+            }
+            return false;
+        }
+    }
+
+    copyObjectToFrame(id, delta) {
+        const source = (id === null || id === undefined)
+            ? this.getSelectedObject()
+            : this.getObjects().find(o => o.id === id);
+        if (!source) {
+            if (typeof window.showToast === 'function') {
+                window.showToast((id === null || id === undefined)
+                    ? 'Select an object first to copy it to an adjacent frame.'
+                    : 'That object no longer exists on this frame; nothing was copied.', 2600);
+            }
+            return Promise.resolve(false);
+        }
+        const snapshot = JSON.parse(JSON.stringify(source));
+        return this._copyToAdjacentFrame(delta, async (ann, targetFrame) => {
+            const idx = ann.objects.findIndex(o => o.id === snapshot.id);
+            if (idx >= 0) {
+                // Whole-object replacement on the target is never silent.
+                if (typeof window.z2yConfirm !== 'function' ||
+                    !(await window.z2yConfirm(
+                        `Frame #${targetFrame} already has this object (same ID). Replace it entirely with the copy from this frame?`))) {
+                    return null;
+                }
+                if (ann.objects[idx].z_order !== undefined) {
+                    snapshot.z_order = ann.objects[idx].z_order;
+                }
+                ann.objects[idx] = snapshot;
+                return 'updated';
+            }
+            let maxZ = -1;
+            ann.objects.forEach(o => {
+                const z = Number(o && o.z_order);
+                if (Number.isFinite(z) && z > maxZ) maxZ = z;
+            });
+            snapshot.z_order = maxZ + 1;
+            ann.objects.push(snapshot);
+            return 'copied';
+        }, `${(snapshot.type || 'object').toUpperCase()} [${snapshot.label || ''}]`);
+    }
+
+    copySelectedToFrame(delta) {
+        return this.copyObjectToFrame(this.selectedObjectId, delta);
+    }
+
+    // Classification mode: the frame tags + frame attributes are the
+    // copyable unit (there is no selected object).
+    copyFrameTagsToFrame(delta) {
+        const classifications = (this.annotations.classifications || []).slice();
+        const attributes = this.annotations.attributes
+            ? JSON.parse(JSON.stringify(this.annotations.attributes)) : null;
+        return this._copyToAdjacentFrame(delta, async (ann, targetFrame) => {
+            const targetTags = Array.isArray(ann.classifications) ? ann.classifications : [];
+            const targetAttrs = (ann.attributes && typeof ann.attributes === 'object')
+                ? ann.attributes : {};
+            const differs = JSON.stringify(targetTags) !== JSON.stringify(classifications) ||
+                JSON.stringify(targetAttrs) !== JSON.stringify(attributes || {});
+            if (differs && (targetTags.length || Object.keys(targetAttrs).length)) {
+                if (typeof window.z2yConfirm !== 'function' ||
+                    !(await window.z2yConfirm(
+                        `Frame #${targetFrame} already has frame tags/attributes. Replace them entirely with this frame's?`))) {
+                    return null;
+                }
+            }
+            ann.classifications = classifications.slice();
+            if (attributes && Object.keys(attributes).length) ann.attributes = JSON.parse(JSON.stringify(attributes));
+            else delete ann.attributes;
+            return 'copied';
+        }, 'Frame tags');
+    }
+
+    // Duplicate / copy-prev / copy-next buttons for object lists.
+    appendObjectActionButtons(container, obj) {
+        const mk = (icon, title, fn) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-sm btn-link p-0 px-1 text-muted';
+            b.innerHTML = `<i class="bi ${icon}"></i>`;
+            b.title = title;
+            b.onclick = (e) => { e.stopPropagation(); fn(); };
+            container.appendChild(b);
+            return b;
+        };
+        mk('bi-files', 'Duplicate (Ctrl+D)', () => this.duplicateObjectById(obj.id));
+        mk('bi-box-arrow-left', 'Copy to previous frame, same ID (Ctrl+Shift+Left)', () => this.copyObjectToFrame(obj.id, -1));
+        mk('bi-box-arrow-right', 'Copy to next frame, same ID (Ctrl+Shift+Right)', () => this.copyObjectToFrame(obj.id, 1));
+    }
+
     bindClassRegistry() {
         const self = this;
         $(document).on('click', '#class-list .class-item-clickable', function() {
@@ -184,6 +496,22 @@ class AnnotationCore {
 
         window.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
+            if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey &&
+                String(e.key || '').toLowerCase() === 'd') {
+                if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
+                e.preventDefault();
+                if (this.annotationType !== 'classification') this.duplicateSelectedObject();
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey &&
+                (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+                if ($('.modal.show').length || $('#keybind-modal').is(':visible')) return;
+                e.preventDefault();
+                const delta = e.key === 'ArrowLeft' ? -1 : 1;
+                if (this.annotationType === 'classification') this.copyFrameTagsToFrame(delta);
+                else this.copySelectedToFrame(delta);
+                return;
+            }
             if (e.code === 'Space' && !this.isSpacePressed) {
                 e.preventDefault();
                 this.isSpacePressed = true;
@@ -322,7 +650,10 @@ class AnnotationCore {
             const a = this.annotator;
             try { if (typeof a.cancelCurrent === 'function') a.cancelCurrent(); } catch (_e) {}
             try { if (typeof a.clearHover === 'function') a.clearHover(); } catch (_e) {}
-            ['currentPolygonPoints','currentHolePoints','polygonPoints','pointsBuffer'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
+            ['currentPolygonPoints','currentHolePoints','polygonPoints','polylinePoints','pointsBuffer','holePoints','brushStrokePoints'].forEach(k => { if (Array.isArray(a[k])) a[k] = []; });
+            if ('paintTool' in a) a.paintTool = null;
+            if ('holeTargetId' in a) a.holeTargetId = null;
+            if ('paintTargetId' in a) a.paintTargetId = null;
             ['isDrawing','isDrawingNew','isInteracting','isDragging','isPainting','isPlacingNewInstance','isFreeformAdding'].forEach(k => { if (k in a) a[k] = false; });
             ['dragState','startPoint','activeNewInstance','brushStroke'].forEach(k => { if (k in a) a[k] = null; });
         }
@@ -481,6 +812,7 @@ class AnnotationCore {
             this._canvasFrame === this.currentFrame &&
             !this._annotationsEqualToJson(baselineJson));
         if (memDirty) { anyDirty = true; if (worst === 'clean') worst = 'dirty'; }
+        if (!cur.loaded && worst === 'clean') worst = 'loading';
         window.__z2yDirty = anyDirty;
         const badge = document.getElementById('save-state-badge');
         if (!badge) return;
@@ -491,7 +823,8 @@ class AnnotationCore {
             queued: ['badge-info', 'Saving...'],
             saving: ['badge-info', 'Saving...'],
             failed: ['badge-danger', 'Save Failed'],
-            conflict: ['badge-danger', 'Conflict' + (ver ? ' v' + ver : '')]
+            conflict: ['badge-danger', 'Conflict' + (ver ? ' v' + ver : '')],
+            loading: ['badge-secondary', 'Loading...']
         };
         const m = map[worst] || map.clean;
         const cls = 'badge ' + m[0] + ' ml-2';
@@ -528,9 +861,12 @@ class AnnotationCore {
                 prevSt.dirtySnapshot.editGen = prevSt.editGen;
             }
         }
-        this.currentFrame = frameNumber;
-        // Cancel in-progress annotator state so strokes/drags don't land on the new frame.
+        // Cancel in-progress annotator state BEFORE switching frames:
+        // cancel may flush a save (e.g. pose freeform emptied by cancel),
+        // and that save must land on the frame the geometry belongs to,
+        // not the frame being switched to.
         this._cancelAnnotatorInteraction(true);
+        this.currentFrame = frameNumber;
         this._syncSaveBadge();
         this.selectedObjectId = null;
         this.history = [];
@@ -712,8 +1048,10 @@ class AnnotationCore {
             st.conflictSnapshot = null;
             if (this._conflictSaves) this._conflictSaves.delete(frameNum);
             this._updateConflictUI();
+            if (st.status === 'conflict') st.status = 'failed';
+            this._syncSaveBadge();
             if (typeof window.showToast === 'function') {
-                window.showToast(`⚠️ Cleared conflict banner while preserving unsaved local edits on Frame #${frameNum}.`, 3500);
+                window.showToast(`Cleared conflict banner while preserving unsaved local edits on Frame #${frameNum}.`, 3500);
             }
             return;
         }
@@ -1794,8 +2132,12 @@ class AnnotationCore {
                         lastResult = { success: false, status: res.status, ...(validObj ? data : {}) };
                         continue;
                     }
-                    if (Array.isArray(data.warnings) && data.warnings.length && typeof window.showToast === 'function') {
-                        window.showToast(`⚠️ ${data.warnings.join(' ')}`, 6000);
+                    if (Array.isArray(data.warnings) && data.warnings.length) {
+                        if (typeof window.sysWarnings === 'function') {
+                            window.sysWarnings('Save warnings', data.warnings);
+                        } else if (typeof window.showToast === 'function') {
+                            window.showToast(`⚠️ ${data.warnings.join(' ')}`, 6000);
+                        }
                     }
                     if (data.version) {
                         st.version = data.version;
@@ -1898,6 +2240,9 @@ class AnnotationCore {
             if (typeof window.renderAttributePanel === 'function') {
                 window.renderAttributePanel(this.getSelectedObject());
             }
+            if (this.annotator && typeof this.annotator.syncFrameAttributesPanel === 'function') {
+                this.annotator.syncFrameAttributesPanel();
+            }
             return;
         }
 
@@ -1905,6 +2250,12 @@ class AnnotationCore {
         if (countSpan) countSpan.textContent = objects.length;
 
         listDiv.innerHTML = '';
+        if (!objects.length) {
+            const empty = document.createElement('div');
+            empty.className = 'text-muted small p-2';
+            empty.textContent = 'No objects on this frame';
+            listDiv.appendChild(empty);
+        }
         objects.forEach((obj, idx) => {
             const isSelected = obj.id === this.selectedObjectId;
             const item = document.createElement('div');
@@ -1936,6 +2287,7 @@ class AnnotationCore {
             controls.appendChild(mkBtn('<i class="bi bi-arrow-down"></i>', 'Send backward (z-order)', () => {
                 this.selectedObjectId = obj.id; this.reorderSelected('backward');
             }));
+            this.appendObjectActionButtons(controls, obj);
             const delBtn = document.createElement('button');
             delBtn.className = 'btn btn-sm btn-danger py-0 px-2 ml-1';
             delBtn.innerHTML = '<i class="bi bi-trash"></i>';

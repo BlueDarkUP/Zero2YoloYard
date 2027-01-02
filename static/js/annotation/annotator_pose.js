@@ -19,6 +19,7 @@ class PoseAnnotator {
 
         this.isFreeformAdding = false;
         this.activeNewInstance = null;
+        this.isAppendingToExisting = false;
 
         this.isGkdtModeActive = false;
 
@@ -37,6 +38,23 @@ class PoseAnnotator {
 
     notifyObjectsChanged() {
         if (this.onObjectsChanged) this.onObjectsChanged();
+    }
+
+    // Same degenerate rule as the shared prediction validation in
+    // labelVideo / prediction_validation.py: at least one keypoint
+    // with v > 0 and finite, non-boolean, non-empty coordinates.
+    isValidPosePrediction(obj) {
+        if (typeof window !== 'undefined' &&
+            typeof window.__z2yIsValidPosePrediction === 'function') {
+            return window.__z2yIsValidPosePrediction(obj);
+        }
+        const finite = (v) => v !== null && v !== undefined &&
+            typeof v !== 'boolean' &&
+            !(typeof v === 'string' && v.trim() === '') &&
+            Number.isFinite(Number(v));
+        return Boolean(obj && Array.isArray(obj.keypoints) &&
+            obj.keypoints.some(kp => kp && (kp.v ?? 2) > 0 &&
+                finite(kp.x) && finite(kp.y)));
     }
 
     schemaStorageKey(label) {
@@ -184,7 +202,7 @@ class PoseAnnotator {
                 }
             } else {
                 $btn.removeClass('btn-danger text-white').addClass('btn-outline-danger')
-                    .html('<i class="bi bi-crosshair mr-1"></i>Enable GKDT Point-Click Mode');
+                    .html('<i class="bi bi-crosshair mr-1"></i>Enable Point-Click');
                 self.core.canvas.style.cursor = 'default';
                 if (typeof window.showToast === 'function') {
                     window.showToast('⏸️ Switched to manual pose annotation mode', 2000);
@@ -243,22 +261,31 @@ class PoseAnnotator {
                     confidence: 0.25
                 }),
                 success: function(res) {
-                    $btn.prop('disabled', false).html('<i class="bi bi-magic mr-1"></i>Detect Poses on Current Frame');
+                    $btn.prop('disabled', false).html('<i class="bi bi-magic mr-1"></i>Detect Current Frame');
                     if (self.core.currentFrame !== requestFrame) {
                         if (typeof window.showToast === 'function') {
                             window.showToast('Pose result discarded: the frame changed while it was running.', 3000);
                         }
                         return;
                     }
-                    if (res.success && res.pose_objects && res.pose_objects.length > 0) {
+                    const poseObjects = Array.isArray(res.pose_objects)
+                        ? res.pose_objects : [];
+                    const validPoseObjects = poseObjects.filter(obj =>
+                        self.isValidPosePrediction(obj));
+                    // Local rejects plus upstream degenerate skips the
+                    // server already removed from pose_objects.
+                    const skippedPose = poseObjects.length - validPoseObjects.length
+                        + Math.max(0, Number(res.skipped_degenerate) || 0);
+                    if (res.success && validPoseObjects.length > 0) {
                         if (typeof window.showToast === 'function') {
-                            window.showToast(`🎉 Successfully detected & attached ${res.pose_objects.length} pose skeletons for '${promptToUse}'!`, 3500);
+                            window.showToast(`🎉 Successfully detected & attached ${validPoseObjects.length} pose skeletons for '${promptToUse}'!`
+                                + (skippedPose ? ` Skipped ${skippedPose} degenerate prediction(s).` : ''), 3500);
                         }
 
                         if (!self.core.annotations) self.core.annotations = { objects: [] };
                         if (!self.core.annotations.objects) self.core.annotations.objects = [];
 
-                        res.pose_objects.forEach(obj => {
+                        validPoseObjects.forEach(obj => {
                             self.core.annotations.objects.push(obj);
                         });
 
@@ -273,7 +300,9 @@ class PoseAnnotator {
                             self.core.render();
                         }
                     } else {
-                        const warnMsg = `⚠️ SAM3 could not detect targets matching '${promptToUse}' in current frame`;
+                        const warnMsg = skippedPose
+                            ? `⚠️ Skipped ${skippedPose} degenerate pose prediction(s); no valid pose for '${promptToUse}'`
+                            : `⚠️ SAM3 could not detect targets matching '${promptToUse}' in current frame`;
                         if (typeof window.showToast === 'function') {
                             window.showToast(warnMsg, 3500);
                         } else {
@@ -282,7 +311,7 @@ class PoseAnnotator {
                     }
                 },
                 error: function(err) {
-                    $btn.prop('disabled', false).html('<i class="bi bi-magic mr-1"></i>Detect Poses on Current Frame');
+                    $btn.prop('disabled', false).html('<i class="bi bi-magic mr-1"></i>Detect Current Frame');
                     const msg = (err.responseJSON && err.responseJSON.message) ? err.responseJSON.message : 'Pose detection service error';
                     if (typeof window.showToast === 'function') {
                         window.showToast('⚠️ ' + msg, 3500);
@@ -341,7 +370,7 @@ class PoseAnnotator {
                     process_all_frames: true
                 }),
                 success: function(res) {
-                    $btn.prop('disabled', false).html('<i class="bi bi-collection-play mr-1"></i>Propagate Poses to Dataset (All Videos)');
+                    $btn.prop('disabled', false).html('<i class="bi bi-collection-play mr-1"></i>Apply to Dataset');
                     if (res.success && res.task_uuid) {
                         if (typeof window.showToast === 'function') {
                             window.showToast(`🚀 Dataset pose auto-labeling task started in background! (Class: ${cls})`, 4000);
@@ -355,7 +384,7 @@ class PoseAnnotator {
                     }
                 },
                 error: function(err) {
-                    $btn.prop('disabled', false).html('<i class="bi bi-collection-play mr-1"></i>Propagate Poses to Dataset (All Videos)');
+                    $btn.prop('disabled', false).html('<i class="bi bi-collection-play mr-1"></i>Apply to Dataset');
                     const msg = (err.responseJSON && err.responseJSON.message) ? err.responseJSON.message : 'Task launch failed';
                     if (typeof window.showToast === 'function') window.showToast('⚠️ ' + msg, 3500);
                     else window.sysAlert(msg, 'warning');
@@ -379,22 +408,49 @@ class PoseAnnotator {
             }
         });
 
-        $(document).off('click', '#btn-exec-pose-interpolate').on('click', '#btn-exec-pose-interpolate', function () {
-            const startFrame = parseInt($('#pose-interp-start-frame').val());
-            const endFrame = parseInt($('#pose-interp-end-frame').val());
-
-            if (isNaN(startFrame) || isNaN(endFrame)) {
-                const msg = '⚠️ Please specify both Start Frame and End Frame for interpolation!';
-                if (typeof window.showToast === 'function') window.showToast(msg, 3000);
+        $(document).off('click', '#btn-exec-pose-interpolate').on('click', '#btn-exec-pose-interpolate', async function () {
+            const startFrame = parseInt($('#pose-interp-start-frame').val(), 10);
+            const endFrame = parseInt($('#pose-interp-end-frame').val(), 10);
+            const warn = (msg) => {
+                if (typeof window.showToast === 'function') window.showToast(msg, 3500);
                 else window.sysAlert(msg, "warning");
+            };
+
+            if (!Number.isInteger(startFrame) || !Number.isInteger(endFrame)) {
+                warn('⚠️ Please specify both Start Frame and End Frame for interpolation!');
                 return;
             }
-
             if (startFrame >= endFrame) {
-                const msg = '⚠️ End frame must be greater than start frame!';
-                if (typeof window.showToast === 'function') window.showToast(msg, 3000);
-                else window.sysAlert(msg, "warning");
+                warn('⚠️ End frame must be greater than start frame!');
                 return;
+            }
+            const slider = document.getElementById('frame-slider');
+            const minFrame = slider ? parseInt(slider.min, 10) : NaN;
+            const maxFrame = slider ? parseInt(slider.max, 10) : NaN;
+            if (Number.isInteger(minFrame) && Number.isInteger(maxFrame) &&
+                (startFrame < minFrame || endFrame > maxFrame)) {
+                warn(`⚠️ Interpolation range #${startFrame} -> #${endFrame} is outside this task's frames #${minFrame} - #${maxFrame}.`);
+                return;
+            }
+            if (endFrame - startFrame < 2) {
+                warn('⚠️ Start and end frames are adjacent; there is no intermediate frame to interpolate.');
+                return;
+            }
+            if (self.core.guardFrameReady &&
+                !self.core.guardFrameReady('interpolate keypoints')) return;
+            const selectedForInterp = self.core.selectedObjectId;
+            if (!(await window.z2yConfirm(
+                    `Interpolate keypoints on frames #${startFrame} -> #${endFrame}? ` +
+                    `Intermediate frames #${startFrame + 1} - #${endFrame - 1} will be overwritten` +
+                    (selectedForInterp ? ' for the selected skeleton.' : ' for every skeleton present at both ends.')))) {
+                return;
+            }
+            if (typeof self.core.flushSaves === 'function') {
+                const flushed = await self.core.flushSaves();
+                if (flushed && !flushed.success) {
+                    warn('⚠️ Interpolation aborted: pending saves failed or conflicted; resolve them first.');
+                    return;
+                }
             }
 
             const selectedObjId = self.core.selectedObjectId;
@@ -423,12 +479,18 @@ class PoseAnnotator {
                             expected_versions: (verRes && verRes.versions) || {}
                         }),
                         success: function (res) {
-                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
+                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Execute Interpolation');
                             if (res.success) {
-                                if (typeof window.showToast === 'function') {
+                                if (res.warnings && res.warnings.length) {
+                                    if (typeof window.sysWarnings === 'function') {
+                                        window.sysWarnings(res.message || 'Interpolation warnings', res.warnings);
+                                    } else {
+                                        window.sysAlert(res.message + ' Warnings: ' + res.warnings.join(' '), 'warning');
+                                    }
+                                } else if (typeof window.showToast === 'function') {
                                     window.showToast(`✨ ${res.message}`, 4000);
                                 } else {
-                                    window.sysAlert(res.message, "error");
+                                    window.sysAlert(res.message, "success");
                                 }
                                 self.core.fetchAnnotations();
                             } else {
@@ -438,7 +500,7 @@ class PoseAnnotator {
                             }
                         },
                         error: function (xhr) {
-                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
+                            $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Execute Interpolation');
                             const err = xhr.responseJSON?.message || 'Server timeout';
                             if (typeof window.showToast === 'function') window.showToast(`❌ ${err}`, 3500);
                             else window.sysAlert(err, "error");
@@ -446,7 +508,7 @@ class PoseAnnotator {
                     });
                 },
                 error: function () {
-                    $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Interpolate Keypoints');
+                    $btn.prop('disabled', false).html('<i class="bi bi-arrow-down-up mr-1"></i>Execute Interpolation');
                     if (typeof window.showToast === 'function') window.showToast('❌ Failed to fetch frame versions', 3500);
                 }
             });
@@ -467,6 +529,10 @@ class PoseAnnotator {
             if (typeof window.showToast === 'function') {
                 window.showToast(`🎯 Click anywhere on canvas to place [${cls}] skeleton`, 2500);
             }
+        });
+
+        $(document).off('click', '#btn-add-keypoint-selected').on('click', '#btn-add-keypoint-selected', function () {
+            self.armAppendKeypoint();
         });
 
         $(document).off('click', '#btn-edit-pose-schema').on('click', '#btn-edit-pose-schema', function () {
@@ -521,12 +587,15 @@ class PoseAnnotator {
                 if (self.selectedKeypointIndex !== null) {
                     self.selectedKeypointIndex = null;
                     self.updateVisibilityButtonsUI();
+                    self.updateSidebarList();
+                    self.notifyObjectsChanged();
                     self.core.render();
                     return;
                 }
                 if (self.core.selectedObjectId) {
                     self.core.selectedObjectId = null;
                     self.updateSidebarList();
+                    self.notifyObjectsChanged();
                     self.core.render();
                 }
                 return;
@@ -588,6 +657,7 @@ class PoseAnnotator {
         this.recomputeBbox(obj);
         this.core.saveAnnotations();
         this.updateSidebarList();
+        this.notifyObjectsChanged();
         this.core.render();
     }
 
@@ -603,25 +673,58 @@ class PoseAnnotator {
         }
         el.remove();
         this.recomputeBbox(obj);
+        this.updateSidebarList();
+        this.notifyObjectsChanged();
         this.core.render();
+    }
+
+    // Add keypoints to the already-selected skeleton (freeform flow
+    // reused, but finishing/cancelling must not delete the existing
+    // object the way an empty new instance is cleaned up).
+    armAppendKeypoint() {
+        const obj = this.getSelectedObject();
+        if (!obj || obj.type !== 'keypoint') {
+            if (typeof window.showToast === 'function') {
+                window.showToast('Select a skeleton first, then add keypoints to it.', 2600);
+            }
+            return false;
+        }
+        if (!Array.isArray(obj.keypoints)) obj.keypoints = [];
+        this.isFreeformAdding = true;
+        this.isAppendingToExisting = true;
+        this.activeNewInstance = obj;
+        this.isPlacingNewInstance = false;
+        this.armedClass = null;
+        $('#btn-finish-pose-freeform').show();
+        if (this.core.canvas) this.core.canvas.style.cursor = 'crosshair';
+        if (typeof window.showToast === 'function') {
+            window.showToast('Click canvas to add keypoints to the selected skeleton; Enter / right-click to finish', 3200);
+        }
+        this.core.render();
+        return true;
     }
 
     finishFreeformAdding() {
         if (this.nameInputEl) this.confirmNameInput();
         const obj = this.activeNewInstance;
-        if (obj && obj.keypoints.length === 0) {
+        const wasAppending = this.isAppendingToExisting;
+        if (obj && obj.keypoints.length === 0 && !wasAppending) {
             const idx = this.core.annotations.objects.findIndex(o => o.id === obj.id);
             if (idx >= 0) this.core.annotations.objects.splice(idx, 1);
             this.core.selectedObjectId = null;
         }
+        if (obj) this.recomputeBbox(obj);
         this.isFreeformAdding = false;
+        this.isAppendingToExisting = false;
         this.activeNewInstance = null;
         $('#btn-finish-pose-freeform').hide();
         this.core.saveAnnotations();
         this.updateSidebarList();
         this.notifyObjectsChanged();
         this.core.render();
-        if (typeof window.showToast === 'function') window.showToast('✅ Skeleton annotation complete', 1500);
+        if (typeof window.showToast === 'function') {
+            window.showToast(wasAppending ? 'Keypoints added to skeleton' : '✅ Skeleton annotation complete', 1500);
+        }
     }
 
     recomputeBbox(obj) {
@@ -653,6 +756,7 @@ class PoseAnnotator {
         this.core.saveAnnotations();
         this.updateVisibilityButtonsUI();
         this.updateSidebarList();
+        this.notifyObjectsChanged();
         this.core.render();
     }
 
@@ -683,24 +787,40 @@ class PoseAnnotator {
         // Unnamed in-progress point is popped (cancelNameInput semantics),
         // a dragged point rolls back to its drag-start position, GKDT
         // point-click mode turns off, and the cursor resets. Named points
-        // already confirmed stay.
-        if (this.nameInputEl) this.cancelNameInput();
+        // already confirmed stay -- and the user is told so, instead of
+        // wondering whether cancelling threw the skeleton away.
+        let mutated = false;
+        if (this.nameInputEl) { this.cancelNameInput(); mutated = true; }
         if (this.isDraggingPoint && this.draggedPointSnapshot) {
             const snap = this.draggedPointSnapshot;
             const obj = (this.core.annotations.objects || []).find(o => o.id === snap.objId);
-            if (obj && obj.keypoints[snap.index]) {
+            if (obj && obj.keypoints[snap.index]
+                && (obj.keypoints[snap.index].x !== snap.x
+                    || obj.keypoints[snap.index].y !== snap.y)) {
                 obj.keypoints[snap.index].x = snap.x;
                 obj.keypoints[snap.index].y = snap.y;
                 this.recomputeBbox(obj);
+                mutated = true;
             }
         }
-        if (this.activeNewInstance && this.activeNewInstance.keypoints.length === 0) {
+        const active = this.activeNewInstance;
+        // Appending to an existing skeleton: cancel must not delete it,
+        // even if it currently has no keypoints.
+        if (active && active.keypoints.length === 0
+            && !this.isAppendingToExisting) {
             const idx = (this.core.annotations.objects || [])
-                .findIndex(o => o.id === this.activeNewInstance.id);
-            if (idx >= 0) this.core.annotations.objects.splice(idx, 1);
-            if (this.core.selectedObjectId === this.activeNewInstance.id) {
+                .findIndex(o => o.id === active.id);
+            if (idx >= 0) {
+                this.core.annotations.objects.splice(idx, 1);
+                mutated = true;
+            }
+            if (this.core.selectedObjectId === active.id) {
                 this.core.selectedObjectId = null;
             }
+        } else if (active && active.keypoints.length > 0
+            && typeof window.showToast === 'function') {
+            window.showToast(
+                `Freeform cancelled: ${active.keypoints.length} named keypoint(s) kept.`, 2500);
         }
         this.selectedKeypointIndex = null;
         this.hoveredKeypoint = null;
@@ -712,16 +832,30 @@ class PoseAnnotator {
         this.isPlacingNewInstance = false;
         this.armedClass = null;
         this.isFreeformAdding = false;
+        this.isAppendingToExisting = false;
         this.activeNewInstance = null;
         if (this.isGkdtModeActive) {
             this.isGkdtModeActive = false;
             $('#btn-toggle-gkdt-interactive')
                 .removeClass('btn-danger text-white').addClass('btn-outline-danger')
-                .html('<i class="bi bi-crosshair mr-1"></i>Enable GKDT Point-Click Mode');
+                .html('<i class="bi bi-crosshair mr-1"></i>Enable Point-Click');
         }
         $('#btn-finish-pose-freeform').hide();
         if (this.core.canvas) this.core.canvas.style.cursor = 'default';
+        // Persist the splice/rollback: without a save, an emptied pose
+        // that was already on the server resurrects on the next fetch.
+        // Only when the canvas still belongs to core.currentFrame --
+        // loadFrame cancels before switching frames so this flush lands
+        // on the frame the geometry came from; if some other path
+        // already switched, saving would write it to the wrong frame.
+        const canvasFrame = this.core ? this.core._canvasFrame : undefined;
+        if (mutated && this.core && typeof this.core.saveAnnotations === 'function'
+            && (canvasFrame === undefined || canvasFrame === this.core.currentFrame)) {
+            this.core.saveAnnotations();
+        }
         this.updateVisibilityButtonsUI();
+        this.updateSidebarList();
+        this.notifyObjectsChanged();
         if (this.core) this.core.render();
     }
 
@@ -735,6 +869,7 @@ class PoseAnnotator {
             this.core.saveAnnotations();
             this.updateVisibilityButtonsUI();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
         } else if (this.core.selectedObjectId) {
             const idx = (this.core.annotations.objects || []).findIndex(o => o.id === this.core.selectedObjectId);
@@ -864,7 +999,8 @@ class PoseAnnotator {
                         }
                         return;
                     }
-                    if (res.success && res.pose_object) {
+                    const poseValid = self.isValidPosePrediction(res.pose_object);
+                    if (res.success && poseValid) {
                         self.core.annotations.objects.push(res.pose_object);
                         self.core.selectedObjectId = res.pose_object.id;
                         self.selectedKeypointIndex = null;
@@ -877,7 +1013,12 @@ class PoseAnnotator {
                             window.showToast(`✨ SAM 2.1 target isolation complete! Generated [${cls}] pose`, 2500);
                         }
                     } else {
-                        if (typeof window.showToast === 'function') window.showToast('⚠️ Recognition failed: ' + (res.message || 'Unknown error'), 3500);
+                        const skipped = Math.max(0, Number(res.skipped_degenerate) || 0) +
+                            ((res.success && res.pose_object) ? 1 : 0);
+                        const msg = skipped
+                            ? `Skipped ${skipped} degenerate pose prediction(s); nothing was added.`
+                            : 'Recognition failed: ' + (res.message || 'Unknown error');
+                        if (typeof window.showToast === 'function') window.showToast('⚠️ ' + msg, 3500);
                     }
                 },
                 error: function(xhr) {
@@ -890,6 +1031,9 @@ class PoseAnnotator {
 
         if (this.isFreeformAdding && this.activeNewInstance) {
             this.activeNewInstance.keypoints.push({ name: '', x: pt.x, y: pt.y, v: 2 });
+            this.recomputeBbox(this.activeNewInstance);
+            this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
             this.showNameInput(Math.max(8, Math.min(e.clientX + 8, window.innerWidth - 184)), e.clientY + 10, `point_${this.activeNewInstance.keypoints.length}`);
             return;
@@ -914,6 +1058,7 @@ class PoseAnnotator {
             this.draggedPointMoved = false;
             this.updateVisibilityButtonsUI();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
             return;
         }
@@ -923,6 +1068,7 @@ class PoseAnnotator {
             this.selectedKeypointIndex = null;
             this.updateVisibilityButtonsUI();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
         }
     }
@@ -981,6 +1127,7 @@ class PoseAnnotator {
                 this.recomputeBbox(obj);
                 this.core.saveAnnotations();
                 this.updateSidebarList();
+                this.notifyObjectsChanged();
             }
             this.draggedKeypointIndex = null;
             this.draggedPointSnapshot = null;
@@ -1009,6 +1156,7 @@ class PoseAnnotator {
             this.core.saveAnnotations();
             this.updateVisibilityButtonsUI();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
         }
     }
@@ -1264,6 +1412,12 @@ class PoseAnnotator {
 
         listDiv.innerHTML = '';
         const self = this;
+        if (!objects.length) {
+            const empty = document.createElement('div');
+            empty.className = 'text-muted small p-2';
+            empty.textContent = 'No objects on this frame';
+            listDiv.appendChild(empty);
+        }
 
         objects.forEach((obj, idx) => {
             const isSelected = obj.id === this.core.selectedObjectId;
@@ -1296,13 +1450,20 @@ class PoseAnnotator {
                 self.notifyObjectsChanged();
                 self.core.render();
             };
-            header.appendChild(delBtn);
+            const controls = document.createElement('span');
+            controls.className = 'd-flex align-items-center';
+            if (self.core && typeof self.core.appendObjectActionButtons === 'function') {
+                self.core.appendObjectActionButtons(controls, obj);
+            }
+            controls.appendChild(delBtn);
+            header.appendChild(controls);
 
             header.onclick = () => {
                 self.core.selectedObjectId = obj.id;
                 self.selectedKeypointIndex = null;
                 self.updateVisibilityButtonsUI();
                 self.updateSidebarList();
+                self.notifyObjectsChanged();
                 self.core.render();
             };
             wrapper.appendChild(header);
@@ -1332,6 +1493,7 @@ class PoseAnnotator {
                         self.core.saveAnnotations();
                         self.updateVisibilityButtonsUI();
                         self.updateSidebarList();
+                        self.notifyObjectsChanged();
                         self.core.render();
                     };
                     row.appendChild(delPtBtn);
@@ -1340,6 +1502,7 @@ class PoseAnnotator {
                         self.selectedKeypointIndex = kpIdx;
                         self.updateVisibilityButtonsUI();
                         self.updateSidebarList();
+                        self.notifyObjectsChanged();
                         self.core.render();
                     };
 

@@ -968,6 +968,15 @@
           "confidence": {
             "type": "number",
             "default": 0.5
+          },
+          "merge_strategy": {
+            "type": "string",
+            "enum": [
+              "skip_labeled",
+              "overwrite"
+            ],
+            "default": "skip_labeled",
+            "description": "skip_labeled (default) never clears labeled frames; overwrite replaces frame annotations."
           }
         },
         "required": [
@@ -1176,7 +1185,7 @@
     "type": "function",
     "function": {
       "name": "z2yy_interpolate_bboxes",
-      "description": "[ANNOTATIONS] Linearly interpolate bounding box positions for an object between two keyframes across intermediate frames.",
+      "description": "[ANNOTATIONS] Linearly interpolate an object between two keyframes across intermediate frames. Plain start/end bboxes interpolate as boxes; pass start_object/end_object (full annotation objects) to preserve polygon/obb/ellipse/cuboid/keypoint geometry. Degradations are returned in warnings.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1197,8 +1206,24 @@
             "type": "array",
             "description": "[x1, y1, x2, y2]"
           },
+          "start_object": {
+            "type": "object",
+            "description": "Optional full start annotation object (overrides start_bbox geometry)."
+          },
+          "end_object": {
+            "type": "object",
+            "description": "Optional full end annotation object (overrides end_bbox geometry)."
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Optional stable object/track ID reused on every interpolated frame."
+          },
           "class_name": {
             "type": "string"
+          },
+          "end_class_name": {
+            "type": "string",
+            "description": "Optional end keyframe label when it differs from class_name."
           },
           "expected_version": {
             "type": "integer",
@@ -1213,8 +1238,6 @@
           "video_uuid",
           "start_frame",
           "end_frame",
-          "start_bbox",
-          "end_bbox",
           "class_name",
           "expected_version"
         ]
@@ -1225,7 +1248,7 @@
     "type": "function",
     "function": {
       "name": "z2yy_interpolate_pose_keypoints",
-      "description": "[ANNOTATIONS] Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames.",
+      "description": "[ANNOTATIONS] Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames. Keypoints are matched by name; keypoints present on only one keyframe grow/shrink from the pose centroid instead of being dropped. Degradations are returned in warnings.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1244,8 +1267,24 @@
           "end_keypoints": {
             "type": "array"
           },
+          "start_object": {
+            "type": "object",
+            "description": "Optional full start keypoint object (overrides start_keypoints, preserves metadata)."
+          },
+          "end_object": {
+            "type": "object",
+            "description": "Optional full end keypoint object (overrides end_keypoints, preserves metadata)."
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Optional stable object/track ID reused on every interpolated frame."
+          },
           "class_name": {
             "type": "string"
+          },
+          "end_class_name": {
+            "type": "string",
+            "description": "Optional end keyframe label when it differs from class_name."
           },
           "expected_version": {
             "type": "integer",
@@ -1260,8 +1299,6 @@
           "video_uuid",
           "start_frame",
           "end_frame",
-          "start_keypoints",
-          "end_keypoints",
           "class_name",
           "expected_version"
         ]
@@ -1272,7 +1309,7 @@
     "type": "function",
     "function": {
       "name": "z2yy_interpolate_track_gaps",
-      "description": "[ANNOTATIONS] Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.",
+      "description": "[ANNOTATIONS] Batch interpolate object track positions across intermediate unannotated frames between keyframes, preserving each track's shape type (polygon/obb/ellipse/cuboid/keypoint/...) via the shared interpolation core. Parse failures, over-long gaps, mask/tag skips and degradations are returned in warnings.",
       "parameters": {
         "type": "object",
         "properties": {

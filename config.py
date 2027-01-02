@@ -6,8 +6,12 @@ if getattr(sys, 'frozen', False):
 else:
     BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 
-DATABASE_FILE = os.path.join(BASE_DIR, 'ftc_ml.db')
-STORAGE_DIR = os.path.join(BASE_DIR, 'local_storage')
+# Env overrides exist for test isolation: suites point these at a
+# temp dir so they never read or pollute the real local database /
+# storage (a pre-existing ftc_ml.db with a changed admin password
+# otherwise breaks every default-credential login in tests).
+DATABASE_FILE = os.environ.get('Z2YY_DATABASE_FILE') or os.path.join(BASE_DIR, 'ftc_ml.db')
+STORAGE_DIR = os.environ.get('Z2YY_STORAGE_DIR') or os.path.join(BASE_DIR, 'local_storage')
 
 MAX_DESCRIPTION_LENGTH = 30
 MAX_VIDEO_SIZE_MB = 10000

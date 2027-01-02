@@ -34,7 +34,25 @@ class ClassificationAnnotator {
             self.setClassification(className);
         });
 
+        $(document).off('click', '#btn-copy-tags-prev').on('click', '#btn-copy-tags-prev', function () {
+            if (self.core.copyFrameTagsToFrame) self.core.copyFrameTagsToFrame(-1);
+        });
+        $(document).off('click', '#btn-copy-tags-next').on('click', '#btn-copy-tags-next', function () {
+            if (self.core.copyFrameTagsToFrame) self.core.copyFrameTagsToFrame(1);
+        });
+        $(document).off('click', '#btn-frame-attr-add').on('click', '#btn-frame-attr-add', async function () {
+            const name = $('#frame-attr-name').val();
+            const value = $('#frame-attr-value').val();
+            if (await self.addFrameAttribute(name, value)) {
+                $('#frame-attr-name').val('');
+                $('#frame-attr-value').val('');
+            } else if (!String(name || '').trim() && typeof window.showToast === 'function') {
+                window.showToast('Enter an attribute name first.', 2000);
+            }
+        });
+
         this.renderSidebarTags();
+        this.syncFrameAttributesPanel(true);
     }
 
     bindShortcuts() {
@@ -144,6 +162,8 @@ class ClassificationAnnotator {
         if (!container.length) return;
 
         const classes = this.getAvailableClasses();
+        const countSpan = document.getElementById('classification-count');
+        if (countSpan) countSpan.textContent = classes.length;
         const currentClasses = this.core.annotations.classifications || [];
 
         container.empty();
@@ -177,6 +197,112 @@ class ClassificationAnnotator {
                 $(this).toggle(String($(this).data('class-name')).toLowerCase().includes(q));
             });
         }
+    }
+
+    // Frame-level attributes (annotations.attributes, persisted as
+    // frame_attributes): key/value rows + add, saved through the
+    // normal core save path.
+    syncFrameAttributesPanel(force = false) {
+        const list = document.getElementById('frame-attr-list');
+        if (!list) return;
+        const attrs = this.core.annotations.attributes || {};
+        const signature = this.core.currentFrame + '|' + JSON.stringify(attrs);
+        if (!force && this._frameAttrSignature === signature) return;
+        this._frameAttrSignature = signature;
+        const self = this;
+        list.innerHTML = '';
+        const keys = Object.keys(attrs);
+        if (!keys.length) {
+            const empty = document.createElement('div');
+            empty.className = 'small text-muted font-monospace mb-2';
+            empty.textContent = 'No frame attributes on this frame.';
+            list.appendChild(empty);
+        }
+        keys.forEach(name => {
+            const row = document.createElement('div');
+            row.className = 'input-group input-group-sm mb-1';
+            const label = document.createElement('div');
+            label.className = 'input-group-prepend';
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'input-group-text font-monospace';
+            labelSpan.textContent = name;
+            label.appendChild(labelSpan);
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'form-control tool-input';
+            input.value = attrs[name] === null || attrs[name] === undefined ? ''
+                : (typeof attrs[name] === 'object' ? JSON.stringify(attrs[name])
+                    : String(attrs[name]));
+            input.setAttribute('aria-label', 'Frame attribute ' + name);
+            input.onchange = () => {
+                if (!self.frameReadyForEdit('edit frame attributes')) return;
+                const current = self.core.annotations.attributes =
+                    self.core.annotations.attributes || {};
+                current[name] = self.coerceLikeValue(attrs[name], input.value);
+                self._frameAttrSignature = null;
+                self.core.saveAnnotations();
+            };
+            const append = document.createElement('div');
+            append.className = 'input-group-append';
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn btn-outline-danger';
+            del.innerHTML = '&times;';
+            del.title = 'Remove attribute';
+            del.onclick = () => {
+                if (!self.frameReadyForEdit('edit frame attributes')) return;
+                const current = self.core.annotations.attributes || {};
+                delete current[name];
+                if (!Object.keys(current).length) delete self.core.annotations.attributes;
+                self.core.saveAnnotations();
+                self.syncFrameAttributesPanel(true);
+            };
+            append.appendChild(del);
+            row.appendChild(label);
+            row.appendChild(input);
+            row.appendChild(append);
+            list.appendChild(row);
+        });
+    }
+
+    // Editing a typed frame attribute keeps its type (number/bool/
+    // JSON) instead of silently stringifying it.
+    coerceLikeValue(original, text) {
+        if (typeof original === 'number') {
+            const n = Number(text);
+            return Number.isFinite(n) && String(text).trim() !== '' ? n : text;
+        }
+        if (typeof original === 'boolean') {
+            const t = String(text).trim().toLowerCase();
+            if (['true', '1', 'yes', 'on'].includes(t)) return true;
+            if (['false', '0', 'no', 'off'].includes(t)) return false;
+            return text;
+        }
+        if (original && typeof original === 'object') {
+            try { return JSON.parse(text); } catch (_e) { return text; }
+        }
+        return text;
+    }
+
+    async addFrameAttribute(name, value) {
+        name = String(name || '').trim();
+        if (!name) return false;
+        if (!this.frameReadyForEdit('edit frame attributes')) return false;
+        const attrs = this.core.annotations.attributes =
+            this.core.annotations.attributes || {};
+        if (Object.prototype.hasOwnProperty.call(attrs, name)) {
+            if (typeof window.z2yConfirm !== 'function' ||
+                !(await window.z2yConfirm(
+                    'Frame attribute "' + name + '" already exists with value "' +
+                    String(attrs[name]) + '". Overwrite it?'))) {
+                return false;
+            }
+            if (!this.frameReadyForEdit('edit frame attributes')) return false;
+        }
+        attrs[name] = value === undefined ? '' : value;
+        this.core.saveAnnotations();
+        this.syncFrameAttributesPanel(true);
+        return true;
     }
 
     render(ctx, annotations) {

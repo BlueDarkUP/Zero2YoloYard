@@ -753,3 +753,56 @@ input[type=range]:disabled { opacity: 0.40; cursor: not-allowed; }
     }
     .spinner-border, .spin-animation { animation: none !important; opacity: 0.75; }
 }
+
+/* --- 938e64c review fixes + annotation layout unification --- */
+@media (max-width: 1360px) {
+    .ide-toolbar .qa-toolbar-label { display: none !important; }
+}
+.dropdown-menu { visibility: hidden; }
+.dropdown-menu.show { visibility: visible; }
+.custom-control-input:checked ~ .custom-control-label::before {
+    background-color: var(--color-primary);
+    border-color: var(--color-primary);
+}
+.custom-control-label::before {
+    background-color: var(--bg-input);
+    border-color: var(--border-highlight);
+}
+.custom-control-input:focus ~ .custom-control-label::before {
+    box-shadow: 0 0 0 2px var(--color-primary-bg);
+    border-color: var(--color-primary);
+}
+.btn-group > .btn:not(:first-child) { border-top-left-radius: 0 !important; border-bottom-left-radius: 0 !important; }
+.btn-group > .btn:not(:last-child) { border-top-right-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+.settings-section:hover { border-color: var(--border-highlight); }
+
+/* Unified annotation sidebar skeleton (all modes):
+   Tools -> Objects -> AI assist -> Attributes, same titles/spacing. */
+.task-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
+.task-panel .tool-section-title,
+.task-panel > .d-flex > h6.font-weight-bold {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin: 0;
+}
+.task-panel .alert { margin-bottom: 0; }
+.task-panel .annotation-object-list { max-height: 260px; overflow-y: auto; }
+.task-panel #bbox-list { max-height: 260px; overflow-y: auto; }
+.task-panel .pose-panel-box,
+.task-panel .brush-tools-panel { margin-bottom: 0; }
+.anno-section { display: flex; flex-direction: column; gap: 8px; }
+.anno-section-title {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}

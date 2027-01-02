@@ -11,15 +11,22 @@ from annotation_model import (
     cuboid3d_corners, cuboid_center, cuboid_dimensions, cuboid_rotation_y,
 )
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
     copy_image_as,
     finite_float,
     finite_int,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
     frame_image_name,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
+    note_object_metadata_loss,
     space_delimited_label,
     warn_label_rename_collisions,
     warn_label_whitespace,
@@ -322,6 +329,74 @@ def _img_size(path: Optional[str]) -> Tuple[int, int]:
     return 0, 0
 
 
+_KITTI_KEPT_ATTRS = ("truncated", "occlusion", "alpha", "rotation_y",
+                     "location_xyz", "dimensions_hwl")
+
+
+def _note_kitti_degradation(exporter, obj, frame_number, mode,
+                            class_list) -> None:
+    example = export_loss_example(obj, frame_number)
+    if class_list and obj.label not in class_list:
+        note_export_loss(
+            exporter, "KITTI",
+            "exported object label not in the class list "
+            "(not declared in classes.txt)",
+            obj_type=obj.type, example=example)
+    if mode == "3d" and obj.type != "cuboid":
+        note_export_loss(
+            exporter, "KITTI",
+            "exported zero 3D dimensions/location for a "
+            "non-cuboid object (geometry reduced to its bbox)",
+            obj_type=obj.type, example=example)
+    elif obj.type != "bbox" and not (mode == "3d"
+                                     and obj.type == "cuboid"):
+        note_export_loss(
+            exporter, "KITTI",
+            "reduced object geometry to its bounding box",
+            obj_type=obj.type, example=example)
+    if mode != "3d" and obj.type == "cuboid" and obj.cuboid and any(
+            obj.cuboid.get(k) is not None for k in
+            ("center", "location", "dimensions", "scale", "size",
+             "rotation", "rotation_y")):
+        note_export_loss(
+            exporter, "KITTI",
+            "dropped 3D cuboid data in 2D mode; "
+            "only the bounding box exported",
+            obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(exporter, "KITTI", "dropped polygon holes",
+                         obj_type=obj.type, example=example)
+    cuboid_ry = bool(obj.cuboid and (
+        obj.cuboid.get("rotation_y") is not None
+        or obj.cuboid.get("rotation") is not None))
+    if obj.rotation and not cuboid_ry and not (
+            obj.attributes or {}).get("rotation_y"):
+        note_export_loss(exporter, "KITTI", "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.type == "keypoint" and obj.keypoints and any(
+            isinstance(kp, dict) and (kp.get("name") or "v" in kp)
+            for kp in obj.keypoints):
+        note_export_loss(
+            exporter, "KITTI",
+            "dropped keypoint names and visibility (v)",
+            obj_type=obj.type, example=example)
+    extra_attrs = [n for n in (obj.attributes or {})
+                   if n not in _KITTI_KEPT_ATTRS]
+    if extra_attrs:
+        note_export_loss(
+            exporter, "KITTI",
+            "dropped object attributes (only truncated/occlusion/"
+            "alpha/rotation_y/location/dimensions are kept)",
+            obj_type=obj.type,
+            example=export_loss_example(
+                obj, frame_number,
+                "fields=" + ",".join(extra_attrs)))
+    note_object_metadata_loss(
+        exporter, "KITTI", obj,
+        preserved=("attributes", "occluded"),
+        frame_number=frame_number)
+
+
 class KittiExporter(BaseFormatExporter):
     key = "kitti_2d"
     display_name = "KITTI 2D Detection (label_2 + image_2)"
@@ -339,7 +414,7 @@ class KittiExporter(BaseFormatExporter):
         label_dir = os.path.join(export_dir, "label_2")
         image_dir = os.path.join(export_dir, "image_2")
         os.makedirs(label_dir, exist_ok=True)
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         if save_media:
             os.makedirs(image_dir, exist_ok=True)
         max_frame = 0
@@ -356,6 +431,15 @@ class KittiExporter(BaseFormatExporter):
             if isinstance(ann, dict):
                 ann = AnnotationData.from_dict(ann)
             if isinstance(ann, AnnotationData):
+                if ann.classifications:
+                    note_export_loss(
+                        self, "KITTI", "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, "KITTI", ann, frame_number,
+                    preserved=("classifications",))
                 for obj in ann.sorted_objects():
                     safe_label, label_changed = space_delimited_label(obj.label)
                     label_pairs.append((obj.label, safe_label))
@@ -364,24 +448,31 @@ class KittiExporter(BaseFormatExporter):
                                               "KITTI")
                     line = _object_to_kitti_line(obj, self.mode, self)
                     if line:
+                        _note_kitti_degradation(
+                            self, obj, frame_number, self.mode,
+                            class_list)
                         lines.append(line)
                     else:
                         # Never drop silently (e.g. cuboid with unknown
                         # dimensions and no bbox/points to export).
-                        self.last_warnings.append(
-                            f"Dropped object '{obj.label}' (type={obj.type}, "
-                            f"id={obj.id}, frame={frame_number}) from KITTI "
-                            f"export: no usable bbox/geometry.")
+                        # Aggregated by (reason, type): 100 dropped
+                        # objects are one warning, not 100.
+                        supported = obj.type in (
+                            "bbox", "polygon", "polyline", "points",
+                            "ellipse", "cuboid", "obb", "keypoint")
+                        note_export_loss(
+                            self, "KITTI",
+                            "dropped object with empty or invalid "
+                            "geometry (no usable bbox/geometry)"
+                            if supported else
+                            "dropped unsupported object type",
+                            obj_type=obj.type,
+                            example=export_loss_example(
+                                obj, frame_number))
             with open(os.path.join(label_dir, f"{stem}.txt"), "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines))
             if save_media:
-                image_path = frame_info.get("image_path")
-                if not image_path:
-                    try:
-                        import file_storage
-                        image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
-                    except Exception:
-                        image_path = None
+                image_path = resolve_frame_image_path(frame_info, save_media, frame_number)
                 if image_path and os.path.exists(image_path):
                     # KITTI image_2 is PNG by specification: transcode for
                     # real instead of dropping JPEG bytes into image_2.
@@ -401,6 +492,12 @@ class KittiExporter(BaseFormatExporter):
         warn_label_rename_collisions(self, label_pairs, "KITTI")
         with open(os.path.join(export_dir, "classes.txt"), "w", encoding="utf-8") as fh:
             fh.write("\n".join(safe_classes))
+        if options.get("attribute_schemas"):
+            note_export_loss(
+                self, "KITTI",
+                "dropped metadata the format cannot represent",
+                example="fields=attribute_schemas")
+        flush_export_loss_warnings(self, "KITTI")
         flush_missing_source_image_warnings(self, "KITTI")
         warn_locked_image_format(self, options, ".png", "KITTI", media_copied)
 

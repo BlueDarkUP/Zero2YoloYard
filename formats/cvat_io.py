@@ -24,6 +24,8 @@ from annotation_model import (
 )
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     UniqueNameAllocator,
@@ -32,9 +34,14 @@ from .base import (
     exported_image_size,
     finite_float,
     finite_int,
+    export_loss_example,
+    flush_export_loss_warnings,
     flush_missing_source_image_warnings,
     frame_image_name,
+    note_export_loss,
+    note_frame_metadata_loss,
     note_missing_source_image,
+    note_object_metadata_loss,
     warn_invalid_image_format,
     ImportBundle,
     ImportedFrame,
@@ -678,6 +685,157 @@ def _copy_video_media(exporter, frames_data, images_dir, options,
     return copied
 
 
+_CVAT_XML_SUPPORTED = ("bbox", "polygon", "polyline", "points",
+                       "ellipse", "cuboid", "keypoint")
+_CVAT_JSON_SUPPORTED = _CVAT_XML_SUPPORTED + ("obb",)
+
+
+def _note_cvat_drop(exporter, fmt, obj, frame_number) -> None:
+    supported = _CVAT_XML_SUPPORTED if fmt == "CVAT XML" \
+        else _CVAT_JSON_SUPPORTED
+    if obj.type == "cuboid" and obj.cuboid:
+        reason = ("dropped cuboid without 8 projected points "
+                  "(3D cuboid data cannot be represented)")
+    elif obj.type == "obb" and fmt == "CVAT JSON":
+        reason = ("dropped obb without corner points "
+                  "(dict-only obb cannot be represented)")
+    elif obj.type in supported:
+        reason = "dropped object with empty or invalid geometry"
+    else:
+        reason = "dropped unsupported object type"
+    note_export_loss(exporter, fmt, reason, obj_type=obj.type,
+                     example=export_loss_example(obj, frame_number))
+
+
+def _note_cvat_frame(exporter, fmt, frame_info, frame_number,
+                     video_mode) -> None:
+    ann = frame_info.get("annotations")
+    if isinstance(ann, dict):
+        ann = AnnotationData.from_dict(ann)
+    if not isinstance(ann, AnnotationData):
+        return
+    if video_mode and ann.classifications:
+        note_export_loss(
+            exporter, fmt,
+            "dropped frame classifications (video mode has no tags)",
+            example=export_loss_example(
+                None, frame_number,
+                "labels=" + ",".join(ann.classifications)))
+    note_frame_metadata_loss(exporter, fmt, ann, frame_number,
+                             preserved=("classifications",))
+
+
+def _note_cvat_degradation(exporter, fmt, obj, frame_number,
+                           video_mode, class_list) -> None:
+    example = export_loss_example(obj, frame_number)
+    if class_list and obj.label not in class_list:
+        note_export_loss(
+            exporter, fmt,
+            "exported object label not in the class list "
+            "(not declared in format metadata)",
+            example=example)
+    if obj.type == "keypoint" and obj.keypoints:
+        if any(isinstance(kp, dict) and (kp.get("name") or "v" in kp)
+               for kp in obj.keypoints):
+            note_export_loss(
+                exporter, fmt,
+                "degraded keypoint object to points; "
+                "keypoint names and visibility (v) dropped",
+                obj_type=obj.type, example=example)
+        if any(not isinstance(kp, dict) for kp in obj.keypoints):
+            note_export_loss(
+                exporter, fmt, "dropped invalid keypoint entries",
+                obj_type=obj.type, example=example)
+    if fmt == "CVAT XML":
+        if obj.holes:
+            note_export_loss(exporter, fmt, "dropped polygon holes",
+                             obj_type=obj.type, example=example)
+        if obj.type != "ellipse" and obj.rotation:
+            note_export_loss(exporter, fmt, "dropped rotation",
+                             obj_type=obj.type, example=example)
+        if obj.type == "cuboid" and obj.cuboid and any(
+                obj.cuboid.get(k) is not None for k in
+                ("center", "location", "dimensions", "scale", "size",
+                 "rotation", "rotation_y")):
+            note_export_loss(
+                exporter, fmt,
+                "dropped 3D cuboid data (center/dimensions/rotation); "
+                "only projected points exported",
+                obj_type=obj.type, example=example)
+        none_attrs = [n for n, v in (obj.attributes or {}).items()
+                      if v is None]
+        if none_attrs:
+            note_export_loss(
+                exporter, fmt, "dropped null (None) object attributes",
+                obj_type=obj.type,
+                example=export_loss_example(
+                    obj, frame_number,
+                    "fields=" + ",".join(none_attrs)))
+        nested_attrs = [n for n, v in (obj.attributes or {}).items()
+                        if isinstance(v, (dict, list, tuple))]
+        if nested_attrs:
+            note_export_loss(
+                exporter, fmt,
+                "stringified nested object attributes "
+                "(not reversibly recoverable)",
+                obj_type=obj.type,
+                example=export_loss_example(
+                    obj, frame_number,
+                    "fields=" + ",".join(nested_attrs)))
+        if obj.type == "ellipse" and obj.ellipse and (
+                float(obj.ellipse.get("rx", 0) or 0) < 0
+                or float(obj.ellipse.get("ry", 0) or 0) < 0):
+            note_export_loss(
+                exporter, fmt,
+                "exported absolute ellipse radii (sign dropped)",
+                obj_type=obj.type, example=example)
+        if not video_mode and obj.track_id is not None:
+            note_export_loss(
+                exporter, fmt,
+                "dropped track_id (image mode has no tracks)",
+                obj_type=obj.type, example=example)
+    else:  # CVAT JSON keeps holes/rotation/attributes/track_id
+        if obj.type == "obb" and isinstance(obj.obb, dict) and obj.obb:
+            note_export_loss(
+                exporter, fmt,
+                "dropped obb parameter dict (cx/cy/w/h/angle); "
+                "only corner points and rotation exported",
+                obj_type=obj.type, example=example)
+    if obj.type in ("polygon", "polyline") and obj.points:
+        minimum = 3 if obj.type == "polygon" else 2
+        if len(obj.points) < minimum:
+            note_export_loss(
+                exporter, fmt,
+                "exported object with insufficient points for its type",
+                obj_type=obj.type, example=example)
+    if obj.type == "cuboid" and obj.points and len(obj.points) > 8:
+        note_export_loss(
+            exporter, fmt,
+            "truncated cuboid points to the first 8 corners",
+            obj_type=obj.type, example=example)
+    note_object_metadata_loss(
+        exporter, fmt, obj,
+        preserved=("attributes", "z_order", "occluded", "outside",
+                   "group", "source", "score", "track_id"),
+        frame_number=frame_number)
+
+
+def _note_cvat_track_attrs(exporter, fmt, first_attrs, key, obj,
+                           frame_number) -> None:
+    """Track-level attributes come from the first frame only; warn
+    when a later frame of the same track carries different ones."""
+    current = dict(obj.attributes or {})
+    if key not in first_attrs:
+        first_attrs[key] = current
+    elif current != first_attrs[key]:
+        note_export_loss(
+            exporter, fmt,
+            "track attributes differ across frames; track-level "
+            "attributes were taken from the first frame",
+            obj_type=obj.type,
+            example=export_loss_example(obj, frame_number))
+
+
 class CvatXmlExporter(BaseFormatExporter):
     key = "cvat_xml"
     display_name = "CVAT for Images / Video 1.1 (XML)"
@@ -696,7 +854,7 @@ class CvatXmlExporter(BaseFormatExporter):
                 for obj in _objects(frame)
             )
         schemas = options.get("attribute_schemas") or {}
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         images_dir = os.path.join(export_dir, "images")
         if save_media:
             os.makedirs(images_dir, exist_ok=True)
@@ -765,6 +923,7 @@ class CvatXmlExporter(BaseFormatExporter):
             # merging into / duplicating the first track element.
             claimed_track_ids = set()
             next_generated_track = 1
+            track_first_attrs: Dict[Any, Dict[str, Any]] = {}
 
             def allocate_track_id(preferred=None):
                 nonlocal next_generated_track
@@ -781,6 +940,8 @@ class CvatXmlExporter(BaseFormatExporter):
 
             for idx, frame_info in enumerate(frames_data):
                 out_frame_id = frame_ids[idx]
+                _note_cvat_frame(self, "CVAT XML", frame_info,
+                                 out_frame_id, video_mode=True)
                 video_key = str(frame_info.get("video_uuid") or "")
                 for obj in _objects(frame_info):
                     if obj.track_id is not None:
@@ -805,14 +966,21 @@ class CvatXmlExporter(BaseFormatExporter):
                     shape_elem = _object_to_xml_element(
                         obj, include_frame=out_frame_id, exporter=self)
                     if shape_elem is not None:
+                        _note_cvat_track_attrs(
+                            self, "CVAT XML", track_first_attrs,
+                            track_key, obj, out_frame_id)
+                        _note_cvat_degradation(
+                            self, "CVAT XML", obj, out_frame_id,
+                            video_mode=True, class_list=class_list)
                         track.append(shape_elem)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
+                        _note_cvat_drop(self, "CVAT XML", obj,
+                                        out_frame_id)
         else:
             allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
-                image_path = _frame_path(frame_info)
+                image_path = _frame_path(frame_info, save_media)
                 sized = dict(frame_info)
                 if not sized.get("width"):
                     sized["width"] = options.get("width") or 0
@@ -832,12 +1000,18 @@ class CvatXmlExporter(BaseFormatExporter):
                     media_copied += 1
                 elif save_media:
                     note_missing_source_image(self, frame_info, name)
+                _note_cvat_frame(self, "CVAT XML", frame_info,
+                                 frame_number, video_mode=False)
                 for obj in _objects(frame_info):
                     elem = _object_to_xml_element(obj, exporter=self)
                     if elem is not None:
+                        _note_cvat_degradation(
+                            self, "CVAT XML", obj, frame_number,
+                            video_mode=False, class_list=class_list)
                         image_elem.append(elem)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={frame_number})")
+                        _note_cvat_drop(self, "CVAT XML", obj,
+                                        frame_number)
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)
@@ -850,6 +1024,7 @@ class CvatXmlExporter(BaseFormatExporter):
         except AttributeError:
             pass
         tree.write(os.path.join(export_dir, "annotations.xml"), encoding="utf-8", xml_declaration=True)
+        flush_export_loss_warnings(self, "CVAT XML")
         flush_missing_source_image_warnings(self, "CVAT XML")
         warn_invalid_image_format(self, options, media_copied)
 
@@ -867,7 +1042,7 @@ class CvatJsonExporter(BaseFormatExporter):
         video_mode = mode == "video" or (mode == "auto" and any(
             obj.track_id is not None for frame in frames_data for obj in _objects(frame)))
         schemas = options.get("attribute_schemas") or {}
-        save_media = bool(options.get("save_media", True))
+        save_media = resolve_save_media(options)
         images_dir = os.path.join(export_dir, "images")
         if save_media:
             os.makedirs(images_dir, exist_ok=True)
@@ -912,8 +1087,11 @@ class CvatJsonExporter(BaseFormatExporter):
                 media_copied = _copy_video_media(
                     self, frames_data, images_dir, options, multi)
             tracks: Dict[Any, Dict[str, Any]] = {}
+            track_first_attrs = {}
             for idx, frame_info in enumerate(frames_data):
                 out_frame_id = frame_ids[idx]
+                _note_cvat_frame(self, "CVAT JSON", frame_info,
+                                 out_frame_id, video_mode=True)
                 video_key = str(frame_info.get("video_uuid") or "")
                 for obj in _objects(frame_info):
                     if obj.track_id is not None:
@@ -929,6 +1107,12 @@ class CvatJsonExporter(BaseFormatExporter):
                         tracks[key] = track
                     shape = _object_to_json(obj, self)
                     if shape is not None:
+                        _note_cvat_track_attrs(
+                            self, "CVAT JSON", track_first_attrs, key,
+                            obj, out_frame_id)
+                        _note_cvat_degradation(
+                            self, "CVAT JSON", obj, out_frame_id,
+                            video_mode=True, class_list=class_list)
                         shape["frame"] = out_frame_id
                         # The exported track id, not the source one:
                         # the same source track_id in another video
@@ -936,14 +1120,15 @@ class CvatJsonExporter(BaseFormatExporter):
                         shape["track_id"] = track["id"]
                         track["shapes"].append(shape)
                     else:
-                        self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
+                        _note_cvat_drop(self, "CVAT JSON", obj,
+                                        out_frame_id)
             payload["tracks"] = list(tracks.values())
         else:
             allocator = UniqueNameAllocator()
             for idx, frame_info in enumerate(frames_data):
                 frame_number = int(frame_info.get("frame_number", idx))
                 out_frame_id = frame_ids[idx]
-                image_path = _frame_path(frame_info)
+                image_path = _frame_path(frame_info, save_media)
                 width, height = exported_image_size(frame_info, image_path)
                 _stem, name = frame_image_name(
                     allocator, frame_info, idx, multi_video=multi,
@@ -959,16 +1144,19 @@ class CvatJsonExporter(BaseFormatExporter):
                     "name": name,
                     "width": width, "height": height,
                 })
+                _note_cvat_frame(self, "CVAT JSON", frame_info,
+                                 out_frame_id, video_mode=False)
                 for obj in _objects(frame_info):
                     shape = _object_to_json(obj, self)
                     if shape is not None:
+                        _note_cvat_degradation(
+                            self, "CVAT JSON", obj, out_frame_id,
+                            video_mode=False, class_list=class_list)
                         shape["frame"] = out_frame_id
                         payload["shapes"].append(shape)
                     else:
-                        if obj.type == "keypoint":
-                            self.last_warnings.append(f"Dropped invalid keypoint object (id={obj.id}, frame={out_frame_id})")
-                        else:
-                            self.last_warnings.append(f"Dropped unsupported object type '{obj.type}' (id={obj.id}, frame={out_frame_id})")
+                        _note_cvat_drop(self, "CVAT JSON", obj,
+                                        out_frame_id)
                 ann = frame_info.get("annotations")
                 if isinstance(ann, dict):
                     ann = AnnotationData.from_dict(ann)
@@ -983,6 +1171,7 @@ class CvatJsonExporter(BaseFormatExporter):
                           allow_nan=False)
         with open(os.path.join(export_dir, "annotations.json"), "w", encoding="utf-8") as fh:
             fh.write(text)
+        flush_export_loss_warnings(self, "CVAT JSON")
         flush_missing_source_image_warnings(self, "CVAT JSON")
         warn_invalid_image_format(self, options, media_copied)
 
@@ -1020,8 +1209,11 @@ def _object_to_json(obj: AnnotationObject,
         "outside": bool(obj.outside),
         "z_order": finite_int(obj.z_order or 0, 0, exporter,
                               "z_order", "CVAT JSON"),
-        "rotation": finite_float(obj.rotation or 0, 0.0, exporter,
-                                 "rotation", "CVAT JSON"),
+        "rotation": finite_float(
+            obj.rotation if obj.rotation else (
+                getattr(obj, "angle_deg", None)
+                or (obj.obb or {}).get("angle_deg") if isinstance(getattr(obj, "obb", None), dict) else None)
+            or 0, 0.0, exporter, "rotation", "CVAT JSON"),
         "group": finite_int(obj.group or 0, 0, exporter,
                             "group", "CVAT JSON"),
         "source": obj.source or "manual",
@@ -1091,14 +1283,11 @@ def _objects(frame_info: Dict[str, Any]) -> List[AnnotationObject]:
     return []
 
 
-def _frame_path(frame_info: Dict[str, Any]) -> Optional[str]:
-    if frame_info.get("image_path"):
-        return frame_info["image_path"]
-    try:
-        import file_storage
-        return file_storage.ensure_frame_image(frame_info["video_uuid"], frame_info["frame_number"])
-    except Exception:
-        return None
+def _frame_path(frame_info: Dict[str, Any],
+                save_media: bool = True) -> Optional[str]:
+    # save_media=False must not materialize GOP frames just to name
+    # or size the reference; resolve peeks the path instead.
+    return resolve_frame_image_path(frame_info, save_media)
 
 
 def _frame_count(frames_data: List[Dict[str, Any]]) -> int:

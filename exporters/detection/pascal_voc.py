@@ -4,7 +4,12 @@ import xml.etree.ElementTree as ET
 from xml.dom import minidom
 from ..base import (BaseExporter, export_image_extension, copy_export_image,
                     write_export_image, note_missing_source_image,
-                    flush_missing_source_image_warnings, exported_frame_size)
+                    flush_missing_source_image_warnings, exported_frame_size,
+                    resolve_frame_image_path, validate_save_media_options,
+                    note_export_loss, flush_export_loss_warnings,
+                    export_loss_example, note_task_object_degradation,
+                    note_task_frame_degradation, native_frame_stem,
+                    reference_image_filename)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
 import file_storage
@@ -17,44 +22,96 @@ class PascalVOCExporter(BaseExporter):
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
         self.last_warnings = []
+        save_media = validate_save_media_options(options, "Pascal VOC")
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
         images_dir = os.path.join(export_dir, "JPEGImages")
         annotations_dir = os.path.join(export_dir, "Annotations")
-        os.makedirs(images_dir, exist_ok=True)
+        if save_media:
+            os.makedirs(images_dir, exist_ok=True)
         os.makedirs(annotations_dir, exist_ok=True)
 
         for frame_info in frames_data:
-            base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
-            img_filename = f"{base_name}" + export_image_extension(options)
+            base_name = native_frame_stem(frame_info)
             xml_filename = f"{base_name}.xml"
 
-            src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
+            src_img_path = resolve_frame_image_path(frame_info, save_media)
+            img_filename = reference_image_filename(
+                frame_info, src_img_path, save_media, options)
             dst_img_path = os.path.join(images_dir, img_filename)
-            if os.path.exists(src_img_path):
+            if save_media and src_img_path and os.path.exists(src_img_path):
                 copy_export_image(src_img_path, dst_img_path)
-            else:
+            elif save_media:
                 note_missing_source_image(self, frame_info, img_filename)
 
             annotation_elem = ET.Element("annotation")
             ET.SubElement(annotation_elem, "filename").text = img_filename
 
             img_width, img_height = exported_frame_size(
-                frame_info, src_img_path)
+                frame_info,
+                src_img_path if src_img_path
+                and os.path.exists(src_img_path) else None)
             size_elem = ET.SubElement(annotation_elem, "size")
             ET.SubElement(size_elem, "width").text = str(img_width)
             ET.SubElement(size_elem, "height").text = str(img_height)
             ET.SubElement(size_elem, "depth").text = "3"
 
             annotations: AnnotationData = frame_info["annotations"]
-            annotations.sanitize_non_finite()
+            dropped = annotations.sanitize_non_finite()
+            if dropped:
+                note_export_loss(
+                    self, "Pascal VOC",
+                    "dropped object with empty or invalid geometry "
+                    "(non-finite numeric values)",
+                    count=dropped,
+                    example=export_loss_example(
+                        None, frame_info.get("frame_number")))
+            note_task_frame_degradation(
+                self, "Pascal VOC", annotations,
+                frame_info.get("frame_number"))
             for obj in annotations.objects:
                 if class_list and obj.label not in class_list:
+                    note_export_loss(
+                        self, "Pascal VOC",
+                        "dropped object whose label is not in "
+                        "the class list", obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
+                    continue
+                if obj.type in ("mask", "tag"):
+                    note_export_loss(
+                        self, "Pascal VOC",
+                        "dropped unsupported object type",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
                     continue
                 bbox = obj.get_bbox()
                 if not bbox or len(bbox) != 4:
+                    note_export_loss(
+                        self, "Pascal VOC",
+                        "dropped object with empty or invalid geometry",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
                     continue
+                note_task_object_degradation(
+                    self, "Pascal VOC", obj,
+                    frame_info.get("frame_number"),
+                    geometry_reason=(
+                        "reduced object geometry to its bounding box"
+                        if obj.type != "bbox" else None))
+                if (min(float(bbox[0]), float(bbox[2])) < 0
+                        or min(float(bbox[1]), float(bbox[3])) < 0
+                        or max(float(bbox[0]), float(bbox[2])) > img_width
+                        or max(float(bbox[1]), float(bbox[3])) > img_height):
+                    note_export_loss(
+                        self, "Pascal VOC",
+                        "clamped coordinates outside the image "
+                        "to the image bounds", obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
 
                 object_elem = ET.SubElement(annotation_elem, "object")
                 ET.SubElement(object_elem, "name").text = obj.label
@@ -79,4 +136,5 @@ class PascalVOCExporter(BaseExporter):
             xml_str = minidom.parseString(ET.tostring(annotation_elem)).toprettyxml(indent="  ")
             with open(os.path.join(annotations_dir, xml_filename), "w", encoding="utf-8") as f:
                 f.write(xml_str)
+        flush_export_loss_warnings(self, "Pascal VOC")
         flush_missing_source_image_warnings(self, "Pascal VOC")

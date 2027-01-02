@@ -3,7 +3,12 @@ import json
 import shutil
 from ..base import (BaseExporter, export_image_extension, copy_export_image,
                     write_export_image, note_missing_source_image,
-                    flush_missing_source_image_warnings, exported_frame_size)
+                    flush_missing_source_image_warnings, exported_frame_size,
+                    resolve_frame_image_path, validate_save_media_options,
+                    note_export_loss, flush_export_loss_warnings,
+                    export_loss_example, note_task_object_degradation,
+                    note_task_frame_degradation,
+                    reference_image_filename)
 from .. import ExporterRegistry
 from annotation_model import AnnotationData, COCO_POSE_17_SCHEMA
 import file_storage
@@ -16,11 +21,15 @@ class COCOPoseExporter(BaseExporter):
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
         self.last_warnings = []
+        save_media = validate_save_media_options(options, "COCO pose")
         if os.path.exists(export_dir):
             shutil.rmtree(export_dir)
 
         images_dir = os.path.join(export_dir, "images")
-        os.makedirs(images_dir, exist_ok=True)
+        if save_media:
+            os.makedirs(images_dir, exist_ok=True)
+        else:
+            os.makedirs(export_dir, exist_ok=True)
 
         effective_classes = class_list if class_list else ["person"]
         category_map = {name: idx + 1 for idx, name in enumerate(effective_classes)}
@@ -58,16 +67,20 @@ class COCOPoseExporter(BaseExporter):
 
         ann_id = 1
         for img_id, frame_info in enumerate(frames_data, start=1):
-            file_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
-            src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
+            src_img_path = resolve_frame_image_path(frame_info, save_media)
+            file_name = reference_image_filename(
+                frame_info, src_img_path, save_media, options)
             dst_img_path = os.path.join(images_dir, file_name)
 
-            if os.path.exists(src_img_path):
+            if save_media and src_img_path and os.path.exists(src_img_path):
                 copy_export_image(src_img_path, dst_img_path)
-            else:
+            elif save_media:
                 note_missing_source_image(self, frame_info, file_name)
 
-            width, height = exported_frame_size(frame_info, src_img_path)
+            width, height = exported_frame_size(
+                frame_info,
+                src_img_path if src_img_path
+                and os.path.exists(src_img_path) else None)
 
             coco_pose_data["images"].append({
                 "id": img_id,
@@ -77,9 +90,67 @@ class COCOPoseExporter(BaseExporter):
             })
 
             annotations: AnnotationData = frame_info["annotations"]
+            dropped = annotations.sanitize_non_finite()
+            if dropped:
+                note_export_loss(
+                    self, "COCO pose",
+                    "dropped object with empty or invalid geometry "
+                    "(non-finite numeric values)",
+                    count=dropped,
+                    example=export_loss_example(
+                        None, frame_info.get("frame_number")))
+            note_task_frame_degradation(
+                self, "COCO pose", annotations,
+                frame_info.get("frame_number"))
+            for obj in annotations.objects:
+                if obj.type != "keypoint":
+                    note_export_loss(
+                        self, "COCO pose",
+                        "dropped unsupported object type",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
             for obj in annotations.get_keypoints():
                 if obj.label not in category_map:
+                    note_export_loss(
+                        self, "COCO pose",
+                        "dropped object whose label is not in "
+                        "the class list", obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
                     continue
+                if not obj.keypoints:
+                    note_export_loss(
+                        self, "COCO pose",
+                        "dropped object with empty or invalid geometry",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
+                    continue
+                note_task_object_degradation(
+                    self, "COCO pose", obj,
+                    frame_info.get("frame_number"),
+                    preserved=("keypoint_names", "keypoint_visibility"))
+                declared = class_kpt_names.get(obj.label)
+                names = [kp.get("name", f"pt_{i}")
+                         for i, kp in enumerate(obj.keypoints)]
+                if declared and names != declared:
+                    note_export_loss(
+                        self, "COCO pose",
+                        "keypoint names/count differ from the "
+                        "category declaration (taken from the "
+                        "first object of the class)",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
+                if not obj.bbox:
+                    note_export_loss(
+                        self, "COCO pose",
+                        "exported a full-image bbox for a keypoint "
+                        "object without a bbox",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
                 cls_id = category_map[obj.label]
                 x1, y1, x2, y2 = obj.bbox if obj.bbox else (0, 0, width, height)
                 w, h = max(0, x2 - x1), max(0, y2 - y1)
@@ -104,6 +175,7 @@ class COCOPoseExporter(BaseExporter):
                 })
                 ann_id += 1
 
+        flush_export_loss_warnings(self, "COCO pose")
         flush_missing_source_image_warnings(self, "COCO pose")
         with open(os.path.join(export_dir, "person_keypoints.json"), 'w', encoding='utf-8') as f:
             json.dump(coco_pose_data, f, indent=2, ensure_ascii=False)

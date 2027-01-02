@@ -12,7 +12,9 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from .base import BaseFormatExporter, BaseImporter, natural_key
+from .base import (
+    BaseFormatExporter, BaseImporter, natural_key, resolve_save_media,
+)
 
 from .cvat_io import CvatJsonExporter, CvatJsonImporter, CvatXmlExporter, CvatXmlImporter
 from .mot_io import MotExporter, MotImporter
@@ -216,7 +218,14 @@ def _register_datumaro():
                 caption_mode=caption_mode or key in caption_formats,
                 mask_mode=mask_mode or key in mask_overrides,
                 classification_mode=key in classification_formats,
-                require_val=(key == "yolo_ultralytics"))
+                require_val=(key == "yolo_ultralytics"),
+                # Pure media dumps and folder-classification formats
+                # carry the label in the media layout itself; a
+                # labels-only export would be empty/label-free.
+                media_is_label=key in {
+                    "image_dir", "video_frames", "video_keyframes",
+                    "lfw", "vgg_face2", "market1501",
+                })
             info["directions"].append("export")
         FORMAT_INFO[key] = info
 
@@ -247,16 +256,43 @@ def get_export_formats() -> List[Dict[str, Any]]:
     return list_formats("export")
 
 
+def _fresh_instance(template):
+    """A per-call copy of a registered importer/exporter.
+
+    The registry holds singletons; handing the same object to
+    concurrent exports lets their last_warnings and aggregation
+    collectors cross-talk (one export resets/appends while another
+    reads).  Each caller gets its own shallow copy with fresh
+    warning state, mirroring ExporterRegistry.get for native
+    exporters.
+    """
+    import copy
+    instance = copy.copy(template)
+    instance.__dict__ = {
+        name: (list(value) if isinstance(value, list)
+               else dict(value) if isinstance(value, dict)
+               else set(value) if isinstance(value, set)
+               else value)
+        for name, value in template.__dict__.items()
+    }
+    instance.last_warnings = []
+    for attr in ("_export_loss_state", "_missing_source_state",
+                 "_label_whitespace_state", "_clean_numeric_state",
+                 "_unreadable_source_state", "_worker_error_state"):
+        instance.__dict__.pop(attr, None)
+    return instance
+
+
 def get_importer(key: str) -> BaseImporter:
     if key not in IMPORTERS:
         raise ValueError(f"Unknown import format: {key}")
-    return IMPORTERS[key]
+    return _fresh_instance(IMPORTERS[key])
 
 
 def get_exporter(key: str) -> BaseFormatExporter:
     if key not in EXPORTERS:
         raise ValueError(f"Unknown export format: {key}")
-    return EXPORTERS[key]
+    return _fresh_instance(EXPORTERS[key])
 
 
 def format_count() -> int:
@@ -391,17 +427,41 @@ def detect_format(path: str) -> str:
 
 
 def export_dataset(format_key: str, export_dir: str, frames_data: List[Dict[str, Any]],
-                   class_list: List[str], **options) -> None:
+                   class_list: List[str], _exporter=None, **options):
     from annotation_model import AnnotationData
+    dropped_non_finite = 0
     for frame in (frames_data or []):
         ann = frame.get("annotations")
         if isinstance(ann, AnnotationData):
-            ann.sanitize_non_finite()
-    exporter = get_exporter(format_key)
+            dropped_non_finite += ann.sanitize_non_finite()
+    # _exporter lets a caller that must read warnings on the
+    # exception path supply the (fresh) instance that will run.
+    exporter = _exporter if _exporter is not None else get_exporter(format_key)
+    # Promote save_media to the top level exporters read: callers nest
+    # it under export_options and may carry it as the string "false".
+    options = dict(options)
+    options["save_media"] = resolve_save_media(options)
     # Image-format warnings (locked / Datumaro / unsupported) are emitted
     # by each exporter itself, gated on an explicitly requested format
-    # and on media actually being copied.
-    exporter.export(export_dir, frames_data, class_list, **options)
+    # and on media actually being copied.  The exporter wrapper
+    # validates save_media/media_is_label, warns that augmentation
+    # is unsupported, resets warnings, and flushes aggregated
+    # warnings on the exception path too.
+    try:
+        exporter.export(export_dir, frames_data, class_list, **options)
+    finally:
+        if dropped_non_finite:
+            warnings = getattr(exporter, "last_warnings", None)
+            if warnings is None:
+                warnings = exporter.last_warnings = []
+            warnings.insert(
+                0,
+                f"Export: dropped object with empty or invalid "
+                f"geometry (non-finite numeric values) for "
+                f"{dropped_non_finite} item(s).")
+    # Return the instance that actually ran so callers read its
+    # warnings (get_exporter now returns a fresh instance per call).
+    return exporter
 
 
 __all__ = [

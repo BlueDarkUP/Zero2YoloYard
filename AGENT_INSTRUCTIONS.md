@@ -216,11 +216,11 @@ You can communicate with Z2YY through two primary channels:
   - Parameters: `video_uuid, frame_number` (Required: `video_uuid, frame_number`)
 - **`z2yy_save_frame_annotations`**: Save or overwrite annotations on a specific video frame with structured objects (bboxes, labels, polygons, keypoints) and optimistic concurrency control.
   - Parameters: `video_uuid, frame_number, annotations, expected_version, force` (Required: `video_uuid, frame_number, annotations, expected_version`)
-- **`z2yy_interpolate_bboxes`**: Linearly interpolate bounding box positions for an object between two keyframes across intermediate frames.
-  - Parameters: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, class_name, expected_version`)
-- **`z2yy_interpolate_pose_keypoints`**: Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames.
-  - Parameters: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, class_name, expected_version`)
-- **`z2yy_interpolate_track_gaps`**: Batch interpolate bounding box track positions across intermediate unannotated frames between keyframes for a continuous object track.
+- **`z2yy_interpolate_bboxes`**: Linearly interpolate an object between two keyframes across intermediate frames. Plain start/end bboxes interpolate as boxes; pass start_object/end_object (full annotation objects) to preserve polygon/obb/ellipse/cuboid/keypoint geometry. Degradations are returned in warnings.
+  - Parameters: `video_uuid, start_frame, end_frame, start_bbox, end_bbox, start_object, end_object, object_id, class_name, end_class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, class_name, expected_version`)
+- **`z2yy_interpolate_pose_keypoints`**: Smoothly interpolate skeleton keypoint positions between two keyframes across intermediate frames. Keypoints are matched by name; keypoints present on only one keyframe grow/shrink from the pose centroid instead of being dropped. Degradations are returned in warnings.
+  - Parameters: `video_uuid, start_frame, end_frame, start_keypoints, end_keypoints, start_object, end_object, object_id, class_name, end_class_name, expected_version, expected_versions` (Required: `video_uuid, start_frame, end_frame, class_name, expected_version`)
+- **`z2yy_interpolate_track_gaps`**: Batch interpolate object track positions across intermediate unannotated frames between keyframes, preserving each track's shape type (polygon/obb/ellipse/cuboid/keypoint/...) via the shared interpolation core. Parse failures, over-long gaps, mask/tag skips and degradations are returned in warnings.
   - Parameters: `video_uuid, object_id, start_frame, end_frame, expected_version, expected_versions` (Required: `video_uuid, expected_version`)
 - **`z2yy_simplify_polygon`**: Douglas-Peucker polygon vertex reduction algorithm to optimize high-density polygon annotations while preserving geometric shape.
   - Parameters: `video_uuid, frame_number, object_id, tolerance, expected_version` (Required: `video_uuid, frame_number, object_id, expected_version`)

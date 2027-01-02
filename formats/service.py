@@ -335,7 +335,9 @@ def _create_video_from_sequence(sequence: ImportedSequence, options: Dict[str, A
 
     database.bulk_insert_frame_rows(video_uuid, list(range(frame_count)))
     written = database.bulk_save_frame_annotations(video_uuid, pending, user="importer")
-    database.update_extracted_frame_count(video_uuid, frame_count)
+    # Actual frame files on disk, not the sequence length: frames
+    # without media must not inflate the extracted count.
+    database.recount_extracted_frame_count(video_uuid)
     with database.engine.begin() as conn:
         from sqlalchemy import text
         conn.execute(

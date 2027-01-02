@@ -16,6 +16,7 @@ import config
 import file_storage
 import database
 import settings_manager
+from prediction_validation import PredictionList, errors_of, finite_number, is_valid_pose_object, skipped_of
 
 # 2. 动态将 gkdt_engine 及其子目录追加到 Python 模块搜索路径末尾
 meipass = getattr(sys, '_MEIPASS', None)
@@ -306,9 +307,17 @@ def predict_pose_from_text(video_uuid, frame_number, class_label, custom_kps_tex
         else:
             x, y, score = 0.0, 0.0, 0.0
 
-        # === 核心判定逻辑升级 ===
-        # A. 坐标越界检测（超出图像边界，或超出了 SAM 2.1 目标的动作安全区）
-        is_out_of_bounds = (x < min_x_allowed or x > max_x_allowed or y < min_y_allowed or y > max_y_allowed)
+        # Non-finite coordinates/scores are absent points: NaN compares
+        # False against every bound below and used to land as v=1.
+        if finite_number(x) is None or finite_number(y) is None or finite_number(score) is None:
+            x = x if finite_number(x) is not None else 0.0
+            y = y if finite_number(y) is not None else 0.0
+            score = 0.0
+            is_out_of_bounds = True
+        else:
+            # === 核心判定逻辑升级 ===
+            # A. 坐标越界检测（超出图像边界，或超出了 SAM 2.1 目标的动作安全区）
+            is_out_of_bounds = (x < min_x_allowed or x > max_x_allowed or y < min_y_allowed or y > max_y_allowed)
 
         # B. 三阶概率与空间双重熔断机制 (根据系统 gkdt_kpt_conf_threshold 动态调整)
         kpt_conf_base = float(settings_manager.load_settings().get("gkdt_kpt_conf_threshold", 0.25))
@@ -351,6 +360,13 @@ def predict_pose_from_text(video_uuid, frame_number, class_label, custom_kps_tex
         "bbox": calc_bbox or bbox,
         "keypoints": keypoints_out
     }
+
+    if not is_valid_pose_object(pose_object):
+        # Every keypoint absent (v=0): returning this would plant an
+        # invisible ghost skeleton on the frame.
+        raise ValueError(
+            f"GKDT found no visible keypoints for '{class_label}' "
+            "(all keypoints absent); pose discarded.")
 
     return pose_object
 
@@ -419,11 +435,13 @@ def predict_sam3_gkdt_batch_pose(video_uuid, frame_number, class_label, text_pro
 
     if not sam3_res:
         logging.info(f"[TrueLAM Pose] SAM3 未能识别到符合 '{prompt}' 的目标。")
-        return []
+        return PredictionList([], skipped_degenerate=skipped_of(sam3_res), skipped_errors=errors_of(sam3_res))
 
     logging.info(f"[TrueLAM Pose] SAM3 找到 {len(sam3_res)} 个目标，开始批量级联 GKDT 识别...")
 
     pose_objects = []
+    skipped_degenerate = skipped_of(sam3_res)
+    skipped_errors = errors_of(sam3_res)
     for idx, item in enumerate(sam3_res):
         box = item.get("box")  # [x1, y1, x2, y2]
         score = item.get("score", 1.0)
@@ -436,9 +454,17 @@ def predict_sam3_gkdt_batch_pose(video_uuid, frame_number, class_label, text_pro
                     custom_kps_texts=custom_kps_texts,
                     bbox=box
                 )
+                if not is_valid_pose_object(pose_obj):
+                    skipped_degenerate += 1
+                    continue
                 pose_obj['confidence'] = round(float(score), 4)
                 pose_objects.append(pose_obj)
             except Exception as e:
+                # A model/runtime exception is not a degenerate
+                # prediction; count it separately.
+                skipped_errors += 1
                 logging.warning(f"[TrueLAM Pose] 目标 #{idx+1} BBox {box} GKDT 姿态识别跳过: {e}")
+        else:
+            skipped_degenerate += 1
 
-    return pose_objects
+    return PredictionList(pose_objects, skipped_degenerate=skipped_degenerate, skipped_errors=skipped_errors)

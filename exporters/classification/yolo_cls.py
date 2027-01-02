@@ -6,6 +6,11 @@ from ..base import (
     BaseExporter, partition_dataset_frames, export_image_extension,
     copy_export_image, write_export_image, note_missing_source_image,
     flush_missing_source_image_warnings, warn_class_folder_collisions,
+    validate_save_media_options, note_export_loss,
+                    parse_bool_option, resolve_frame_image_path,
+                    native_frame_stem,
+    flush_export_loss_warnings, export_loss_example,
+    note_task_frame_degradation,
 )
 from .. import ExporterRegistry
 from annotation_model import AnnotationData
@@ -14,11 +19,11 @@ import settings_manager
 
 
 def _sanitize_class_name(name: str) -> str:
-    """清洗类别名称，防止路径穿越攻击（如 '../../etc/passwd'）。"""
-    # 移除路径分隔符及连续点（防止目录穿越）
+    """Sanitize a class name for use as a folder (path traversal)."""
+    # Strip path separators and dot runs (traversal guard).
     name = name.replace('/', '_').replace('\\', '_')
     name = re.sub(r'\.{2,}', '_', name)
-    # 只保留字母、数字、空格、下划线、连字符、加号
+    # Keep word characters, spaces, underscores, hyphens, plus.
     name = re.sub(r'[^\w\s\-+]', '_', name)
     return name.strip() or '_unknown'
 
@@ -27,9 +32,13 @@ class YoloClassificationExporter(BaseExporter):
     key = "yolo_cls"
     display_name = "YOLO Classification (Folder Structure)"
     annotation_types = ["classification"]
+    media_is_label = True
 
     def export(self, export_dir: str, frames_data: list, class_list: list, **options) -> None:
         self.last_warnings = []
+        # Before clearing export_dir: folder structure is the label.
+        validate_save_media_options(options, "YOLO classification",
+                                    media_is_label=True)
         eval_percent = options.get("eval_percent", 20.0)
         test_percent = options.get("test_percent", 10.0)
 
@@ -58,13 +67,37 @@ class YoloClassificationExporter(BaseExporter):
                         for name in (class_list or [])]
 
         export_opts = options.get("export_options") or {}
-        include_unlabeled = bool(options.get("include_unlabeled", export_opts.get("include_unlabeled", False)))
+        include_unlabeled = parse_bool_option(
+            options.get("include_unlabeled",
+                        export_opts.get("include_unlabeled")), False)
         # Same drop accounting as folder_classification: unlabeled
         # frames, multi-label truncation ('first') and multi-label
         # skips ('skip') must warn, not silently lose labels/frames.
         skipped_unlabeled = 0
         multilabel_truncated = 0
         multilabel_skipped = 0
+        duplicate_overwrites = 0
+        written_paths = set()
+        renamed_classes = set()
+        unknown_classes = set()
+        known_classes = set(class_list or [])
+
+        def _copy(src, dst):
+            nonlocal duplicate_overwrites
+            key = dst.casefold()
+            if key in written_paths:
+                duplicate_overwrites += 1
+            written_paths.add(key)
+            copy_export_image(src, dst)
+
+        def _target_cls(tag):
+            sanitized = _sanitize_class_name(tag)
+            if sanitized != tag:
+                renamed_classes.add(f"{tag} -> {sanitized}")
+            if known_classes and tag not in known_classes:
+                unknown_classes.add(tag)
+            folder_pairs.append((tag, sanitized))
+            return sanitized
 
         for split_name, split_frames in splits:
             split_dir = os.path.join(export_dir, split_name)
@@ -75,40 +108,57 @@ class YoloClassificationExporter(BaseExporter):
                 folder_pairs.append(("(unlabeled frames)", "_unlabeled"))
 
             for frame_info in split_frames:
-                base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
-                src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
+                base_name = native_frame_stem(frame_info) + export_image_extension(options)
+                src_img_path = resolve_frame_image_path(frame_info, True)
 
-                if not os.path.exists(src_img_path):
+                if not src_img_path or not os.path.exists(src_img_path):
                     note_missing_source_image(self, frame_info, base_name)
                     continue
 
                 annotations: AnnotationData = frame_info["annotations"]
                 tags = annotations.classifications if annotations.classifications else []
+                note_task_frame_degradation(
+                    self, "YOLO classification", annotations,
+                    frame_info.get("frame_number"),
+                    classifications_preserved=True)
+                for obj in annotations.objects:
+                    note_export_loss(
+                        self, "YOLO classification",
+                        "dropped object geometry in classification "
+                        "mode (only the frame label is exported)",
+                        obj_type=obj.type,
+                        example=export_loss_example(
+                            obj, frame_info.get("frame_number")))
 
                 if not tags:
                     if include_unlabeled:
-                        copy_export_image(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
+                        _copy(src_img_path, os.path.join(split_dir, "_unlabeled", base_name))
                     else:
                         skipped_unlabeled += 1
                         continue
                 elif len(tags) == 1:
-                    target_cls = _sanitize_class_name(tags[0])
-                    folder_pairs.append((tags[0], target_cls))
+                    target_cls = _target_cls(tags[0])
                     target_dir = os.path.join(split_dir, target_cls)
                     os.makedirs(target_dir, exist_ok=True)
-                    copy_export_image(src_img_path, os.path.join(target_dir, base_name))
+                    _copy(src_img_path, os.path.join(target_dir, base_name))
                 else:
                     # Multi-label (>1 tags)
                     if multilabel_strategy == "first":
                         multilabel_truncated += 1
-                        target_cls = _sanitize_class_name(tags[0])
-                        folder_pairs.append((tags[0], target_cls))
+                        target_cls = _target_cls(tags[0])
                         target_dir = os.path.join(split_dir, target_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        copy_export_image(src_img_path, os.path.join(target_dir, base_name))
+                        _copy(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "composite":
                         sorted_tags = sorted(tags)
-                        composite_cls = "+".join(_sanitize_class_name(t) for t in sorted_tags)
+                        composite_cls = "+".join(
+                            _sanitize_class_name(t) for t in sorted_tags)
+                        for t in sorted_tags:
+                            if _sanitize_class_name(t) != t:
+                                renamed_classes.add(
+                                    f"{t} -> {_sanitize_class_name(t)}")
+                            if known_classes and t not in known_classes:
+                                unknown_classes.add(t)
                         # repr, not "+".join: ['a+b', 'c'] and
                         # ['a', 'b+c'] both join to 'a+b+c', so a joined
                         # original would look identical to the collision
@@ -117,21 +167,20 @@ class YoloClassificationExporter(BaseExporter):
                                              composite_cls))
                         target_dir = os.path.join(split_dir, composite_cls)
                         os.makedirs(target_dir, exist_ok=True)
-                        copy_export_image(src_img_path, os.path.join(target_dir, base_name))
+                        _copy(src_img_path, os.path.join(target_dir, base_name))
                     elif multilabel_strategy == "skip":
                         # Skip image with multiple labels entirely
                         multilabel_skipped += 1
                         continue
                     elif multilabel_strategy == "duplicate":
                         # Legacy behavior: copy into each label directory
-                        for target_cls in tags:
-                            folder_pairs.append(
-                                (target_cls,
-                                 _sanitize_class_name(target_cls)))
-                            target_dir = os.path.join(split_dir, _sanitize_class_name(target_cls))
+                        for tag in tags:
+                            target_dir = os.path.join(
+                                split_dir, _target_cls(tag))
                             os.makedirs(target_dir, exist_ok=True)
-                            copy_export_image(src_img_path, os.path.join(target_dir, base_name))
+                            _copy(src_img_path, os.path.join(target_dir, base_name))
 
+        flush_export_loss_warnings(self, "YOLO classification")
         flush_missing_source_image_warnings(
             self, "YOLO classification",
             detail="no image was copied (frame skipped)")
@@ -147,6 +196,28 @@ class YoloClassificationExporter(BaseExporter):
             self.last_warnings.append(
                 f"Skipped {multilabel_skipped} multi-label frame(s) during YOLO classification export "
                 "(multilabel_strategy='skip').")
+        if duplicate_overwrites > 0:
+            self.last_warnings.append(
+                f"{duplicate_overwrites} duplicate frame(s) overwrote "
+                f"an earlier exported file during YOLO classification "
+                f"export.")
+        if renamed_classes:
+            shown = sorted(renamed_classes)
+            suffix = (f", and {len(shown) - 5} more"
+                      if len(shown) > 5 else "")
+            self.last_warnings.append(
+                f"{len(shown)} class name(s) sanitized for folder "
+                f"names during YOLO classification export: "
+                + ", ".join(shown[:5]) + suffix + ".")
+        if unknown_classes:
+            shown = sorted(unknown_classes)
+            suffix = (f", and {len(shown) - 5} more"
+                      if len(shown) > 5 else "")
+            self.last_warnings.append(
+                f"{len(shown)} class label(s) not in the export "
+                f"class list were exported to their own folder(s) "
+                f"during YOLO classification export: "
+                + ", ".join(shown[:5]) + suffix + ".")
         warn_class_folder_collisions(self, folder_pairs,
                                      "YOLO classification")
         # Only remove completely empty split directories; keep all class subdirs inside

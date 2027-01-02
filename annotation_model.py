@@ -1351,8 +1351,11 @@ class AnnotationObject:
                 errors.append("bbox requires 4 coordinates")
             elif is_finite_bbox(self.bbox):
                 x1, y1, x2, y2 = (float(v) for v in self.bbox)
-                if x2 <= x1 or y2 <= y1:
-                    errors.append("bbox must have positive area (x2 > x1 and y2 > y1)")
+                if x2 - x1 < 1.0 or y2 - y1 < 1.0:
+                    # Same >= 1px side rule as prediction_validation
+                    # and bboxes_text: a sub-pixel box degenerates to
+                    # zero width/height in every integer projection.
+                    errors.append("bbox must have width and height of at least 1 pixel")
         elif t == "ellipse":
             if not self.ellipse:
                 errors.append("ellipse requires cx, cy, rx, ry")
@@ -1375,8 +1378,8 @@ class AnnotationObject:
                        for _k in ("cx", "cy", "rx", "ry")):
                     errors.append(
                         "ellipse cx, cy, rx, ry must be finite numbers")
-                elif abs(values["rx"]) <= 0 or abs(values["ry"]) <= 0:
-                    errors.append("ellipse radii must be non-zero")
+                elif abs(values["rx"]) < 0.5 or abs(values["ry"]) < 0.5:
+                    errors.append("ellipse radii must be at least 0.5 pixel")
                 if values["rotation"] is None or \
                         not math.isfinite(values["rotation"]):
                     errors.append("ellipse rotation must be a finite number")
@@ -1520,6 +1523,17 @@ class AnnotationObject:
                     errors.append("obb corners must be finite numeric coordinates")
                 elif len(set(ring)) < 4 or _hull_area_is_degenerate(ring):
                     errors.append("obb must have positive area")
+                elif min(math.hypot(ring[1][0] - ring[0][0],
+                                    ring[1][1] - ring[0][1]),
+                         math.hypot(ring[2][0] - ring[1][0],
+                                    ring[2][1] - ring[1][1])) < 1.0:
+                    errors.append("obb sides must be at least 1 pixel")
+        if any(ch in str(self.label or "") for ch in (",", "\n", "\r")):
+            # bboxes_text is comma/newline delimited; such a label
+            # cannot round-trip through the projection.
+            errors.append("label must not contain commas or newlines")
+        if any(ch in str(self.id or "") for ch in (",", "\n", "\r")):
+            errors.append("object id must not contain commas or newlines")
         if not str(self.label or "").strip():
             errors.append("label is required")
         elif not is_valid_class_label(self.label):
@@ -1676,6 +1690,320 @@ def _to_float_or_none(value: Any) -> Optional[float]:
         return None
 
 
+def _finite_pt(pt: Any) -> Optional[List[float]]:
+    try:
+        x, y = float(pt[0]), float(pt[1])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+    if isinstance(pt[0], bool) or isinstance(pt[1], bool):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return [x, y]
+
+
+def _pts_aabb(points: Any) -> Optional[List[float]]:
+    pts = [p for p in (_finite_pt(p) for p in (points or [])) if p is not None]
+    if not pts:
+        return None
+    return [min(p[0] for p in pts), min(p[1] for p in pts),
+            max(p[0] for p in pts), max(p[1] for p in pts)]
+
+
+def geometry_aabb(obj: "AnnotationObject") -> Optional[List[float]]:
+    """Axis-aligned bounds of the object's own geometry, IGNORING the
+    derived ``bbox`` field.
+
+    get_bbox() prefers the stored bbox field, so a stale field (tracking
+    moved the AABB seed but not the shape) masks where the geometry
+    really is. Anything computing a translation delta or re-syncing the
+    derived field must measure the geometry itself.
+    """
+    t = getattr(obj, 'type', None)
+    if t == "ellipse" and getattr(obj, 'ellipse', None):
+        try:
+            return ellipse_bbox(
+                float(obj.ellipse.get("cx", 0.0)), float(obj.ellipse.get("cy", 0.0)),
+                float(obj.ellipse.get("rx", 0.0)), float(obj.ellipse.get("ry", 0.0)),
+                float(obj.ellipse.get("rotation", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            return None
+    if t == "cuboid":
+        aabb = _pts_aabb(getattr(obj, 'points', None))
+        if aabb is not None:
+            return aabb
+        cuboid = getattr(obj, 'cuboid', None) or {}
+        for key in ("points", "corners_2d", "points2d"):
+            aabb = _pts_aabb(cuboid.get(key))
+            if aabb is not None:
+                return aabb
+        corners = cuboid3d_corners(cuboid)
+        aabb = _pts_aabb(corners)
+        if aabb is not None:
+            return aabb
+        loc = cuboid_center(cuboid)
+        dims = cuboid_dimensions(cuboid)
+        if loc and dims and all(math.isfinite(v) and v > 0 for v in dims):
+            return [loc[0] - dims[0] / 2, loc[1] - dims[2] / 2,
+                    loc[0] + dims[0] / 2, loc[1] + dims[2] / 2]
+        return None
+    if t == "keypoint" or (getattr(obj, 'keypoints', None) and not getattr(obj, 'points', None)):
+        kpts = getattr(obj, 'keypoints', None) or []
+        visible = [p for p in kpts if isinstance(p, dict) and (p.get('v', 2) or 0) > 0]
+        chosen = visible if visible else [p for p in kpts if isinstance(p, dict)]
+        pts = []
+        for p in chosen:
+            pt = _finite_pt([p.get('x'), p.get('y')])
+            if pt is not None:
+                pts.append(pt)
+        if pts:
+            return _pts_aabb(pts)
+    aabb = _pts_aabb(getattr(obj, 'points', None))
+    if aabb is not None:
+        return aabb
+    if t == "obb" and getattr(obj, 'obb', None):
+        aabb = _pts_aabb(obj.obb.get("corners"))
+        if aabb is not None:
+            return aabb
+        try:
+            cx, cy = float(obj.obb["cx"]), float(obj.obb["cy"])
+            w, h = abs(float(obj.obb["w"])), abs(float(obj.obb["h"]))
+            return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]
+        except (KeyError, TypeError, ValueError):
+            return None
+    bbox = getattr(obj, 'bbox', None)
+    if bbox and len(bbox) == 4:
+        try:
+            vals = [float(v) for v in bbox]
+        except (TypeError, ValueError):
+            return None
+        if all(math.isfinite(v) for v in vals):
+            return [min(vals[0], vals[2]), min(vals[1], vals[3]),
+                    max(vals[0], vals[2]), max(vals[1], vals[3])]
+    return None
+
+
+def _translate_points_in_place(points: Any, dx: float, dy: float,
+                               _seen: Optional[set] = None) -> None:
+    if not isinstance(points, list):
+        return
+    if _seen is not None:
+        if id(points) in _seen:
+            return
+        _seen.add(id(points))
+    for i, pt in enumerate(points):
+        parsed = _finite_pt(pt) if isinstance(pt, (list, tuple)) else None
+        if parsed is not None:
+            points[i] = [parsed[0] + dx, parsed[1] + dy]
+
+
+def translate_object_geometry(obj: "AnnotationObject", dx: float, dy: float) -> None:
+    """Rigidly translate every coordinate of an object by (dx, dy).
+
+    Tracking moves an object's AABB seed; the shape itself must follow or
+    rendering/export keep drawing it at the old place while get_bbox()
+    (which prefers the derived bbox field) claims it moved. The derived
+    ``bbox`` field is NOT touched here except for bbox objects (where it
+    is the geometry): callers re-sync it from geometry_aabb() after.
+    """
+    if dx == 0 and dy == 0:
+        return
+    seen: set = set()
+    t = getattr(obj, 'type', None)
+
+    if t == "bbox" and getattr(obj, 'bbox', None) and len(obj.bbox) == 4:
+        obj.bbox = [float(obj.bbox[0]) + dx, float(obj.bbox[1]) + dy,
+                    float(obj.bbox[2]) + dx, float(obj.bbox[3]) + dy]
+
+    # Ellipse legacy points: [(cx, cy), (rx, ry)] - only the center moves;
+    # the second pair is radii, not a point. A longer points list is a
+    # sampled outline and translates whole.
+    ellipse_legacy_points = (
+        t == "ellipse" and isinstance(getattr(obj, 'points', None), list)
+        and len(obj.points) == 2 and getattr(obj, 'ellipse', None))
+    if ellipse_legacy_points:
+        center = _finite_pt(obj.points[0])
+        if center is not None:
+            obj.points = [[center[0] + dx, center[1] + dy], obj.points[1]]
+        seen.add(id(obj.points))
+    else:
+        _translate_points_in_place(getattr(obj, 'points', None), dx, dy, seen)
+
+    for hole in getattr(obj, 'holes', None) or []:
+        _translate_points_in_place(hole, dx, dy, seen)
+
+    # Keypoints move including v=0 (occluded/absent) points: their stored
+    # position is still part of the pose and must stay registered with it.
+    for kp in getattr(obj, 'keypoints', None) or []:
+        if isinstance(kp, dict):
+            for key, delta in (('x', dx), ('y', dy)):
+                val = kp.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) \
+                        and math.isfinite(float(val)):
+                    kp[key] = float(val) + delta
+
+    if getattr(obj, 'ellipse', None) and isinstance(obj.ellipse, dict):
+        for key, delta in (('cx', dx), ('cy', dy), ('x', dx), ('y', dy)):
+            val = obj.ellipse.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) \
+                    and math.isfinite(float(val)):
+                obj.ellipse[key] = float(val) + delta
+
+    if getattr(obj, 'obb', None) and isinstance(obj.obb, dict):
+        for key in ("corners", "polygon", "semantic_polygon", "orientation_axis"):
+            _translate_points_in_place(obj.obb.get(key), dx, dy, seen)
+        for key, delta in (('cx', dx), ('cy', dy)):
+            val = obj.obb.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) \
+                    and math.isfinite(float(val)):
+                obj.obb[key] = float(val) + delta
+
+    if getattr(obj, 'cuboid', None) and isinstance(obj.cuboid, dict):
+        for key in ("points", "corners_2d", "points2d"):
+            _translate_points_in_place(obj.cuboid.get(key), dx, dy, seen)
+        # center/location are aliases for one center: move each stored
+        # representation exactly once (a shared list object must not be
+        # shifted twice; distinct copies both end up shifted, agreeing).
+        moved_lists: set = set()
+        for key in ("center", "location"):
+            val = obj.cuboid.get(key)
+            if isinstance(val, (list, tuple)) and len(val) >= 2:
+                if id(val) in moved_lists:
+                    continue
+                moved_lists.add(id(val))
+                xy = _finite_pt([val[0], val[1]])
+                if xy is None:
+                    continue
+                new_val = [xy[0] + dx, xy[1] + dy] + list(val[2:])
+                obj.cuboid[key] = new_val
+                moved_lists.add(id(new_val))
+            elif isinstance(val, dict):
+                for axis, delta in (('x', dx), ('y', dy)):
+                    axis_val = val.get(axis)
+                    if isinstance(axis_val, (int, float)) \
+                            and not isinstance(axis_val, bool) \
+                            and math.isfinite(float(axis_val)):
+                        val[axis] = float(axis_val) + delta
+
+
+def _map_points_in_place(points, fn, _seen=None):
+    if not isinstance(points, list):
+        return
+    if _seen is not None:
+        if id(points) in _seen:
+            return
+        _seen.add(id(points))
+    for i, pt in enumerate(points):
+        parsed = _finite_pt(pt) if isinstance(pt, (list, tuple)) else None
+        if parsed is not None:
+            points[i] = fn(parsed[0], parsed[1])
+
+
+def affine_object_geometry(obj, src_aabb, dst_aabb) -> None:
+    """Map geometry from src AABB to dst AABB (center + size follow).
+
+    Tracking commands carry the object's new AABB; when the tracked
+    box also changes size, a rigid translation would leave the shape
+    at the old size inside a new box.  Positive per-axis scales keep
+    simple rings simple.  The derived bbox field is left to callers
+    (except bbox objects, where it is the geometry)."""
+    if not src_aabb or not dst_aabb:
+        return
+    sx1, sy1, sx2, sy2 = (float(v) for v in src_aabb)
+    dx1, dy1, dx2, dy2 = (float(v) for v in dst_aabb)
+    sw, sh = sx2 - sx1, sy2 - sy1
+    if sw <= 0 or sh <= 0 or dx2 - dx1 <= 0 or dy2 - dy1 <= 0:
+        translate_object_geometry(obj, dx1 - sx1, dy1 - sy1)
+        return
+    scale_x = (dx2 - dx1) / sw
+    scale_y = (dy2 - dy1) / sh
+    if scale_x == 1.0 and scale_y == 1.0:
+        translate_object_geometry(obj, dx1 - sx1, dy1 - sy1)
+        return
+
+    def fn(x, y):
+        return [dx1 + (x - sx1) * scale_x, dy1 + (y - sy1) * scale_y]
+
+    seen = set()
+    t = getattr(obj, 'type', None)
+    if t == "bbox" and getattr(obj, 'bbox', None) and len(obj.bbox) == 4:
+        obj.bbox = [dx1, dy1, dx2, dy2]
+    ellipse_legacy = (
+        t == "ellipse" and isinstance(getattr(obj, 'points', None), list)
+        and len(obj.points) == 2 and getattr(obj, 'ellipse', None))
+    if ellipse_legacy:
+        center = _finite_pt(obj.points[0])
+        radii = _finite_pt(obj.points[1])
+        if center is not None and radii is not None:
+            obj.points = [fn(center[0], center[1]),
+                          [radii[0] * scale_x, radii[1] * scale_y]]
+        seen.add(id(obj.points))
+    else:
+        _map_points_in_place(getattr(obj, 'points', None), fn, seen)
+    for hole in getattr(obj, 'holes', None) or []:
+        _map_points_in_place(hole, fn, seen)
+    for kp in getattr(obj, 'keypoints', None) or []:
+        if isinstance(kp, dict):
+            pt = _finite_pt([kp.get('x'), kp.get('y')])
+            if pt is not None:
+                kp['x'], kp['y'] = fn(pt[0], pt[1])
+    if getattr(obj, 'ellipse', None) and isinstance(obj.ellipse, dict):
+        e = obj.ellipse
+        cx = e.get('cx', e.get('x'))
+        cy = e.get('cy', e.get('y'))
+        pt = _finite_pt([cx, cy])
+        if pt is not None:
+            ncx, ncy = fn(pt[0], pt[1])
+            if 'cx' in e or 'x' not in e:
+                e['cx'] = ncx
+            if 'x' in e:
+                e['x'] = ncx
+            if 'cy' in e or 'y' not in e:
+                e['cy'] = ncy
+            if 'y' in e:
+                e['y'] = ncy
+        for key, scale in (('rx', scale_x), ('width', scale_x),
+                           ('ry', scale_y), ('height', scale_y)):
+            val = e.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) \
+                    and math.isfinite(float(val)):
+                e[key] = float(val) * scale
+    if getattr(obj, 'obb', None) and isinstance(obj.obb, dict):
+        for key in ("corners", "polygon", "semantic_polygon",
+                    "orientation_axis"):
+            _map_points_in_place(obj.obb.get(key), fn, seen)
+        pt = _finite_pt([obj.obb.get('cx'), obj.obb.get('cy')])
+        if pt is not None:
+            obj.obb['cx'], obj.obb['cy'] = fn(pt[0], pt[1])
+        # w/h are along the rotated axes; scale by the mean axis
+        # scale as the least-wrong scalar (corners are exact).
+        mean_scale = (scale_x + scale_y) / 2.0
+        for key in ('w', 'h'):
+            val = obj.obb.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) \
+                    and math.isfinite(float(val)):
+                obj.obb[key] = float(val) * mean_scale
+    if getattr(obj, 'cuboid', None) and isinstance(obj.cuboid, dict):
+        for key in ("points", "corners_2d", "points2d"):
+            _map_points_in_place(obj.cuboid.get(key), fn, seen)
+        moved = set()
+        for key in ("center", "location"):
+            val = obj.cuboid.get(key)
+            if isinstance(val, (list, tuple)) and len(val) >= 2 \
+                    and id(val) not in moved:
+                moved.add(id(val))
+                pt = _finite_pt([val[0], val[1]])
+                if pt is not None:
+                    new_val = fn(pt[0], pt[1]) + list(val[2:])
+                    obj.cuboid[key] = new_val
+                    moved.add(id(new_val))
+            elif isinstance(val, dict):
+                pt = _finite_pt([val.get('x'), val.get('y')])
+                if pt is not None:
+                    val['x'], val['y'] = fn(pt[0], pt[1])
+
+
+
 class AnnotationData:
     def __init__(self, version: int = 1, objects: Optional[List[AnnotationObject]] = None,
                  classifications: Optional[List[str]] = None, is_ambiguous: bool = False,
@@ -1716,6 +2044,21 @@ class AnnotationData:
             if not is_valid_class_label(cls):
                 result.append({"index": -1, "id": None,
                                "errors": [f"invalid classification label {cls!r}: non-finite numeric labels are not allowed"]})
+        # Non-empty object ids are identity within a frame (tracking,
+        # interpolation and the bboxes_text projection all key on them):
+        # two objects sharing one id make every id-keyed lookup ambiguous.
+        # Empty ids are tolerated here (some importers mint them later);
+        # the import/restore normalization assigns real ids instead.
+        seen_ids: Dict[str, int] = {}
+        for idx, obj in enumerate(self.objects):
+            oid = str(getattr(obj, 'id', '') or '').strip()
+            if oid:
+                if oid in seen_ids:
+                    result.append({"index": idx, "id": obj.id,
+                                   "errors": [f"duplicate object id {oid!r} "
+                                              f"(first used by object #{seen_ids[oid]})"]})
+                else:
+                    seen_ids[oid] = idx
         for idx, obj in enumerate(self.objects):
             errors = obj.validate()
             if errors:

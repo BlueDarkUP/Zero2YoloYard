@@ -18,7 +18,18 @@ class MultiShapeAnnotator {
         this.drag = null;
         this.hoverPoint = null;
         this.hoveredObjectId = null;
-        this.hoveredHandle = null; // { id, key, index }
+        this.hoveredHandle = null; // { id, key, index, holeIndex }
+        // Polygon paint tools (brush / eraser / add-hole), sharing the
+        // segmentation paint engine headlessly.
+        this.paintTool = null; // null | 'brush' | 'eraser' | 'add_hole'
+        this.brushRadius = 15;
+        this.isPainting = false;
+        this.brushStrokePoints = [];
+        this.holePoints = [];
+        this.holeTargetId = null;
+        this.paintTargetId = null;
+        this._paintEngine = null;
+        this.pointsAppendMode = false;
         this._bboxCache = new WeakMap(); // obj -> { bbox, signature... }
         this._sortedCache = null;
         this._bboxNearCandidates = [];
@@ -35,6 +46,10 @@ class MultiShapeAnnotator {
             })
             : null;
         this.initObbControls();
+        this.initPaintControls();
+        this.initEllipseControls();
+        this.initCuboidControls();
+        this.initFrameTagControls();
 
         window.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
@@ -44,12 +59,34 @@ class MultiShapeAnnotator {
             const poseActive = this.isPoseToolActive();
             if (!poseActive && e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
-                this.finishCurrent(true);
+                if (this.paintTool === 'add_hole' && this.holePoints.length >= 3) this.closeHole();
+                else this.finishCurrent(true);
             } else if (!poseActive && e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
-                this.cancelCurrent();
+                if (this.isPainting) {
+                    this.isPainting = false;
+                    this.brushStrokePoints = [];
+                    this.core.render();
+                } else if (this.holePoints.length) {
+                    this.holePoints = [];
+                    this.core.render();
+                } else {
+                    this.cancelCurrent();
+                }
             } else if (!poseActive && (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (this.core.selectedObjectId) {
+                // Drawing buffer first: Backspace/Delete pops the last
+                // buffered point instead of deleting a whole object.
+                if (this.holePoints.length || this.polygonPoints.length ||
+                    this.polylinePoints.length || this.pointsBuffer.length) {
+                    e.preventDefault();
+                    if (this.holePoints.length) this.holePoints.pop();
+                    else if (this.polygonPoints.length) this.polygonPoints.pop();
+                    else if (this.polylinePoints.length) this.polylinePoints.pop();
+                    else this.pointsBuffer.pop();
+                    this.core.render();
+                } else if (this.deleteHoveredVertex()) {
+                    e.preventDefault();
+                } else if (this.core.selectedObjectId) {
                     e.preventDefault();
                     this.deleteSelected();
                 }
@@ -58,7 +95,14 @@ class MultiShapeAnnotator {
                 if (sel && sel.type === 'obb') {
                     e.preventDefault();
                     this.adjustSelectedObbAngle(e.shiftKey ? -15.0 : 15.0);
+                } else if (sel && sel.type === 'ellipse') {
+                    e.preventDefault();
+                    this.adjustSelectedEllipseRotation(e.shiftKey ? -15.0 : 15.0);
                 }
+            } else if (!poseActive && (e.key === 'u' || e.key === 'U') && !e.ctrlKey && !e.metaKey && !e.altKey &&
+                       (!this.allowedTools || this.allowedTools.includes('polygon'))) {
+                e.preventDefault();
+                this.setPaintTool(e.shiftKey ? 'eraser' : 'brush');
             } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
                 const toolKeys = { b: 'bbox', p: 'polygon', o: 'obb', g: 'keypoint', l: 'polyline', c: 'points', e: 'ellipse', k: 'cuboid', v: 'select' };
                 const key = String(e.key || '').toLowerCase();
@@ -89,6 +133,7 @@ class MultiShapeAnnotator {
 
     isPoseToolActive() {
         if (!this.poseDelegate) return false;
+        if (this.poseDelegate.isFreeformAdding) return true;
         if (this.tool === 'keypoint') return true;
         if (this.tool === 'select') {
             const sel = this.core && typeof this.core.getSelectedObject === 'function' ? this.core.getSelectedObject() : null;
@@ -114,6 +159,810 @@ class MultiShapeAnnotator {
         $(document).off('click.mixedObb', '#btn-obb-rot-minus-1').on('click.mixedObb', '#btn-obb-rot-minus-1', () => self.adjustSelectedObbAngle(-1.0));
         $(document).off('click.mixedObb', '#btn-obb-rot-plus-1').on('click.mixedObb', '#btn-obb-rot-plus-1', () => self.adjustSelectedObbAngle(1.0));
         $(document).off('click.mixedObb', '#btn-obb-rot-plus-5').on('click.mixedObb', '#btn-obb-rot-plus-5', () => self.adjustSelectedObbAngle(5.0));
+    }
+
+    // ---- Polygon paint tools (shared segmentation engine) ----
+    paintEngine() {
+        if (!this._paintEngine && typeof SegmentationAnnotator === 'function') {
+            this._paintEngine = new SegmentationAnnotator(this.core, { headless: true });
+        }
+        return this._paintEngine;
+    }
+
+    ringsEqual(a, b) {
+        return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+            a.every((q, i) => Array.isArray(q) && Array.isArray(b[i]) &&
+                Number(q[0]) === Number(b[i][0]) && Number(q[1]) === Number(b[i][1]));
+    }
+
+    // Same mirror rule as segmentation: `points` is a mirror only when
+    // it is the same ring as `polygon`. A longer or different points
+    // ring is separate data and is never overwritten by paint work.
+    // The paint engine edits `polygon`, so prepare points the engine
+    // at the real ring (the longer one) temporarily, remembering the
+    // originals: on no-change everything is restored exactly (an
+    // unsaved stroke must not mutate the canvas), and on change a
+    // non-mirror points ring is restored untouched while a true
+    // mirror (or the real ring itself) follows the new polygon.
+    preparePolygonForPaint(obj) {
+        const ring = this.polygonRing(obj);
+        if (!ring) return null;
+        const hadPolygon = Array.isArray(obj.polygon);
+        const hadPoints = Array.isArray(obj.points);
+        const state = {
+            obj: obj,
+            hadPolygon: hadPolygon,
+            hadPoints: hadPoints,
+            origPolygon: hadPolygon ? obj.polygon.map(q => [q[0], q[1]]) : null,
+            origPoints: hadPoints ? obj.points.map(q => [q[0], q[1]]) : null,
+            syncPointsAfter: !hadPoints || !hadPolygon ||
+                ring === obj.points || this.ringsEqual(obj.points, obj.polygon)
+        };
+        if (obj.polygon !== ring) obj.polygon = ring.map(q => [q[0], q[1]]);
+        return state;
+    }
+
+    restorePolygonAfterPaint(state, changed) {
+        if (!state || !state.obj) return;
+        const obj = state.obj;
+        if (!changed) {
+            if (state.hadPolygon) obj.polygon = state.origPolygon;
+            else delete obj.polygon;
+            if (state.hadPoints) obj.points = state.origPoints;
+            else delete obj.points;
+            return;
+        }
+        const stillExists = (this.core.annotations.objects || [])
+            .some(o => o === obj || o.id === obj.id);
+        if (!stillExists) return; // eraser removed it whole
+        if (state.syncPointsAfter && Array.isArray(obj.polygon)) {
+            obj.points = obj.polygon.map(q => [q[0], q[1]]);
+        } else if (state.hadPoints) {
+            obj.points = state.origPoints;
+        } else {
+            delete obj.points;
+        }
+    }
+
+    // Non-destructive ring access for callers that only need the ring:
+    // never rewrites a non-mirror points ring.
+    ensurePolygonMirror(obj) {
+        const ring = this.polygonRing(obj);
+        if (!ring) return null;
+        if (!Array.isArray(obj.polygon)) {
+            obj.polygon = ring.map(q => [q[0], q[1]]);
+        }
+        return ring;
+    }
+
+    // Write an edited outer ring back without destroying a non-mirror
+    // points ring (vertex delete / insert).
+    setPolygonRing(obj, candidate, sourceRing) {
+        const wasMirror = this.ringsEqual(obj.points, obj.polygon);
+        const copy = () => candidate.map(q => [q[0], q[1]]);
+        if (sourceRing && sourceRing === obj.points && Array.isArray(obj.polygon) &&
+            !wasMirror) {
+            obj.points = copy();
+            return;
+        }
+        obj.polygon = copy();
+        if (wasMirror || !Array.isArray(obj.points)) obj.points = copy();
+    }
+
+    // Reselecting away from the add-hole target cancels the pending
+    // hole instead of leaving a dead add-hole state (or attaching the
+    // hole to the old target).
+    checkHoleTargetSelection() {
+        if (this.paintTool === 'add_hole' && this.holeTargetId &&
+            this.core.selectedObjectId !== this.holeTargetId) {
+            this.paintTool = null;
+            this.holePoints = [];
+            this.holeTargetId = null;
+            this.updatePaintToolUI();
+            this.toast('Add-hole cancelled: selection changed to another object.', 2500);
+            return false;
+        }
+        return true;
+    }
+
+    setPaintTool(tool) {
+        if (this.allowedTools && !this.allowedTools.includes('polygon')) return;
+        const next = (this.paintTool === tool) ? null : tool;
+        if (next === 'add_hole') {
+            const sel = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+            if (!sel || sel.type !== 'polygon' || !this.polygonRing(sel)) {
+                this.toast('Select a polygon annotation first to add an interior hole.', 2500);
+                return;
+            }
+            this.holeTargetId = sel.id;
+            this.holePoints = [];
+        }
+        this.paintTool = next;
+        if (next && this.tool !== 'polygon') {
+            // Switch shape tool without losing the paint mode just set
+            // (setTool clears paintTool).
+            const keep = this.paintTool;
+            const keepHole = this.holeTargetId;
+            this.setTool('polygon');
+            this.paintTool = keep;
+            this.holeTargetId = keepHole;
+        }
+        if (!next) {
+            this.holePoints = [];
+            this.holeTargetId = null;
+            this.isPainting = false;
+            this.brushStrokePoints = [];
+        }
+        this.updatePaintToolUI();
+        if (this.core.canvas) {
+            this.core.canvas.style.cursor =
+                (next === 'brush' || next === 'eraser') ? 'none' : 'crosshair';
+        }
+        if (next) {
+            const hints = {
+                brush: 'Brush: paint to create or grow a polygon (U toggles)',
+                eraser: 'Eraser: paint over a polygon to carve area / holes (Shift+U toggles)',
+                add_hole: 'Add Hole: click inside the selected polygon, Enter / right-click to close'
+            };
+            this.toast(hints[next] || '', 2400);
+        }
+        this.core.render();
+    }
+
+    updatePaintToolUI() {
+        $('#mixed-btn-brush').toggleClass('active btn-info text-white', this.paintTool === 'brush');
+        $('#mixed-btn-eraser').toggleClass('active btn-danger text-white', this.paintTool === 'eraser');
+        $('#mixed-btn-add-hole').toggleClass('active btn-warning text-dark', this.paintTool === 'add_hole');
+        $('#mixed-brush-size-controls').toggle(
+            this.paintTool === 'brush' || this.paintTool === 'eraser');
+    }
+
+    initPaintControls() {
+        const self = this;
+        if (!document.getElementById) return;
+        $(document).off('click.mixedPaint', '#mixed-btn-brush')
+            .on('click.mixedPaint', '#mixed-btn-brush', (e) => { e.stopPropagation(); self.setPaintTool('brush'); });
+        $(document).off('click.mixedPaint', '#mixed-btn-eraser')
+            .on('click.mixedPaint', '#mixed-btn-eraser', (e) => { e.stopPropagation(); self.setPaintTool('eraser'); });
+        $(document).off('click.mixedPaint', '#mixed-btn-add-hole')
+            .on('click.mixedPaint', '#mixed-btn-add-hole', (e) => { e.stopPropagation(); self.setPaintTool('add_hole'); });
+        $(document).off('input.mixedPaint', '#mixed-brush-size-slider')
+            .on('input.mixedPaint', '#mixed-brush-size-slider', function () {
+                self.brushRadius = parseInt($(this).val(), 10) || 15;
+                $('#mixed-brush-size-val').text(self.brushRadius + 'px');
+                self.core.render();
+            });
+        $(document).off('click.mixedPaint', '#btn-points-append')
+            .on('click.mixedPaint', '#btn-points-append', function (e) {
+                e.stopPropagation();
+                self.pointsAppendMode = !self.pointsAppendMode;
+                $(this).toggleClass('active btn-success text-white', self.pointsAppendMode);
+                self.toast(self.pointsAppendMode
+                    ? 'Append mode ON: clicks add to the selected POINTS group (Alt+click also appends)'
+                    : 'Append mode OFF: clicks buffer a new POINTS group', 2400);
+            });
+    }
+
+    closeHole() {
+        const engine = this.paintEngine();
+        if (!engine) return false;
+        if (!this.checkHoleTargetSelection()) { this.core.render(); return false; }
+        const target = (this.core.annotations.objects || [])
+            .find(o => o.id === (this.holeTargetId || this.core.selectedObjectId));
+        const prepared = (target && target.type === 'polygon')
+            ? this.preparePolygonForPaint(target) : null;
+        if (!target || target.type !== 'polygon' || !prepared) {
+            this.toast('Select a polygon annotation first to add an interior hole.', 2500);
+            return false;
+        }
+        engine.activeTool = 'add_hole';
+        engine.currentHolePoints = this.holePoints.map(p => [p[0], p[1]]);
+        engine.holeTargetId = target.id;
+        const before = (target.holes || []).length;
+        engine.closeHole();
+        const added = (target.holes || []).length > before;
+        this.restorePolygonAfterPaint(prepared, added);
+        if (added) {
+            this.holePoints = [];
+            this.holeTargetId = null;
+            this.paintTool = null;
+            this.updatePaintToolUI();
+            this.invalidateBBoxCache(target);
+            this.core.updateSidebarList();
+        }
+        this.core.render();
+        return added;
+    }
+
+    finishPaintStroke() {
+        const engine = this.paintEngine();
+        if (!engine) return false;
+        // Point the engine at each polygon's real ring without
+        // destroying non-mirror points rings; restore exactly when
+        // the stroke changed nothing (nothing unsaved may mutate).
+        const prepared = [];
+        (this.core.annotations.objects || []).forEach(o => {
+            if (o.type === 'polygon') {
+                const state = this.preparePolygonForPaint(o);
+                if (state) prepared.push(state);
+            }
+        });
+        engine.activeTool = this.paintTool;
+        engine.brushRadius = this.brushRadius;
+        engine.brushStrokePoints = this.brushStrokePoints.map(p => [p[0], p[1]]);
+        engine.paintTargetId = this.paintTargetId;
+        const changed = engine.finishBrushStroke();
+        prepared.forEach(state => this.restorePolygonAfterPaint(state, changed));
+        if (changed) {
+            this.core.saveAnnotations();
+            this.core.updateSidebarList();
+        }
+        return changed;
+    }
+
+    // Delete the vertex/point under the pointer (hovered handle).
+    // Polygon outer ring and hole rings are validated; a hole that
+    // would drop below 3 points is removed whole. Polyline keeps at
+    // least 2 points; a points group emptied this way is removed.
+    deleteHoveredVertex() {
+        const hov = this.hoveredHandle;
+        if (!hov) return false;
+        const obj = (this.core.annotations.objects || []).find(o => o.id === hov.id);
+        if (!obj) return false;
+        const key = String(hov.key || '');
+        let changed = false;
+        if (obj.type === 'polygon' && key.indexOf('hole_') === 0) {
+            const hole = (obj.holes || [])[hov.holeIndex];
+            if (!hole || hov.index < 0 || hov.index >= hole.length) return false;
+            if (hole.length <= 3) {
+                obj.holes.splice(hov.holeIndex, 1);
+                changed = true;
+            } else {
+                const candidate = hole.filter((_, i) => i !== hov.index);
+                const result = this.validateHoleRing(candidate, obj, hov.holeIndex);
+                if (!result.ok) {
+                    this.toast(`Vertex deletion rejected: ${result.reason}`, 3000);
+                    return true; // handled: do not fall through to object delete
+                }
+                obj.holes[hov.holeIndex] = result.points;
+                changed = true;
+            }
+        } else if (obj.type === 'polygon' && key.indexOf('vertex_') === 0) {
+            const ring = this.polygonRing(obj);
+            if (!ring || ring.length <= 3 || hov.index < 0 || hov.index >= ring.length) {
+                if (ring && ring.length <= 3) {
+                    this.toast('Polygon needs at least 3 points; delete the object instead.', 2600);
+                    return true;
+                }
+                return false;
+            }
+            const candidate = ring.filter((_, i) => i !== hov.index);
+            const result = this.validateOuterRing({
+                polygon: candidate, points: candidate, holes: obj.holes || []
+            });
+            if (!result.ok) {
+                this.toast(`Vertex deletion rejected: ${result.reason}`, 3000);
+                return true;
+            }
+            this.setPolygonRing(obj, candidate, ring);
+            changed = true;
+        } else if (obj.type === 'polyline' && key.indexOf('vertex_') === 0) {
+            if (!Array.isArray(obj.points) || hov.index < 0 || hov.index >= obj.points.length) return false;
+            if (obj.points.length <= 2) {
+                this.toast('Polyline needs at least 2 points; delete the object instead.', 2600);
+                return true;
+            }
+            obj.points.splice(hov.index, 1);
+            changed = true;
+        } else if (obj.type === 'points' && key.indexOf('point_') === 0) {
+            if (!Array.isArray(obj.points) || hov.index < 0 || hov.index >= obj.points.length) return false;
+            obj.points.splice(hov.index, 1);
+            obj.point_count = obj.points.length;
+            changed = true;
+            if (obj.points.length === 0) {
+                const idx = this.core.annotations.objects.findIndex(o => o.id === obj.id);
+                if (idx >= 0) this.core.annotations.objects.splice(idx, 1);
+                if (this.core.selectedObjectId === obj.id) this.core.selectedObjectId = null;
+            }
+        } else {
+            return false;
+        }
+        if (changed) {
+            const stillExists = (this.core.annotations.objects || []).some(o => o.id === obj.id);
+            this.core.selectedObjectId = stillExists ? obj.id : null;
+            if (stillExists) {
+                this.invalidateBBoxCache(obj);
+            }
+            this.hoveredHandle = null;
+            this.core.saveAnnotations();
+            this.core.updateSidebarList();
+            this.core.render();
+        }
+        return true;
+    }
+
+    // Double-click an edge midpoint of the selected polygon / polyline
+    // to insert a vertex there (hole edges included).
+    insertVertexAtMidpoint(pt) {
+        const obj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        if (!obj || (obj.type !== 'polygon' && obj.type !== 'polyline')) return false;
+        const radius = this.px(12);
+        let best = null;
+        const scan = (ring, holeIndex, closed) => {
+            const edges = closed ? ring.length : ring.length - 1;
+            for (let i = 0; i < edges; i++) {
+                const a = ring[i], b = ring[(i + 1) % ring.length];
+                const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+                const d = Math.hypot(pt.x - mid[0], pt.y - mid[1]);
+                if (d <= radius && (!best || d < best.d)) {
+                    best = { d, holeIndex, afterIndex: i, mid };
+                }
+            }
+        };
+        if (obj.type === 'polyline') {
+            if (!Array.isArray(obj.points) || obj.points.length < 2) return false;
+            scan(obj.points, -1, false);
+            if (!best) return false;
+            obj.points.splice(best.afterIndex + 1, 0, best.mid);
+        } else {
+            const ring = this.polygonRing(obj);
+            if (!ring) return false;
+            scan(ring, -1, true);
+            (obj.holes || []).forEach((hole, h) => {
+                if (hole && hole.length >= 3) scan(hole, h, true);
+            });
+            if (!best) return false;
+            if (best.holeIndex >= 0) {
+                const hole = obj.holes[best.holeIndex];
+                const candidate = hole.slice();
+                candidate.splice(best.afterIndex + 1, 0, best.mid);
+                const result = this.validateHoleRing(candidate, obj, best.holeIndex);
+                if (!result.ok) {
+                    this.toast(`Vertex insertion rejected: ${result.reason}`, 3000);
+                    return true;
+                }
+                obj.holes[best.holeIndex] = result.points;
+            } else {
+                const candidate = ring.slice();
+                candidate.splice(best.afterIndex + 1, 0, best.mid);
+                const result = this.validateOuterRing({
+                    polygon: candidate, points: candidate, holes: obj.holes || []
+                });
+                if (!result.ok) {
+                    this.toast(`Vertex insertion rejected: ${result.reason}`, 3000);
+                    return true;
+                }
+                this.setPolygonRing(obj, candidate, ring);
+            }
+        }
+        this.invalidateBBoxCache(obj);
+        this.core.saveAnnotations();
+        this.core.updateSidebarList();
+        this.core.render();
+        return true;
+    }
+
+    // Canonical ellipse fields, reading importer aliases
+    // (x/y/width/height/rotation_deg, top-level rotation).
+    ellipseMeta(obj) {
+        const el = (obj && obj.ellipse && typeof obj.ellipse === 'object')
+            ? obj.ellipse : {};
+        const num = (v, fallback) => {
+            const n = Number(v);
+            return (v !== null && v !== undefined && v !== '' &&
+                typeof v !== 'boolean' && Number.isFinite(n)) ? n : fallback;
+        };
+        return {
+            cx: num(el.cx !== undefined ? el.cx : el.x, 0),
+            cy: num(el.cy !== undefined ? el.cy : el.y, 0),
+            rx: Math.abs(num(el.rx !== undefined ? el.rx : el.width, 0)),
+            ry: Math.abs(num(el.ry !== undefined ? el.ry : el.height, 0)),
+            rotation: num(el.rotation !== undefined ? el.rotation
+                : (el.rotation_deg !== undefined ? el.rotation_deg : obj.rotation), 0)
+        };
+    }
+
+    // Write canonical ellipse values back to every alias present, so
+    // no stale alias can resurrect old geometry on export/reload.
+    syncEllipseAliases(obj) {
+        if (!obj || !obj.ellipse || typeof obj.ellipse !== 'object') return;
+        const meta = this.ellipseMeta(obj);
+        obj.ellipse.cx = meta.cx;
+        obj.ellipse.cy = meta.cy;
+        obj.ellipse.rx = meta.rx;
+        obj.ellipse.ry = meta.ry;
+        obj.ellipse.rotation = meta.rotation;
+        if ('x' in obj.ellipse) obj.ellipse.x = meta.cx;
+        if ('y' in obj.ellipse) obj.ellipse.y = meta.cy;
+        if ('width' in obj.ellipse) obj.ellipse.width = meta.rx;
+        if ('height' in obj.ellipse) obj.ellipse.height = meta.ry;
+        if ('rotation_deg' in obj.ellipse) obj.ellipse.rotation_deg = meta.rotation;
+        obj.rotation = meta.rotation;
+        if (Array.isArray(obj.points) && obj.points.length === 1) {
+            obj.points = [[meta.cx, meta.cy]];
+        }
+    }
+
+    // ---- Ellipse rotation ----
+    setSelectedEllipseRotation(angleDeg, commit = true) {
+        const obj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        if (!obj || obj.type !== 'ellipse' || !obj.ellipse) return;
+        if (commit && this.core.guardFrameReady &&
+            !this.core.guardFrameReady('rotate ellipse')) return;
+        const norm = ((angleDeg % 180) + 180) % 180;
+        const rounded = Math.round(norm * 10) / 10;
+        obj.ellipse = Object.assign({}, obj.ellipse, { rotation: rounded });
+        this.syncEllipseAliases(obj);
+        this.invalidateBBoxCache(obj);
+        this.syncControlsWithSelected();
+        if (commit) this.core.saveAnnotations();
+        this.core.render();
+    }
+
+    adjustSelectedEllipseRotation(deltaDeg) {
+        const obj = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        if (!obj || obj.type !== 'ellipse' || !obj.ellipse) return;
+        this.setSelectedEllipseRotation(this.ellipseMeta(obj).rotation + deltaDeg, true);
+    }
+
+    initEllipseControls() {
+        const self = this;
+        if (!document.getElementById || !document.getElementById('mixed-ellipse-tools-panel')) return;
+        $(document).off('input.mixedEllipse', '#ellipse-angle-slider')
+            .on('input.mixedEllipse', '#ellipse-angle-slider', function () {
+                const angle = parseFloat($(this).val());
+                $('#ellipse-selected-angle-badge').text('\u03b8 = ' + angle.toFixed(1) + '\u00b0');
+                self.setSelectedEllipseRotation(angle, false);
+            });
+        $(document).off('change.mixedEllipse', '#ellipse-angle-slider')
+            .on('change.mixedEllipse', '#ellipse-angle-slider', function () {
+                self.setSelectedEllipseRotation(parseFloat($(this).val()), true);
+            });
+        $(document).off('click.mixedEllipse', '#btn-ellipse-rot-minus')
+            .on('click.mixedEllipse', '#btn-ellipse-rot-minus', () => self.adjustSelectedEllipseRotation(-15));
+        $(document).off('click.mixedEllipse', '#btn-ellipse-rot-plus')
+            .on('click.mixedEllipse', '#btn-ellipse-rot-plus', () => self.adjustSelectedEllipseRotation(15));
+        $(document).off('click.mixedEllipse', '#btn-ellipse-straighten')
+            .on('click.mixedEllipse', '#btn-ellipse-straighten', () => self.setSelectedEllipseRotation(0, true));
+    }
+
+    // ---- Cuboid 3D metadata panel ----
+    // Alias-aware parsing mirroring annotation_model.py: center or
+    // location (array or {x,y,z}), dimensions/scale/size (array of
+    // 1-3 or {l,w,h} dict), rotation_y or Euler rotation alias.
+    parseCuboidCenter(raw) {
+        let vals = null;
+        if (Array.isArray(raw) && raw.length >= 3) vals = raw.slice(0, 3);
+        else if (raw && typeof raw === 'object' &&
+                 'x' in raw && 'y' in raw && 'z' in raw) {
+            vals = [raw.x, raw.y, raw.z];
+        }
+        if (!vals) return null;
+        const out = vals.map(v => (v === null || v === undefined || v === '' ||
+            typeof v === 'boolean') ? NaN : Number(v));
+        return out.every(Number.isFinite) ? out : null;
+    }
+
+    parseCuboidDims(raw) {
+        let vals = null;
+        if (Array.isArray(raw) && raw.length >= 1) {
+            vals = raw.slice(0, 3);
+            if (vals.length === 1) vals = [vals[0], vals[0], vals[0]];
+            else if (vals.length === 2) vals = [vals[0], vals[1], vals[1]];
+        } else if (raw && typeof raw === 'object') {
+            const pick = (keys) => {
+                for (const k of keys) if (k in raw) return raw[k];
+                return undefined;
+            };
+            vals = [pick(['l', 'length', 'x']), pick(['w', 'width', 'y']),
+                    pick(['h', 'height', 'z'])];
+            if (vals.some(v => v === undefined)) return null;
+        }
+        if (!vals) return null;
+        const out = vals.map(v => (v === null || v === undefined || v === '' ||
+            typeof v === 'boolean') ? NaN : Number(v));
+        return out.every(Number.isFinite) ? out : null;
+    }
+
+    cuboidMeta(obj) {
+        const c = (obj && obj.cuboid && typeof obj.cuboid === 'object')
+            ? obj.cuboid : {};
+        const center = this.parseCuboidCenter(
+            c.center !== undefined && c.center !== null ? c.center : c.location)
+            || [0, 0, 0];
+        let dimensions = null;
+        for (const key of ['dimensions', 'scale', 'size']) {
+            if (c[key] !== undefined && c[key] !== null) {
+                dimensions = this.parseCuboidDims(c[key]);
+                if (dimensions) break;
+            }
+        }
+        if (!dimensions) dimensions = [0, 0, 0];
+        let rotationY = (typeof c.rotation_y === 'number' &&
+            Number.isFinite(c.rotation_y)) ? c.rotation_y : null;
+        if (rotationY === null) {
+            if (Array.isArray(c.rotation) && c.rotation.length > 1 &&
+                Number.isFinite(Number(c.rotation[1]))) {
+                rotationY = Number(c.rotation[1]);
+            } else if (Array.isArray(c.rotation) && c.rotation.length === 1 &&
+                Number.isFinite(Number(c.rotation[0]))) {
+                rotationY = Number(c.rotation[0]);
+            } else if (typeof c.rotation === 'number' &&
+                Number.isFinite(c.rotation)) {
+                rotationY = c.rotation;
+            } else {
+                rotationY = 0;
+            }
+        }
+        return {
+            center: center,
+            dimensions: dimensions,
+            rotation_y: rotationY,
+            coordinate_system: c.coordinate_system || 'image'
+        };
+    }
+
+    // Only image-space cuboids have pixel center/dimensions. Camera /
+    // lidar / world cuboids carry metric 3D metadata that a 2D panel
+    // or drag must never reinterpret as pixels.
+    isImageCuboid(obj) {
+        const c = (obj && obj.cuboid) || {};
+        const system = String(c.coordinate_system || 'image').trim().toLowerCase();
+        return !system || system === 'image';
+    }
+
+    // Write canonical center/dimensions/yaw back to every alias
+    // present, preserving each alias's shape (array vs dict).
+    syncCuboidAliases(obj, meta) {
+        if (!obj.cuboid || typeof obj.cuboid !== 'object') obj.cuboid = {};
+        const c = obj.cuboid;
+        const writeCenter = (key) => {
+            const v = c[key];
+            if (v && typeof v === 'object' && !Array.isArray(v)) {
+                c[key] = Object.assign({}, v, {
+                    x: meta.center[0], y: meta.center[1], z: meta.center[2]
+                });
+            } else {
+                c[key] = meta.center.slice();
+            }
+        };
+        writeCenter('center');
+        if ('location' in c) writeCenter('location');
+        const writeDims = (key) => {
+            const v = c[key];
+            if (v && typeof v === 'object' && !Array.isArray(v)) {
+                const out = Object.assign({}, v);
+                const set = (keys, value) => {
+                    const present = keys.filter(k => k in out);
+                    (present.length ? present : [keys[0]])
+                        .forEach(k => { out[k] = value; });
+                };
+                set(['l', 'length', 'x'], meta.dimensions[0]);
+                set(['w', 'width', 'y'], meta.dimensions[1]);
+                set(['h', 'height', 'z'], meta.dimensions[2]);
+                c[key] = out;
+            } else {
+                c[key] = meta.dimensions.slice();
+            }
+        };
+        writeDims('dimensions');
+        if ('scale' in c) writeDims('scale');
+        if ('size' in c) writeDims('size');
+        c.rotation_y = meta.rotation_y;
+        if (Array.isArray(c.rotation)) {
+            c.rotation = c.rotation.slice();
+            if (c.rotation.length > 1) c.rotation[1] = meta.rotation_y;
+            else if (c.rotation.length === 1) c.rotation[0] = meta.rotation_y;
+            else c.rotation = [0, meta.rotation_y, 0];
+        } else if (typeof c.rotation === 'number') {
+            c.rotation = meta.rotation_y;
+        }
+        if (Array.isArray(obj.points)) {
+            c.points = obj.points;
+            if (Array.isArray(c.corners_2d)) c.corners_2d = obj.points;
+            if (Array.isArray(c.points2d)) c.points2d = obj.points;
+        }
+        if (!c.coordinate_system) c.coordinate_system = meta.coordinate_system || 'image';
+    }
+
+    // Apply panel edits (image-space only): center x/y translate the
+    // 8 corners, L/W scale them about the center; center z, H and
+    // yaw are metadata preserved as typed. Non-image cuboids are
+    // read-only here: returns false and changes nothing.
+    applyCuboidMeta(obj, meta) {
+        if (!obj || obj.type !== 'cuboid' || !Array.isArray(obj.points) ||
+            obj.points.length < 8) return false;
+        if (!this.isImageCuboid(obj)) return false;
+        const finite = meta && Array.isArray(meta.center) &&
+            Array.isArray(meta.dimensions) &&
+            meta.center.every(v => Number.isFinite(Number(v))) &&
+            meta.dimensions.every(v => Number.isFinite(Number(v)) && Number(v) > 0) &&
+            Number.isFinite(Number(meta.rotation_y));
+        if (!finite) return false;
+        const pts = obj.points;
+        const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+        const curCx = (Math.min(...xs) + Math.max(...xs)) / 2;
+        const curCy = (Math.min(...ys) + Math.max(...ys)) / 2;
+        const curW = Math.max(...xs) - Math.min(...xs);
+        const curH = Math.max(...ys) - Math.min(...ys);
+        if (!(curW > 0) || !(curH > 0)) return false;
+        const sx = meta.dimensions[0] / curW;
+        const sy = meta.dimensions[1] / curH;
+        obj.points = pts.map(p => [
+            Math.round(meta.center[0] + (p[0] - curCx) * sx),
+            Math.round(meta.center[1] + (p[1] - curCy) * sy)
+        ]);
+        this.syncCuboidAliases(obj, meta);
+        this.invalidateBBoxCache(obj);
+        return true;
+    }
+
+    initCuboidControls() {
+        const self = this;
+        if (!document.getElementById || !document.getElementById('mixed-cuboid-tools-panel')) return;
+        const readAndApply = async () => {
+            const obj = self.core.getSelectedObject ? self.core.getSelectedObject() : null;
+            if (!obj || obj.type !== 'cuboid') return;
+            const rollback = (message) => {
+                self.toast(message, 3500);
+                self.syncControlsWithSelected();
+                self.core.render();
+            };
+            if (!self.isImageCuboid(obj)) {
+                rollback('This cuboid uses a non-image coordinate system; its metric center/dimensions are read-only here and were not changed.');
+                return;
+            }
+            if (self.core.guardFrameReady &&
+                !self.core.guardFrameReady('edit cuboid metadata')) {
+                self.syncControlsWithSelected();
+                return;
+            }
+            const ids = ['#cuboid-center-x', '#cuboid-center-y', '#cuboid-center-z',
+                         '#cuboid-dim-l', '#cuboid-dim-w', '#cuboid-dim-h',
+                         '#cuboid-rotation-y'];
+            const values = ids.map(id => {
+                const raw = String($(id).val() === undefined ? '' : $(id).val()).trim();
+                return raw === '' ? NaN : Number(raw);
+            });
+            if (!values.every(Number.isFinite) ||
+                values.slice(3, 6).some(v => v <= 0)) {
+                rollback('Cuboid panel: enter finite numbers and dimensions above 0; nothing was changed.');
+                return;
+            }
+            const cur = self.cuboidMeta(obj);
+            const meta = {
+                center: values.slice(0, 3),
+                dimensions: values.slice(3, 6),
+                rotation_y: values[6],
+                coordinate_system: cur.coordinate_system
+            };
+            const snapshot = JSON.parse(JSON.stringify(obj));
+            const restore = () => {
+                Object.keys(obj).forEach(k => { if (!(k in snapshot)) delete obj[k]; });
+                Object.assign(obj, JSON.parse(JSON.stringify(snapshot)));
+                self.invalidateBBoxCache(obj);
+            };
+            if (!self.applyCuboidMeta(obj, meta)) {
+                restore();
+                rollback('Cuboid metadata could not be applied; the object was left unchanged.');
+                return;
+            }
+            let result = null;
+            try {
+                result = await self.core.saveAnnotations();
+            } catch (_e) {
+                result = { success: false };
+            }
+            if (result && (result.success === false || result.blocked)) {
+                restore();
+                rollback('Saving cuboid metadata failed; the edit was rolled back.');
+                self.core.updateSidebarList();
+                return;
+            }
+            self.core.updateSidebarList();
+            self.core.render();
+        };
+        $(document).off('change.mixedCuboid', '.cuboid-meta-input')
+            .on('change.mixedCuboid', '.cuboid-meta-input', readAndApply);
+    }
+
+    // ---- Frame tags / tag-object label (mixed) ----
+    initFrameTagControls() {
+        const self = this;
+        if (!document.getElementById || !document.getElementById('mixed-frame-tags-panel')) return;
+        $(document).off('click.mixedTags', '#btn-frame-tag-add')
+            .on('click.mixedTags', '#btn-frame-tag-add', () => {
+                const input = $('#frame-tag-input');
+                const name = String(input.val() || '').trim() || self.getSelectedClass();
+                if (!name) {
+                    self.toast('Type a tag name or select a class first.', 2400);
+                    return;
+                }
+                if (!self.core.guardFrameReady('edit frame tags')) return;
+                const tags = self.core.annotations.classifications =
+                    self.core.annotations.classifications || [];
+                if (!tags.includes(name)) tags.push(name);
+                input.val('');
+                self.core.saveAnnotations();
+                self.syncFrameTagPanel(true);
+                self.core.render();
+            });
+        $(document).off('click.mixedTags', '#btn-add-tag-object')
+            .on('click.mixedTags', '#btn-add-tag-object', () => {
+                const input = $('#frame-tag-input');
+                const name = String(input.val() || '').trim() || self.getSelectedClass();
+                if (!name) {
+                    self.toast('Type a tag name or select a class first.', 2400);
+                    return;
+                }
+                if (!self.core.guardFrameReady('add a tag object')) return;
+                // Pure tag: no geometry; selectable/editable via the
+                // Objects list and the attribute panel.
+                const obj = self.newObject('tag', name, {});
+                self.core.annotations.objects.push(obj);
+                self.core.selectedObjectId = obj.id;
+                input.val('');
+                self.core.saveAnnotations();
+                self.core.updateSidebarList();
+                self.syncFrameTagPanel(true);
+                self.core.render();
+                self.toast('Tag object [' + name + '] added; select it in Objects to edit attributes.', 2600);
+            });
+        $(document).off('click.mixedTags', '.frame-tag-remove')
+            .on('click.mixedTags', '.frame-tag-remove', function () {
+                const name = $(this).data('tag');
+                if (!self.core.guardFrameReady('edit frame tags')) return;
+                const tags = self.core.annotations.classifications || [];
+                const idx = tags.indexOf(name);
+                if (idx >= 0) tags.splice(idx, 1);
+                self.core.saveAnnotations();
+                self.syncFrameTagPanel(true);
+                self.core.render();
+            });
+        $(document).off('change.mixedTags', '#tag-object-label')
+            .on('change.mixedTags', '#tag-object-label', function () {
+                const obj = self.core.getSelectedObject ? self.core.getSelectedObject() : null;
+                const name = String($(this).val() || '').trim();
+                if (!obj || (obj.type !== 'tag' && obj.type !== 'mask') || !name) return;
+                if (!self.core.guardFrameReady('rename object')) return;
+                obj.label = name;
+                self.core.saveAnnotations();
+                self.core.updateSidebarList();
+                self.core.render();
+            });
+    }
+
+    syncFrameTagPanel(force = false) {
+        const panel = document.getElementById('mixed-frame-tags-panel');
+        if (!panel) return;
+        const tags = this.core.annotations.classifications || [];
+        const sel = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        const signature = JSON.stringify(tags) + '|' +
+            (sel && (sel.type === 'tag' || sel.type === 'mask') ? sel.id + ':' + sel.label : '');
+        if (!force && this._frameTagSignature === signature) return;
+        this._frameTagSignature = signature;
+        const list = $('#frame-tag-list').empty();
+        if (!tags.length) {
+            list.append($('<span class="small text-muted font-monospace"></span>')
+                .text('No frame tags on this frame.'));
+        }
+        tags.forEach(tag => {
+            const chip = $('<span class="badge badge-secondary font-monospace mr-1 mb-1"></span>')
+                .text(tag + ' ');
+            const x = $('<button type="button" class="btn btn-link btn-sm p-0 text-white frame-tag-remove" title="Remove tag">&times;</button>')
+                .attr('data-tag', tag);
+            chip.append(x);
+            list.append(chip);
+        });
+        const tagRow = $('#tag-object-row');
+        if (sel && (sel.type === 'tag' || sel.type === 'mask')) {
+            tagRow.show();
+            $('#tag-object-kind').text(sel.type.toUpperCase());
+            const input = $('#tag-object-label');
+            if (document.activeElement !== input[0]) input.val(sel.label || '');
+        } else {
+            tagRow.hide();
+        }
     }
 
     obbGeometryFromCorners(corners) {
@@ -169,6 +1018,7 @@ class MultiShapeAnnotator {
     }
 
     syncControlsWithSelected() {
+        this.checkHoleTargetSelection();
         const obj = this.core && this.core.getSelectedObject ? this.core.getSelectedObject() : null;
         const hasObb = Boolean(obj && obj.type === 'obb');
         if (document.getElementById('mixed-obb-tools-panel')) {
@@ -188,6 +1038,71 @@ class MultiShapeAnnotator {
                 $('#obb-method-info').text('Method: --');
             }
         }
+        // Ellipse rotation panel: visible for a selected ellipse (or
+        // always in the dedicated ellipse mode, disabled unselected).
+        const ellipsePanel = document.getElementById('mixed-ellipse-tools-panel');
+        if (ellipsePanel) {
+            const hasEllipse = Boolean(obj && obj.type === 'ellipse' && obj.ellipse);
+            const dedicated = this.allowedTools && this.allowedTools.includes('ellipse') &&
+                !this.allowedTools.includes('bbox');
+            ellipsePanel.style.display = (hasEllipse || dedicated) ? '' : 'none';
+            $('#ellipse-angle-slider').prop('disabled', !hasEllipse);
+            $('#mixed-ellipse-tools-panel button').prop('disabled', !hasEllipse);
+            const emeta = hasEllipse ? this.ellipseMeta(obj) : null;
+            const angle = emeta ? emeta.rotation : 0;
+            $('#ellipse-angle-slider').val(angle);
+            $('#ellipse-selected-angle-badge').text('\u03b8 = ' + angle.toFixed(1) + '\u00b0');
+            $('#ellipse-dims-info').text(emeta
+                ? `Rx: ${Math.round(emeta.rx)}px | Ry: ${Math.round(emeta.ry)}px`
+                : 'Rx: -- px | Ry: -- px');
+        }
+        // Cuboid 3D metadata panel, same visibility rule.
+        const cuboidPanel = document.getElementById('mixed-cuboid-tools-panel');
+        if (cuboidPanel) {
+            const hasCuboid = Boolean(obj && obj.type === 'cuboid');
+            const dedicated = this.allowedTools && this.allowedTools.includes('cuboid') &&
+                !this.allowedTools.includes('bbox');
+            cuboidPanel.style.display = (hasCuboid || dedicated) ? '' : 'none';
+            const imageCuboid = hasCuboid && this.isImageCuboid(obj);
+            $('.cuboid-meta-input').prop('disabled', !imageCuboid)
+                .prop('readOnly', hasCuboid && !imageCuboid);
+            const cuboidHint = document.getElementById('cuboid-panel-hint');
+            if (cuboidHint) {
+                cuboidHint.textContent = (hasCuboid && !imageCuboid)
+                    ? 'Non-image coordinate system: center/dimensions are metric 3D metadata, read-only here. 2D drags move only the projected corners and preserve them.'
+                    : 'Center x/y and L/W move the 8 corners; z, H and yaw are 3D metadata kept through 2D drags.';
+            }
+            if (hasCuboid) {
+                const meta = this.cuboidMeta(obj);
+                const setVal = (id, v) => {
+                    const el = $(id);
+                    if (document.activeElement !== el[0]) el.val(Math.round(v * 1000) / 1000);
+                };
+                setVal('#cuboid-center-x', meta.center[0]);
+                setVal('#cuboid-center-y', meta.center[1]);
+                setVal('#cuboid-center-z', meta.center[2]);
+                setVal('#cuboid-dim-l', meta.dimensions[0]);
+                setVal('#cuboid-dim-w', meta.dimensions[1]);
+                setVal('#cuboid-dim-h', meta.dimensions[2]);
+                setVal('#cuboid-rotation-y', meta.rotation_y);
+                $('#cuboid-coordinate-system').text(meta.coordinate_system);
+            }
+        }
+        // Paint controls: polygon tool or a selected polygon.
+        const paintPanel = document.getElementById('mixed-paint-tools-panel');
+        if (paintPanel) {
+            const showPaint = this.tool === 'polygon' || this.paintTool ||
+                Boolean(obj && obj.type === 'polygon');
+            paintPanel.style.display = showPaint ? '' : 'none';
+            this.updatePaintToolUI();
+        }
+        const pointsRow = document.getElementById('points-append-row');
+        if (pointsRow) {
+            const showAppend = this.tool === 'points' ||
+                Boolean(obj && obj.type === 'points');
+            pointsRow.style.display = showAppend ? '' : 'none';
+        }
+        this.syncFrameTagPanel();
         if (this.poseDelegate && document.getElementById('pose-object-list')) {
             this.poseDelegate.updateVisibilityButtonsUI();
             this.poseDelegate.updateSidebarList();
@@ -205,6 +1120,10 @@ class MultiShapeAnnotator {
         this.cancelCurrent();
         if (tool !== 'keypoint' && this.poseDelegate) {
             this.poseDelegate.cancelCurrent();
+        }
+        if (tool !== 'polygon') {
+            this.paintTool = null;
+            this.updatePaintToolUI();
         }
         this.tool = tool;
         $('.shape-tool-btn').removeClass('active btn-primary text-white').addClass('btn-outline-secondary');
@@ -272,6 +1191,9 @@ class MultiShapeAnnotator {
     }
 
     finishCurrent(force = false) {
+        if (this.paintTool === 'add_hole' && this.holePoints.length >= 3) {
+            return this.closeHole();
+        }
         // No selected class: never invent a ghost label; buffers stay
         // intact so selecting a class and finishing again still works.
         const cls = this.requireClass();
@@ -350,6 +1272,7 @@ class MultiShapeAnnotator {
         }
         this.startPoint = null;
         this.previewBox = null;
+        this.previewObb = null;
         this.previewEllipse = null;
         this.previewCuboid = null;
         this.core.render();
@@ -368,6 +1291,9 @@ class MultiShapeAnnotator {
     }
 
     cancelCurrent() {
+        if (this.poseDelegate && typeof this.poseDelegate.cancelCurrent === 'function') {
+            this.poseDelegate.cancelCurrent();
+        }
         // Cancel semantics: a drag in progress rolls back to its snapshot
         // (Esc / tool switch / frame switch all land here), so no
         // half-moved geometry is left behind unsaved.
@@ -383,6 +1309,15 @@ class MultiShapeAnnotator {
         this.polygonPoints = [];
         this.polylinePoints = [];
         this.pointsBuffer = [];
+        this.holePoints = [];
+        this.holeTargetId = null;
+        this.paintTargetId = null;
+        this.isPainting = false;
+        this.brushStrokePoints = [];
+        if (this.paintTool === 'add_hole') {
+            this.paintTool = null;
+            this.updatePaintToolUI();
+        }
         this.startPoint = null;
         this.previewBox = null;
         this.previewObb = null;
@@ -623,6 +1558,9 @@ class MultiShapeAnnotator {
                 }
             } else if (obj.type === 'obb' && obj.points && obj.points.length >= 4) {
                 if (this.pointInPolygon(pt, obj.points)) hit = obj;
+            } else if ((obj.type === 'mask' || obj.type === 'tag')) {
+                const bb = obj.bbox || (Array.isArray(obj.points) && obj.points.length ? (() => { const xs=obj.points.map(q=>q[0]), ys=obj.points.map(q=>q[1]); return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]; })() : null);
+                if (bb && pt.x >= bb[0] && pt.x <= bb[2] && pt.y >= bb[1] && pt.y <= bb[3]) hit = obj;
             } else if (obj.type === 'keypoint' && obj.keypoints && obj.keypoints.length) {
                 for (const k of obj.keypoints) {
                     if (Math.hypot(pt.x - k.x, pt.y - k.y) <= this.px(10)) { hit = obj; break; }
@@ -724,6 +1662,27 @@ class MultiShapeAnnotator {
                 const pos = at(lx, ly);
                 handles.push({ key, x: pos.x, y: pos.y, cursor });
             });
+            const rotPos = at(0, -(ry + this.px(24)));
+            handles.push({ key: 'rot', x: rotPos.x, y: rotPos.y, cursor: 'grab' });
+        } else if (obj.type === 'mask' || obj.type === 'tag') {
+            const bb = (Array.isArray(obj.bbox) && obj.bbox.length === 4)
+                ? obj.bbox : this.computeObjectBBox(obj);
+            if (!bb) return handles;
+            const minX = Math.min(bb[0], bb[2]);
+            const maxX = Math.max(bb[0], bb[2]);
+            const minY = Math.min(bb[1], bb[3]);
+            const maxY = Math.max(bb[1], bb[3]);
+            const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
+            handles.push(
+                { key: 'tl', x: minX, y: minY, cursor: 'nwse-resize' },
+                { key: 'tr', x: maxX, y: minY, cursor: 'nesw-resize' },
+                { key: 'br', x: maxX, y: maxY, cursor: 'nwse-resize' },
+                { key: 'bl', x: minX, y: maxY, cursor: 'nesw-resize' },
+                { key: 'tm', x: midX, y: minY, cursor: 'ns-resize' },
+                { key: 'bm', x: midX, y: maxY, cursor: 'ns-resize' },
+                { key: 'lm', x: minX, y: midY, cursor: 'ew-resize' },
+                { key: 'rm', x: maxX, y: midY, cursor: 'ew-resize' }
+            );
         } else if (obj.type === 'cuboid' && Array.isArray(obj.points) && obj.points.length >= 8) {
             obj.points.forEach((p, i) => {
                 handles.push({ key: `vertex_${i}`, index: i, x: p[0], y: p[1], cursor: 'crosshair' });
@@ -1030,16 +1989,107 @@ class MultiShapeAnnotator {
     onMouseDown(pt, e) {
         if (e.button === 1 || this.core.isSpacePressed) return;
         if (this.poseDelegate && (this.tool === 'keypoint'
-            || this.poseDelegate.isGkdtModeActive
-            || this.poseDelegate.isPlacingNewInstance
             || this.poseDelegate.isFreeformAdding
-            || (this.tool === 'select' && this.poseDelegate.hitTestKeypoint(pt, 10)))) {
+            || (this.tool === 'select' && (this.poseDelegate.isGkdtModeActive
+                || this.poseDelegate.isPlacingNewInstance
+                || this.poseDelegate.hitTestKeypoint(pt, 10))))) {
             this.poseDelegate.onMouseDown(pt, e);
             if (typeof this.core.updateSidebarList === 'function') this.core.updateSidebarList();
             return;
         }
-        if (e.detail === 2) { this.finishCurrent(true); return; }
         this.hoverPoint = pt;
+        // Paint tools own the click (no handle grab / selection drag).
+        if (this.paintTool === 'add_hole') {
+            if (!this.checkHoleTargetSelection()) { this.core.render(); return; }
+            const target = (this.core.annotations.objects || [])
+                .find(o => o.id === (this.holeTargetId || this.core.selectedObjectId));
+            if (!target || target.type !== 'polygon' || !this.polygonRing(target)) {
+                this.paintTool = null;
+                this.holePoints = [];
+                this.holeTargetId = null;
+                this.updatePaintToolUI();
+                this.toast('Add-hole cancelled: the target polygon is gone.', 2500);
+                return;
+            }
+            this.holeTargetId = target.id;
+            if (e.detail === 2) { this.closeHole(); return; }
+            if (this.holePoints.length >= 3) {
+                const first = this.holePoints[0];
+                if (Math.hypot(pt.x - first[0], pt.y - first[1]) <= this.px(12)) {
+                    this.closeHole();
+                    return;
+                }
+            }
+            this.holePoints.push([pt.x, pt.y]);
+            this.core.render();
+            return;
+        }
+        if (this.paintTool === 'brush' || this.paintTool === 'eraser') {
+            if (this.paintTool === 'eraser') {
+                // Topmost polygon under / near the eraser wins (same
+                // targeting as the dedicated segmentation eraser).
+                let targetObj = null;
+                const r = this.px(this.brushRadius);
+                for (const obj of this.sortedDescCached()) {
+                    if (obj.type !== 'polygon') continue;
+                    const ring = this.polygonRing(obj);
+                    if (!ring) continue;
+                    const inHole = (obj.holes || []).some(hole =>
+                        hole && hole.length >= 3 && this.pointInPolygon(pt, hole));
+                    if (this.pointInPolygon(pt, ring) && !inHole) { targetObj = obj; break; }
+                    const rings = [ring].concat((obj.holes || []).filter(h => h && h.length >= 3));
+                    let nearEdge = false;
+                    for (const ringPts of rings) {
+                        for (let k = 0; k < ringPts.length; k++) {
+                            if (this.distanceToSegment(pt, ringPts[k],
+                                    ringPts[(k + 1) % ringPts.length]) <= r) {
+                                nearEdge = true;
+                                break;
+                            }
+                        }
+                        if (nearEdge) break;
+                    }
+                    if (nearEdge) { targetObj = obj; break; }
+                }
+                if (!targetObj) return; // empty space: no-op
+                this.paintTargetId = targetObj.id;
+                this.core.selectedObjectId = targetObj.id;
+                this.core.updateSidebarList();
+            } else {
+                const sel = this.core.getSelectedObject();
+                const growTarget = (sel && sel.type === 'polygon' &&
+                    this.polygonRing(sel)) ? sel : null;
+                // Growing an existing polygon inherits its label; a
+                // class is only required to create a new polygon (the
+                // engine still refuses a non-touching stroke then).
+                if (!growTarget && !this.requireClass()) return;
+                this.paintTargetId = growTarget ? growTarget.id : null;
+            }
+            this.isPainting = true;
+            this.brushStrokePoints = [[pt.x, pt.y]];
+            if (this.core.canvas) this.core.canvas.style.cursor = 'none';
+            this.core.render();
+            return;
+        }
+        if (e.detail === 2) {
+            const drawingBuffer = this.polygonPoints.length ||
+                this.polylinePoints.length || this.pointsBuffer.length;
+            // A 1-point buffer is just the first click of this
+            // double-click: inserting a vertex discards it.
+            const singlePointBuffer = drawingBuffer === 1 &&
+                (this.polygonPoints.length === 1 || this.polylinePoints.length === 1);
+            if ((!drawingBuffer || singlePointBuffer) && this.insertVertexAtMidpoint(pt)) {
+                if (singlePointBuffer) {
+                    this.polygonPoints = [];
+                    this.polylinePoints = [];
+                }
+                this.drag = null;
+                this.core.render();
+                return;
+            }
+            this.finishCurrent(true);
+            return;
+        }
 
         // Handles: with a drawing tool only the selected object's handles
         // may grab the click (an unselected object's vertex must not hijack
@@ -1111,6 +2161,21 @@ class MultiShapeAnnotator {
             return;
         }
         if (this.tool === 'points') {
+            const sel = this.core.getSelectedObject();
+            if ((this.pointsAppendMode || e.altKey) && sel && sel.type === 'points') {
+                if (!Array.isArray(sel.points)) sel.points = [];
+                sel.points.push([Math.round(pt.x), Math.round(pt.y)]);
+                sel.point_count = sel.points.length;
+                this.invalidateBBoxCache(sel);
+                this.core.saveAnnotations();
+                this.core.updateSidebarList();
+                this.core.render();
+                return;
+            }
+            if ((this.pointsAppendMode || e.altKey) && !(sel && sel.type === 'points')) {
+                this.toast('Select a POINTS group first to append to it.', 2400);
+                return;
+            }
             this.pointsBuffer.push([pt.x, pt.y]);
             this.core.render();
             return;
@@ -1145,10 +2210,28 @@ class MultiShapeAnnotator {
         this.hoverPoint = pt;
         if (this.poseDelegate && (this.tool === 'keypoint'
             || this.poseDelegate.isDraggingPoint
-            || this.poseDelegate.isGkdtModeActive
-            || this.poseDelegate.isPlacingNewInstance
-            || this.poseDelegate.isFreeformAdding)) {
+            || this.poseDelegate.isFreeformAdding
+            || (this.tool === 'select' && (this.poseDelegate.isGkdtModeActive
+            || this.poseDelegate.isPlacingNewInstance)))) {
             this.poseDelegate.onMouseMove(pt, e);
+            return;
+        }
+        if (this.isPainting) {
+            this.brushStrokePoints.push([pt.x, pt.y]);
+            if (this.core.canvas) this.core.canvas.style.cursor = 'none';
+            this.core.render();
+            return;
+        }
+        if (this.paintTool === 'brush' || this.paintTool === 'eraser') {
+            this.hoveredObjectId = null;
+            this.hoveredHandle = null;
+            if (this.core.canvas) this.core.canvas.style.cursor = 'none';
+            this.core.render();
+            return;
+        }
+        if (this.paintTool === 'add_hole') {
+            if (this.core.canvas) this.core.canvas.style.cursor = 'crosshair';
+            this.core.render();
             return;
         }
         if (this.drag) {
@@ -1202,7 +2285,8 @@ class MultiShapeAnnotator {
             const found = this.findHandleAmong(pt, candidates);
             const hoverHandle = found ? found.handle : null;
             this.hoveredHandle = found
-                ? { id: found.owner.id, key: hoverHandle.key, index: hoverHandle.index }
+                ? { id: found.owner.id, key: hoverHandle.key, index: hoverHandle.index,
+                    holeIndex: hoverHandle.holeIndex }
                 : null;
             if (this.core.canvas) {
                 if (hoverHandle && hoverHandle.cursor) {
@@ -1217,7 +2301,8 @@ class MultiShapeAnnotator {
                 (prevHandle && this.hoveredHandle &&
                  (prevHandle.id !== this.hoveredHandle.id ||
                   prevHandle.key !== this.hoveredHandle.key ||
-                  prevHandle.index !== this.hoveredHandle.index));
+                  prevHandle.index !== this.hoveredHandle.index ||
+                  prevHandle.holeIndex !== this.hoveredHandle.holeIndex));
             if (prevObjectId !== this.hoveredObjectId || handleChanged) {
                 this.core.render();
             }
@@ -1253,6 +2338,14 @@ class MultiShapeAnnotator {
     onMouseUp(pt, e) {
         if (this.poseDelegate && (this.tool === 'keypoint' || this.poseDelegate.isDraggingPoint)) {
             this.poseDelegate.onMouseUp(pt, e);
+            return;
+        }
+        if (this.isPainting) {
+            this.isPainting = false;
+            this.finishPaintStroke();
+            this.brushStrokePoints = [];
+            this.paintTargetId = null;
+            this.core.render();
             return;
         }
         if (this.drag) {
@@ -1362,6 +2455,7 @@ class MultiShapeAnnotator {
                         points: pts,
                         center: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 0],
                         dimensions: [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 1],
+                        rotation_y: 0,
                         coordinate_system: 'image'
                     }
                 }));
@@ -1377,12 +2471,30 @@ class MultiShapeAnnotator {
     }
 
     onContextMenu(pt, e) {
-        if (this.poseDelegate && this.tool === 'keypoint') {
+        if (this.poseDelegate && (this.tool === 'keypoint' || this.poseDelegate.isFreeformAdding)) {
             this.poseDelegate.onContextMenu(pt, e);
+            return;
+        }
+        if (this.paintTool === 'add_hole') {
+            if (this.holePoints.length >= 3) this.closeHole();
             return;
         }
         if (this.polygonPoints.length || this.polylinePoints.length || this.pointsBuffer.length) {
             this.finishCurrent(true);
+            return;
+        }
+        // Right-click a hovered vertex/point deletes just that point
+        // (same validation as Delete). Refresh hover from the click
+        // point first: contextmenu may arrive without a mousemove.
+        const selObj = this.core.getSelectedObject();
+        const candidates = this.handleCandidates(selObj, this.collectBboxNear(pt));
+        const found = this.findHandleAmong(pt, candidates);
+        if (found) {
+            this.hoveredHandle = {
+                id: found.owner.id, key: found.handle.key,
+                index: found.handle.index, holeIndex: found.handle.holeIndex
+            };
+            this.deleteHoveredVertex();
         }
     }
 
@@ -1436,16 +2548,16 @@ class MultiShapeAnnotator {
                 : obj.points;
             if (ring && idx !== undefined && idx >= 0 && idx < ring.length) {
                 ring[idx] = [Math.round(pt.x), Math.round(pt.y)];
-                if (obj.type === 'polygon' && Array.isArray(obj.points) && Array.isArray(obj.polygon)) {
+                if (obj.type === 'polygon' && Array.isArray(obj.points) &&
+                    Array.isArray(obj.polygon) &&
+                    this.ringsEqual(snapshot.points, snapshot.polygon)) {
                     const mirror = ring === obj.points ? obj.polygon : obj.points;
                     if (mirror.length === ring.length) {
                         mirror[idx] = [Math.round(pt.x), Math.round(pt.y)];
-                    } else if (ring === obj.polygon) {
-                        obj.points = ring.map(q => [q[0], q[1]]);
-                    } else {
-                        obj.polygon = ring.map(q => [q[0], q[1]]);
                     }
                 }
+                // A longer/different points ring is data, not a mirror:
+                // dragging the real ring leaves it untouched.
             }
         } else if (obj.type === 'points' && Array.isArray(obj.points)) {
             const idx = handle.index;
@@ -1454,10 +2566,11 @@ class MultiShapeAnnotator {
             }
         } else if (obj.type === 'ellipse' && snapshot.ellipse) {
             const el = snapshot.ellipse;
-            const cx = +el.cx, cy = +el.cy;
-            let rx = +el.rx, ry = +el.ry;
+            const emeta = this.ellipseMeta(snapshot);
+            const cx = emeta.cx, cy = emeta.cy;
+            let rx = emeta.rx, ry = emeta.ry;
             // Project the pointer into the ellipse's rotated local frame.
-            const t = (+(el.rotation || 0)) * Math.PI / 180;
+            const t = (emeta.rotation || 0) * Math.PI / 180;
             const dx = pt.x - cx, dy = pt.y - cy;
             const lx = dx * Math.cos(t) + dy * Math.sin(t);
             const ly = -dx * Math.sin(t) + dy * Math.cos(t);
@@ -1473,11 +2586,60 @@ class MultiShapeAnnotator {
                 rx = Math.max(minRx, Math.abs(lx));
                 ry = Math.max(minRy, Math.abs(ly));
             }
-            obj.ellipse = Object.assign({}, el, {
-                rx: Math.max(0.5, Math.round(rx)),
-                ry: Math.max(0.5, Math.round(ry))
-            });
-            obj.points = [[cx, cy]];
+            if (key === 'rot') {
+                const angleDeg = Math.atan2(pt.y - cy, pt.x - cx) * 180 / Math.PI + 90;
+                const norm = Math.round((((angleDeg % 180) + 180) % 180) * 10) / 10;
+                obj.ellipse = Object.assign({}, el, { cx: cx, cy: cy, rx: rx, ry: ry, rotation: norm });
+                this.syncEllipseAliases(obj);
+                this.syncControlsWithSelected();
+            } else {
+                obj.ellipse = Object.assign({}, el, {
+                    cx: cx, cy: cy,
+                    rx: Math.max(0.5, Math.round(rx)),
+                    ry: Math.max(0.5, Math.round(ry)),
+                    rotation: emeta.rotation
+                });
+                this.syncEllipseAliases(obj);
+            }
+        } else if ((obj.type === 'mask' || obj.type === 'tag') &&
+                   ((Array.isArray(snapshot.bbox) && snapshot.bbox.length === 4) ||
+                    (Array.isArray(snapshot.points) && snapshot.points.length))) {
+            // Imported mask/tag: resize the bbox; any stored points
+            // scale affinely from the snapshot bbox so the geometry
+            // and the bbox never disagree.
+            const snapBb = (Array.isArray(snapshot.bbox) && snapshot.bbox.length === 4)
+                ? snapshot.bbox : this.computeObjectBBox(snapshot);
+            if (snapBb) {
+                let x1 = Math.min(snapBb[0], snapBb[2]), x2 = Math.max(snapBb[0], snapBb[2]);
+                let y1 = Math.min(snapBb[1], snapBb[3]), y2 = Math.max(snapBb[1], snapBb[3]);
+                const origW = Math.max(1, x2 - x1), origH = Math.max(1, y2 - y1);
+                if (key === 'tl') { x1 = pt.x; y1 = pt.y; }
+                else if (key === 'tr') { x2 = pt.x; y1 = pt.y; }
+                else if (key === 'br') { x2 = pt.x; y2 = pt.y; }
+                else if (key === 'bl') { x1 = pt.x; y2 = pt.y; }
+                else if (key === 'tm') { y1 = pt.y; }
+                else if (key === 'bm') { y2 = pt.y; }
+                else if (key === 'lm') { x1 = pt.x; }
+                else if (key === 'rm') { x2 = pt.x; }
+                const minW = Math.min(4, origW), minH = Math.min(4, origH);
+                if (key === 'tl' || key === 'bl' || key === 'lm') x1 = Math.min(x1, x2 - minW);
+                if (key === 'tr' || key === 'br' || key === 'rm') x2 = Math.max(x2, x1 + minW);
+                if (key === 'tl' || key === 'tr' || key === 'tm') y1 = Math.min(y1, y2 - minH);
+                if (key === 'bl' || key === 'br' || key === 'bm') y2 = Math.max(y2, y1 + minH);
+                const nx1 = Math.round(Math.min(x1, x2)), nx2 = Math.round(Math.max(x1, x2));
+                const ny1 = Math.round(Math.min(y1, y2)), ny2 = Math.round(Math.max(y1, y2));
+                obj.bbox = [nx1, ny1, nx2, ny2];
+                const scalePts = (pts) => (pts || []).map(q => [
+                    Math.round(nx1 + (q[0] - Math.min(snapBb[0], snapBb[2])) / origW * (nx2 - nx1)),
+                    Math.round(ny1 + (q[1] - Math.min(snapBb[1], snapBb[3])) / origH * (ny2 - ny1))
+                ]);
+                if (Array.isArray(snapshot.points) && snapshot.points.length) {
+                    obj.points = scalePts(snapshot.points);
+                }
+                if (Array.isArray(snapshot.polygon) && snapshot.polygon.length) {
+                    obj.polygon = scalePts(snapshot.polygon);
+                }
+            }
         } else if (obj.type === 'cuboid' && Array.isArray(snapshot.points) && snapshot.points.length >= 8) {
             const idx = handle.index;
             if (idx !== undefined && idx >= 0 && idx < 8) {
@@ -1523,11 +2685,34 @@ class MultiShapeAnnotator {
                         return [Math.round(snapshot.points[k - 4][0] + newDx), Math.round(snapshot.points[k - 4][1] - newDy)];
                     });
                 }
-                const xs = obj.points.map(p => p[0]), ys = obj.points.map(p => p[1]);
-                if (!obj.cuboid) obj.cuboid = {};
-                obj.cuboid.points = obj.points;
-                obj.cuboid.center = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2, 0];
-                obj.cuboid.dimensions = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 1];
+                if (!obj.cuboid || typeof obj.cuboid !== 'object') obj.cuboid = {};
+                if (this.isImageCuboid(snapshot)) {
+                    const xs = obj.points.map(p => p[0]), ys = obj.points.map(p => p[1]);
+                    // Preserve the 3D metadata a 2D drag cannot express:
+                    // center z, depth dimension and yaw survive resizing.
+                    const prevMeta = this.cuboidMeta(snapshot);
+                    this.syncCuboidAliases(obj, {
+                        center: [(Math.min(...xs) + Math.max(...xs)) / 2,
+                                 (Math.min(...ys) + Math.max(...ys)) / 2,
+                                 prevMeta.center[2]],
+                        dimensions: [Math.max(...xs) - Math.min(...xs),
+                                     Math.max(...ys) - Math.min(...ys),
+                                     prevMeta.dimensions[2] || 1],
+                        rotation_y: prevMeta.rotation_y,
+                        coordinate_system: prevMeta.coordinate_system
+                    });
+                } else {
+                    // Non-image cuboid: the drag moves only projected
+                    // corners. Metric center/dimensions/yaw and every
+                    // alias stay exactly as imported.
+                    obj.cuboid.points = obj.points;
+                    if (Array.isArray(obj.cuboid.corners_2d)) {
+                        obj.cuboid.corners_2d = obj.points;
+                    }
+                    if (Array.isArray(obj.cuboid.points2d)) {
+                        obj.cuboid.points2d = obj.points;
+                    }
+                }
             }
         } else if (obj.type === 'obb' && Array.isArray(snapshot.points) && snapshot.points.length >= 4) {
             const geom = this.obbGeometryFromCorners(snapshot.points);
@@ -1575,38 +2760,76 @@ class MultiShapeAnnotator {
                 Math.round(snapshot.bbox[3] + dy)
             ];
         } else if (obj.type === 'ellipse' && snapshot.ellipse) {
+            const emeta = this.ellipseMeta(snapshot);
             obj.ellipse = Object.assign({}, snapshot.ellipse, {
-                cx: Math.round(snapshot.ellipse.cx + dx),
-                cy: Math.round(snapshot.ellipse.cy + dy)
+                cx: Math.round(emeta.cx + dx),
+                cy: Math.round(emeta.cy + dy),
+                rx: emeta.rx, ry: emeta.ry, rotation: emeta.rotation
             });
-            if (snapshot.points) obj.points = snapshot.points.map(move);
+            if (Array.isArray(snapshot.points) && snapshot.points.length === 1) {
+                obj.points = [[obj.ellipse.cx, obj.ellipse.cy]];
+            } else if (snapshot.points) {
+                obj.points = snapshot.points.map(move);
+            }
+            this.syncEllipseAliases(obj);
         } else if (obj.type === 'cuboid' && snapshot.points) {
             obj.points = snapshot.points.map(move);
             if (snapshot.cuboid) {
                 obj.cuboid = JSON.parse(JSON.stringify(snapshot.cuboid));
-                if (Array.isArray(obj.cuboid.points)) obj.cuboid.points = obj.cuboid.points.map(move);
-                if (Array.isArray(obj.cuboid.center)) obj.cuboid.center = [Math.round(obj.cuboid.center[0] + dx), Math.round(obj.cuboid.center[1] + dy), obj.cuboid.center[2] || 0];
+                ['points', 'corners_2d', 'points2d'].forEach(k => {
+                    if (Array.isArray(obj.cuboid[k])) {
+                        obj.cuboid[k] = obj.cuboid[k].map(move);
+                    }
+                });
+                // Metric center is not pixels: non-image cuboids keep
+                // center/location exactly; only corners translate.
+                if (this.isImageCuboid(snapshot)) {
+                    const meta = this.cuboidMeta(snapshot);
+                    meta.center = [Math.round(meta.center[0] + dx),
+                                   Math.round(meta.center[1] + dy),
+                                   meta.center[2]];
+                    this.syncCuboidAliases(obj, meta);
+                }
             }
         } else if (snapshot.points || snapshot.polygon) {
-            if (obj.type === 'polygon' && this.polygonRing(snapshot)) {
-                // Translate the ring polygonRing() selects (the longer /
-                // real one) and sync the mirror to it. Translating both
-                // independently and then overwriting points with polygon
-                // would destroy a longer points ring.
-                const moved = this.polygonRing(snapshot).map(move);
-                obj.points = moved.map(q => [q[0], q[1]]);
-                obj.polygon = moved;
-            } else {
-                if (snapshot.points) obj.points = snapshot.points.map(move);
-                if (snapshot.polygon) obj.polygon = snapshot.polygon.map(move);
-            }
+            // Move each stored ring independently: a non-mirror points
+            // ring is separate data and must survive translation.
+            if (snapshot.points) obj.points = snapshot.points.map(move);
+            if (snapshot.polygon) obj.polygon = snapshot.polygon.map(move);
             if (Array.isArray(snapshot.holes)) {
                 obj.holes = snapshot.holes.map(hole =>
                     (hole || []).map(move));
             }
-            if (obj.type === 'obb' && obj.obb) obj.obb.corners = obj.points;
+            if (obj.type === 'obb' && obj.obb) {
+                obj.obb.corners = obj.points;
+                if (typeof snapshot.obb?.cx === 'number') obj.obb.cx = Math.round(snapshot.obb.cx + dx);
+                if (typeof snapshot.obb?.cy === 'number') obj.obb.cy = Math.round(snapshot.obb.cy + dy);
+            }
+            if (obj.type === 'keypoint' && Array.isArray(snapshot.keypoints)) {
+                obj.keypoints = snapshot.keypoints.map(k => Object.assign({}, k, { x: Math.round(k.x + dx), y: Math.round(k.y + dy) }));
+                if (Array.isArray(obj.keypoints) && obj.keypoints.length) {
+                    const xs = obj.keypoints.map(k => k.x), ys = obj.keypoints.map(k => k.y);
+                    obj.bbox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                }
+            }
         } else if (snapshot.keypoints) {
             obj.keypoints = snapshot.keypoints.map(k => Object.assign({}, k, { x: Math.round(k.x + dx), y: Math.round(k.y + dy) }));
+        }
+        // Stored bbox must follow the geometry for every type that
+        // carries one (mask/tag imports, polygon/points/ellipse
+        // mirrors): a stale bbox breaks hit-testing, export and the
+        // bboxes_text seed. Keypoint bbox is recomputed above from
+        // the moved keypoints; bbox-type already moved its bbox.
+        if (obj.type !== 'bbox' && obj.type !== 'keypoint' &&
+            Array.isArray(snapshot.bbox) && snapshot.bbox.length === 4) {
+            obj.bbox = [
+                Math.round(snapshot.bbox[0] + dx), Math.round(snapshot.bbox[1] + dy),
+                Math.round(snapshot.bbox[2] + dx), Math.round(snapshot.bbox[3] + dy)
+            ];
+        } else if ((obj.type === 'mask' || obj.type === 'tag') &&
+                   Array.isArray(obj.points) && obj.points.length) {
+            const xs = obj.points.map(q => q[0]), ys = obj.points.map(q => q[1]);
+            obj.bbox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
         }
     }
 
@@ -1820,6 +3043,31 @@ class MultiShapeAnnotator {
                 const ebb = this.objectBBox(obj);
                 labelAt = ebb ? [ebb[0], ebb[1]] : [+el.cx - +el.rx, +el.cy - +el.ry];
                 if (dragging) capsuleText = `${Math.round(+el.rx)}\u00d7${Math.round(+el.ry)} px`;
+                if (selected) {
+                    // Rotation knob above the minor axis (drag or R).
+                    const t = (+(el.rotation || 0)) * Math.PI / 180;
+                    const rotDist = Math.max(1, +el.ry) + this.px(24);
+                    const kx = +el.cx + rotDist * Math.sin(t);
+                    const ky = +el.cy - rotDist * Math.cos(t);
+                    ctx.save();
+                    ctx.setLineDash([]);
+                    ctx.strokeStyle = '#38BDF8';
+                    ctx.lineWidth = this.px(1.5);
+                    ctx.beginPath();
+                    ctx.moveTo(+el.cx, +el.cy);
+                    ctx.lineTo(kx, ky);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(kx, ky, this.px(dragging && this.drag.handle && this.drag.handle.key === 'rot' ? 8 : 6.5), 0, Math.PI * 2);
+                    ctx.fillStyle = '#FACC15';
+                    ctx.strokeStyle = '#09090B';
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.restore();
+                    if (dragging && this.drag.handle && this.drag.handle.key === 'rot') {
+                        capsuleText = `\u03b8=${(+el.rotation || 0).toFixed(1)}\u00b0`;
+                    }
+                }
                 if (selected) this.drawHandles(ctx, this.getObjectHandles(obj), obj);
             } else if (obj.type === 'cuboid' && obj.points && obj.points.length >= 8) {
                 const p = obj.points;
@@ -1931,8 +3179,27 @@ class MultiShapeAnnotator {
                     capsuleText = `\u03b8=${Number(angle).toFixed(1)}\u00b0`;
                 }
                 if (selected) this.drawHandles(ctx, this.getObjectHandles(obj), obj);
+            } else if ((obj.type === 'mask' || obj.type === 'tag')) {
+                const bb = obj.bbox || (Array.isArray(obj.points) && obj.points.length ? (() => { const xs=obj.points.map(q=>q[0]), ys=obj.points.map(q=>q[1]); return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]; })() : null);
+                if (Array.isArray(obj.points) && obj.points.length >= 3) {
+                    ctx.beginPath();
+                    ctx.moveTo(obj.points[0][0], obj.points[0][1]);
+                    for (let i = 1; i < obj.points.length; i++) ctx.lineTo(obj.points[i][0], obj.points[i][1]);
+                    ctx.closePath();
+                    ctx.fillStyle = this.core.colorWithAlpha(classColor,
+                        this.core.fillAlphaForState(state, 0.35));
+                    ctx.fill();
+                }
+                if (bb) {
+                    ctx.setLineDash([this.px(3), this.px(3)]);
+                    strokeFor(hoverExtra);
+                    ctx.strokeRect(bb[0], bb[1], Math.max(1, bb[2]-bb[0]), Math.max(1, bb[3]-bb[1]));
+                    ctx.setLineDash([]);
+                    labelAt = [bb[0], bb[1]];
+                }
+                if (selected) this.drawHandles(ctx, this.getObjectHandles(obj), obj);
             } else if (obj.type === 'keypoint' && obj.keypoints && obj.keypoints.length) {
-                if (this.poseDelegate) continue;
+                if (this.poseDelegate) { ctx.setLineDash([]); ctx.restore(); continue; }
                 obj.keypoints.forEach(k => {
                     const v = (k.v === undefined ? 2 : k.v);
                     ctx.save();
@@ -2094,6 +3361,67 @@ class MultiShapeAnnotator {
         };
         finishStroke(this.polygonPoints, true);
         finishStroke(this.polylinePoints, false);
+        if (this.holePoints.length) finishStroke(this.holePoints, true);
+        // Edge-midpoint markers on the selected polygon/polyline:
+        // double-click one to insert a vertex.
+        {
+            const sel = this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+            if (sel && (sel.type === 'polygon' || sel.type === 'polyline') && !this.paintTool) {
+                ctx.save();
+                ctx.setLineDash([]);
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+                const drawMidpoints = (ring, closed) => {
+                    const edges = closed ? ring.length : ring.length - 1;
+                    for (let i = 0; i < edges; i++) {
+                        const a = ring[i], b = ring[(i + 1) % ring.length];
+                        ctx.beginPath();
+                        ctx.arc((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, this.px(2.5), 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                };
+                if (sel.type === 'polyline' && Array.isArray(sel.points)) {
+                    drawMidpoints(sel.points, false);
+                } else if (sel.type === 'polygon') {
+                    const ring = this.polygonRing(sel);
+                    if (ring) drawMidpoints(ring, true);
+                    (sel.holes || []).forEach(hole => {
+                        if (hole && hole.length >= 3) drawMidpoints(hole, true);
+                    });
+                }
+                ctx.restore();
+            }
+        }
+        // Paint stroke + brush ring.
+        if (this.isPainting && this.brushStrokePoints.length) {
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = this.px(this.brushRadius * 2);
+            ctx.strokeStyle = this.paintTool === 'eraser'
+                ? 'rgba(239, 68, 68, 0.42)' : 'rgba(34, 197, 94, 0.42)';
+            ctx.beginPath();
+            ctx.moveTo(this.brushStrokePoints[0][0], this.brushStrokePoints[0][1]);
+            for (let i = 1; i < this.brushStrokePoints.length; i++) {
+                ctx.lineTo(this.brushStrokePoints[i][0], this.brushStrokePoints[i][1]);
+            }
+            ctx.stroke();
+            ctx.restore();
+        }
+        if ((this.paintTool === 'brush' || this.paintTool === 'eraser') && this.hoverPoint) {
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(this.hoverPoint.x, this.hoverPoint.y, this.px(this.brushRadius), 0, Math.PI * 2);
+            ctx.strokeStyle = this.paintTool === 'eraser' ? '#EF4444' : '#22C55E';
+            ctx.lineWidth = this.px(1.5);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(this.hoverPoint.x, this.hoverPoint.y, this.px(1.5), 0, Math.PI * 2);
+            ctx.fillStyle = ctx.strokeStyle;
+            ctx.fill();
+            ctx.restore();
+        }
         if (this.pointsBuffer.length) {
             ctx.save();
             ctx.setLineDash([]);
@@ -2180,8 +3508,12 @@ $(document).on('click', '.shape-tool-btn', function (e) {
 });
 $(document).on('click', '#btn-shape-finish', function (e) {
     e.preventDefault();
-    if (window.annotationCore && window.annotationCore.annotator && window.annotationCore.annotator.finishCurrent) {
-        window.annotationCore.annotator.finishCurrent(true);
+    const ann = window.annotationCore && window.annotationCore.annotator;
+    if (ann && ann.poseDelegate && typeof ann.isPoseToolActive === 'function' && ann.isPoseToolActive()
+        && typeof ann.poseDelegate.finishFreeformAdding === 'function' && ann.poseDelegate.isFreeformAdding) {
+        ann.poseDelegate.finishFreeformAdding();
+    } else if (ann && ann.finishCurrent) {
+        ann.finishCurrent(true);
     }
 });
 $(document).on('click', '#btn-shape-cancel', function (e) {

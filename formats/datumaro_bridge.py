@@ -23,6 +23,8 @@ from annotation_model import (
 )
 
 from .base import (
+    resolve_frame_image_path,
+    resolve_save_media,
     BaseFormatExporter,
     BaseImporter,
     ImportBundle,
@@ -35,10 +37,16 @@ from .base import (
     exif_orientation,
     exported_image_size,
     finite_float,
+    export_loss_example,
     finite_int,
+    flush_export_loss_warnings,
     guess_annotation_type,
     image_size,
     natural_key,
+    note_export_loss,
+    note_frame_metadata_loss,
+    note_object_metadata_loss,
+    parse_bool_option,
     space_delimited_label,
     warn_datumaro_image_format,
     warn_label_rename_collisions,
@@ -365,6 +373,86 @@ def _category_attributes(frames_data: Sequence[Dict[str, Any]],
     return attrs
 
 
+def _note_datumaro_degradation(exporter, format_name, obj,
+                               convert_rotated_to_polygon=False) -> None:
+    """Degradations of a successfully converted general-mode object.
+
+    Only called on the conversion path; whole-object drops are noted
+    by the caller, which knows whether the type is unsupported or the
+    geometry is empty/invalid.
+    """
+    example = export_loss_example(obj)
+    has_geometry = bool(
+        (obj.type == "bbox" and obj.bbox)
+        or (obj.type in ("polygon", "polyline", "points") and obj.points)
+        or (obj.type == "ellipse" and obj.ellipse)
+        or (obj.type == "keypoint" and obj.keypoints)
+        or (obj.type == "obb" and (
+            (obj.points and len(obj.points) >= 4)
+            or (isinstance(obj.obb, dict) and (
+                obj.obb.get("corners")
+                or all(k in obj.obb for k in ("cx", "cy", "w", "h"))))))
+        or (obj.type == "cuboid" and (
+            (obj.points and len(obj.points) >= 8)
+            or (obj.cuboid and cuboid_center(obj.cuboid) is not None))))
+    if not has_geometry:
+        return
+    if obj.type == "keypoint" and any(
+            isinstance(kp, dict) and (kp.get("name") or "v" in kp)
+            for kp in obj.keypoints or []):
+        note_export_loss(
+            exporter, format_name,
+            "degraded keypoint object to points; "
+            "keypoint names and visibility (v) dropped",
+            obj_type=obj.type, example=example)
+    if obj.holes:
+        note_export_loss(
+            exporter, format_name,
+            "joined polygon holes into the outer ring "
+            "via a keyhole seam (hole topology degraded)",
+            obj_type=obj.type, example=example)
+    if obj.rotation and obj.type not in ("ellipse", "obb"):
+        note_export_loss(exporter, format_name, "dropped rotation",
+                         obj_type=obj.type, example=example)
+    if obj.type == "polygon" and obj.points and len(obj.points) < 3:
+        note_export_loss(
+            exporter, format_name,
+            "exported object with insufficient points for its type",
+            obj_type=obj.type, example=example)
+    if obj.type == "cuboid" and obj.points and len(obj.points) > 8:
+        note_export_loss(
+            exporter, format_name,
+            "truncated cuboid points to the first 8 corners",
+            obj_type=obj.type, example=example)
+    if obj.type == "cuboid" and obj.points and len(obj.points) >= 8 \
+            and obj.cuboid and any(
+                obj.cuboid.get(k) is not None for k in
+                ("center", "location", "dimensions", "scale", "size",
+                 "rotation", "rotation_y")):
+        note_export_loss(
+            exporter, format_name,
+            "dropped 3D cuboid data (center/dimensions/rotation); "
+            "only projected points exported",
+            obj_type=obj.type, example=example)
+    if obj.type == "cuboid" and not (
+            obj.points and len(obj.points) >= 8) and obj.cuboid and (
+            obj.cuboid.get("rotation") is not None
+            or obj.cuboid.get("rotation_y") is not None):
+        note_export_loss(
+            exporter, format_name,
+            "dropped cuboid rotation (only center/dimensions exported)",
+            obj_type=obj.type, example=example)
+    if obj.type == "obb" and obj.points and len(obj.points) > 4:
+        note_export_loss(
+            exporter, format_name,
+            "truncated obb points to the first 4 corners",
+            obj_type=obj.type, example=example)
+    note_object_metadata_loss(
+        exporter, format_name, obj,
+        preserved=("attributes", "z_order", "occluded", "outside",
+                   "group", "track_id"))
+
+
 def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
                                   annotation_type: str = "detection",
                                   convert_rotated_to_polygon: bool = False,
@@ -389,6 +477,9 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
                                    format_name),
                   z_order=finite_int(obj.z_order or 0, 0, exporter,
                                      "z_order", format_name))
+    if exporter is not None:
+        _note_datumaro_degradation(exporter, format_name, obj,
+                                   convert_rotated_to_polygon)
     if obj.type == "bbox" and obj.bbox:
         x1, y1, x2, y2 = obj.bbox
         return Bbox(float(x1), float(y1), float(x2) - float(x1), float(y2) - float(y1), **common)
@@ -489,6 +580,13 @@ def annotation_object_to_datumaro(obj: AnnotationObject, label_id: int,
             w, h = len0, len1
             r = math.degrees(math.atan2(e0y, e0x))
         if convert_rotated_to_polygon:
+            if exporter is not None:
+                note_export_loss(
+                    exporter, format_name,
+                    "converted obb to a polygon "
+                    "(angle kept only as an attribute)",
+                    obj_type=obj.type,
+                    example=export_loss_example(obj))
             attrs["angle_deg"] = r
             attrs["rotation"] = r
             attrs["original_type"] = "obb"
@@ -519,7 +617,8 @@ class DatumaroExporter(BaseFormatExporter):
                  *, media: str = "images", description: str = "",
                  exporter_options: Optional[Dict[str, Any]] = None,
                  caption_mode: bool = False, mask_mode: bool = False,
-                 classification_mode: bool = False, require_val: bool = False):
+                 classification_mode: bool = False, require_val: bool = False,
+                 media_is_label: bool = False):
         self.key = key
         self.display_name = display_name
         self.datumaro_key = datumaro_key
@@ -530,12 +629,13 @@ class DatumaroExporter(BaseFormatExporter):
         self.mask_mode = mask_mode
         self.classification_mode = classification_mode
         self.require_val = require_val
+        self.media_is_label = media_is_label
 
     def export(self, export_dir: str, frames_data: List[Dict[str, Any]],
                class_list: List[str], **options) -> None:
+        self.last_warnings: List[str] = []
         _require_datumaro()
         os.makedirs(export_dir, exist_ok=True)
-        self.last_warnings: List[str] = []
         schemas = options.get("attribute_schemas") or {}
         cat = LabelCategories()
         attrs_by_class = _category_attributes(frames_data, class_list, schemas)
@@ -571,8 +671,8 @@ class DatumaroExporter(BaseFormatExporter):
             declared.update({"occluded", "outside", "track_id"})
             cat.add(exported, attributes=declared)
         annotation_type = options.get("annotation_type", "detection")
-        save_media = bool(options.get("save_media", True))
-        split = options.get("split", True)
+        save_media = resolve_save_media(options)
+        split = parse_bool_option(options.get("split"), True)
         from exporters.base import partition_dataset_frames
         eval_percent = float(options.get("eval_percent", 0) or 0)
         test_percent = float(options.get("test_percent", 0) or 0)
@@ -594,7 +694,7 @@ class DatumaroExporter(BaseFormatExporter):
         items = []
         real_media_count = 0
         missing_media_count = 0
-        skipped_invalid_objs = 0
+        skipped_no_size_count = 0
         # EXIF orientation must be baked into the exported pixels:
         # annotation coordinates are display-orientation, but Datumaro
         # reads/copies the stored pixels and reports the stored size,
@@ -640,8 +740,16 @@ class DatumaroExporter(BaseFormatExporter):
                     ann = AnnotationData.from_dict(ann)
                 if not isinstance(ann, AnnotationData):
                     ann = AnnotationData.empty()
-                ann.sanitize_non_finite()
-                image_path = _frame_image_path(frame)
+                dropped_non_finite = ann.sanitize_non_finite()
+                if dropped_non_finite:
+                    note_export_loss(
+                        self, self.datumaro_key,
+                        "dropped object with empty or invalid geometry "
+                        "(non-finite numeric values)",
+                        count=dropped_non_finite,
+                        example=export_loss_example(
+                            None, frame.get("frame_number")))
+                image_path = _frame_image_path(frame, save_media)
                 media_obj = None
                 if image_path and os.path.exists(image_path):
                     try:
@@ -654,26 +762,105 @@ class DatumaroExporter(BaseFormatExporter):
                     if save_media:
                         missing_media_count += 1
                         continue
-                    width = int(frame.get("width") or 640)
-                    height = int(frame.get("height") or 480)
-                    media_obj = Image.from_numpy(np.zeros((height, width, 3), dtype=np.uint8))
+                    # Labels-only: size the synthetic media from the
+                    # frame metadata / peeked source display size.
+                    # Never fabricate 640x480 -- that would write
+                    # wrong dimensions into every annotation file.
+                    # A frame with no known size is skipped and
+                    # counted for one aggregated warning instead.
+                    width, height = exported_image_size(
+                        frame,
+                        image_path if image_path
+                        and os.path.exists(image_path) else None)
+                    if width <= 0 or height <= 0:
+                        skipped_no_size_count += 1
+                        continue
+                    media_obj = Image.from_numpy(
+                        np.zeros((height, width, 3), dtype=np.uint8))
                 annotations = []
+                frame_number = frame.get("frame_number")
+                if not self.caption_mode and not effective_classification \
+                        and ann.classifications:
+                    note_export_loss(
+                        self, self.datumaro_key,
+                        "dropped frame classifications",
+                        example=export_loss_example(
+                            None, frame_number,
+                            "labels=" + ",".join(ann.classifications)))
+                note_frame_metadata_loss(
+                    self, self.datumaro_key, ann, frame_number,
+                    preserved=("classifications",))
                 if effective_classification:
                     labels = list(ann.classifications)
+                    objects = ann.sorted_objects()
                     if not labels:
-                        labels = [o.label for o in ann.sorted_objects() if o.label][:1]
+                        object_labels = [o.label for o in objects
+                                         if o.label]
+                        labels = object_labels[:1]
+                        # Distinct labels only: several objects of
+                        # the same class truncate nothing.
+                        if len(set(object_labels)) > 1:
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "truncated multiple object labels to "
+                                "the first label in classification mode",
+                                example=export_loss_example(
+                                    None, frame_number,
+                                    "labels=" + ",".join(object_labels)))
+                    elif len(set(labels)) > 1 and self.key not in (
+                            "coco_labels", "kaggle_image_csv"):
+                        # Single-label classification formats keep
+                        # only the first label; say so instead of
+                        # letting Datumaro drop or choke silently.
+                        note_export_loss(
+                            self, self.datumaro_key,
+                            "truncated multiple classification labels "
+                            "to the first label in classification mode",
+                            example=export_loss_example(
+                                None, frame_number,
+                                "labels=" + ",".join(labels)))
+                        labels = labels[:1]
+                    for obj in objects:
+                        note_export_loss(
+                            self, self.datumaro_key,
+                            "dropped object geometry in "
+                            "classification mode (only the frame "
+                            "label is exported)",
+                            obj_type=obj.type,
+                            example=export_loss_example(
+                                obj, frame_number))
                     for cls in labels:
                         if cls in label_index:
                             annotations.append(Label(label_index[cls]))
+                        else:
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "dropped classification label not in "
+                                "the class list",
+                                example=export_loss_example(
+                                    None, frame_number,
+                                    f"label={cls!r}"))
                 elif self.mask_mode:
                     import cv2
                     mask_width, mask_height = exported_image_size(
                         frame, image_path)
-                    mask = np.zeros((mask_height or media_obj.height or 480,
-                                     mask_width or media_obj.width or 640), dtype=np.uint8)
+                    mask_height = mask_height or media_obj.height
+                    mask_width = mask_width or media_obj.width
+                    if not mask_width or not mask_height:
+                        skipped_no_size_count += 1
+                        continue
+                    mask = np.zeros((mask_height, mask_width),
+                                    dtype=np.uint8)
                     for obj in ann.sorted_objects():
                         label_id = label_index.get(obj.label)
                         if label_id is None:
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "dropped object whose label is not "
+                                "in the class list",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
                             continue
                         layer = np.zeros_like(mask)
                         if obj.type == "polygon" and obj.points:
@@ -689,6 +876,48 @@ class DatumaroExporter(BaseFormatExporter):
                         elif obj.type == "cuboid" and obj.points and len(obj.points) >= 8:
                             pts = np.array(obj.points[:8], dtype=np.int32)
                             cv2.fillPoly(layer, [pts], 1)
+                        if not layer.any():
+                            supported = obj.type in (
+                                "polygon", "bbox", "ellipse", "cuboid")
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "dropped object with empty or invalid "
+                                "geometry (mask mode supports polygon/"
+                                "bbox/ellipse/cuboid with 8 points)"
+                                if supported else
+                                "dropped unsupported object type "
+                                "in mask mode",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
+                            continue
+                        if obj.type != "polygon":
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "rasterized object geometry to a mask",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
+                        if obj.holes:
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "joined polygon holes into the outer "
+                                "ring via a keyhole seam "
+                                "(hole topology degraded)",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
+                        if obj.rotation and obj.type != "ellipse":
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "dropped rotation",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
+                        note_object_metadata_loss(
+                            self, self.datumaro_key, obj,
+                            preserved=("attributes", "z_order"),
+                            frame_number=frame_number)
                         if layer.any():
                             mask[layer > 0] = 1
                             annotations.append(Mask(
@@ -703,6 +932,13 @@ class DatumaroExporter(BaseFormatExporter):
                     for obj in ann.sorted_objects():
                         label_id = label_index.get(obj.label)
                         if label_id is None:
+                            note_export_loss(
+                                self, self.datumaro_key,
+                                "dropped object whose label is not "
+                                "in the class list",
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
                             continue
                         dm_ann = annotation_object_to_datumaro(
                             obj, label_id, annotation_type,
@@ -712,7 +948,26 @@ class DatumaroExporter(BaseFormatExporter):
                         if dm_ann is not None:
                             annotations.append(dm_ann)
                         else:
-                            skipped_invalid_objs += 1
+                            supported = obj.type in (
+                                "bbox", "polygon", "polyline", "points",
+                                "ellipse", "obb", "cuboid", "keypoint")
+                            if obj.type in ("obb", "cuboid"):
+                                reason = (
+                                    "dropped object with empty or "
+                                    "invalid geometry "
+                                    "(incomplete/malformed "
+                                    f"{obj.type})")
+                            elif supported:
+                                reason = (
+                                    "dropped object with empty or "
+                                    "invalid geometry")
+                            else:
+                                reason = "dropped unsupported object type"
+                            note_export_loss(
+                                self, self.datumaro_key, reason,
+                                obj_type=obj.type,
+                                example=export_loss_example(
+                                    obj, frame_number))
                     if self.caption_mode:
                         for cls in ann.classifications:
                             annotations.append(Caption(cls))
@@ -733,10 +988,16 @@ class DatumaroExporter(BaseFormatExporter):
                 self.last_warnings.append(
                     f"Skipped {missing_media_count} frame(s) with missing image on disk during '{self.datumaro_key}' export."
                 )
-            if skipped_invalid_objs > 0:
+            if skipped_no_size_count > 0:
                 self.last_warnings.append(
-                    f"Skipped {skipped_invalid_objs} incomplete/invalid object(s) during '{self.datumaro_key}' export."
-                )
+                    f"Skipped {skipped_no_size_count} frame(s) with "
+                    f"unknown image size during '{self.datumaro_key}' "
+                    f"export; no dimensions were fabricated for them.")
+            if frames_data and not items:
+                raise ValueError(
+                    f"'{self.datumaro_key}' export produced no items: "
+                    f"every frame was skipped (missing media or "
+                    f"unknown image size).")
             if exif_failed:
                 self.last_warnings.append(
                     f"EXIF orientation could not be baked into "
@@ -744,6 +1005,13 @@ class DatumaroExporter(BaseFormatExporter):
                     f"'{self.datumaro_key}' export; the exported media "
                     f"may display rotated relative to the annotations "
                     f"and its declared size may be the stored size.")
+            if schemas:
+                note_export_loss(
+                    self, self.datumaro_key,
+                    "dropped metadata the format cannot represent",
+                    example="fields=attribute_schema_specs "
+                            "(only attribute names are declared)")
+            flush_export_loss_warnings(self, self.datumaro_key)
             dataset = Dataset.from_iterable(items, categories={AnnotationType.label: cat})
             export_opts = dict(self.exporter_options)
             export_opts.update(options.get("datumaro_options", {}) or {})
@@ -758,12 +1026,12 @@ class DatumaroExporter(BaseFormatExporter):
                 shutil.rmtree(exif_temp_dir, ignore_errors=True)
 
 
-def _frame_image_path(frame: Dict[str, Any]) -> Optional[str]:
-    if frame.get("image_path") and os.path.exists(frame["image_path"]):
-        return frame["image_path"]
-    try:
-        import file_storage
-        path = file_storage.ensure_frame_image(frame["video_uuid"], frame["frame_number"])
-        return path if os.path.exists(path) else None
-    except Exception:
-        return None
+def _frame_image_path(frame: Dict[str, Any],
+                      save_media: bool = True) -> Optional[str]:
+    # An explicit image_path always wins (even when missing on disk:
+    # silently substituting the GOP frame would export a different
+    # image than the caller named).  Without one, save_media=False
+    # peeks only, so no GOP frame is decoded into frames/ for a
+    # labels-only export; the caller sizes synthetic media from the
+    # frame metadata / peeked display size.
+    return resolve_frame_image_path(frame, save_media)
