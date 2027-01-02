@@ -1096,7 +1096,7 @@ def _frame_path(frame_info: Dict[str, Any]) -> Optional[str]:
         return frame_info["image_path"]
     try:
         import file_storage
-        return file_storage.get_frame_path(frame_info["video_uuid"], frame_info["frame_number"])
+        return file_storage.ensure_frame_image(frame_info["video_uuid"], frame_info["frame_number"])
     except Exception:
         return None
 

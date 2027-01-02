@@ -287,7 +287,7 @@ class MotExporter(BaseFormatExporter):
                 if not image_path:
                     try:
                         import file_storage
-                        image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                        image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                     except Exception:
                         image_path = None
                 if image_path and os.path.exists(image_path):
@@ -319,7 +319,7 @@ class MotExporter(BaseFormatExporter):
                 if not image_path:
                     try:
                         import file_storage
-                        image_path = file_storage.get_frame_path(
+                        image_path = file_storage.ensure_frame_image(
                             frame["video_uuid"],
                             int(frame.get("frame_number", 0)))
                     except Exception:

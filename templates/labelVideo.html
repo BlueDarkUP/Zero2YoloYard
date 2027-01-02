@@ -130,13 +130,14 @@
     }
     .ide-timeline {
         flex-shrink: 0;
-        height: var(--ide-timeline-h);
+        height: auto;
         min-height: var(--ide-timeline-h);
-        padding: 6px 16px 4px;
+        padding: 4px 16px;
         background-color: var(--bg-surface);
         border-top: 1px solid var(--border-color);
         z-index: var(--z-ide-timeline);
     }
+    #frame-slider { height: 16px; margin: 2px 0; }
     input[type=range].custom-range {
         -webkit-appearance: none;
         width: 100%;
@@ -728,7 +729,7 @@
                 <span class="shortcut-key">[[ / ]] PREV/NEXT KF</span>
                 <span class="shortcut-key">[1-9] {% if video_entity.annotation_type == 'classification' %}TAG &amp; NEXT{% elif video_entity.annotation_type == 'pose' %}SELECT CLASS (0/1/2 visibility on keypoint){% else %}SELECT CLASS{% endif %}</span>
                 <span class="shortcut-key">[H] CROSSHAIR</span>
-                <span class="shortcut-key">[SPACE+DRAG] PAN [WHEEL] ZOOM</span>
+                {% if video_entity.annotation_type != 'detection' %}<span class="shortcut-key">[SPACE+DRAG] PAN [WHEEL] ZOOM</span>{% endif %}
                 <span class="shortcut-key">[CTRL+SHIFT+Z] REDO</span>
                 <span class="shortcut-key">[ESC] CANCEL</span>
                 {% if video_entity.annotation_type == 'pose' %}
@@ -1147,9 +1148,11 @@
             const isEnabled = window.currentSettings && window.currentSettings.speedrun_auto_next !== false;
             const btn = $('#btn-toggle-speedrun');
             if (isEnabled) {
-                btn.removeClass('btn-outline-secondary').addClass('btn-warning text-dark font-weight-bold').html('<i class="bi bi-lightning-charge-fill"></i> SPEEDRUN: ON');
+                btn.removeClass('btn-outline-secondary').addClass('btn-warning font-weight-bold')
+                    .html('<i class="bi bi-lightning-charge-fill"></i> <span id="speedrun-status-text" class="toolbar-aux-label">SPEEDRUN: ON</span>');
             } else {
-                btn.removeClass('btn-warning text-dark font-weight-bold').addClass('btn-outline-secondary').html('<i class="bi bi-lightning font-weight-normal"></i> SPEEDRUN: OFF');
+                btn.removeClass('btn-warning font-weight-bold').addClass('btn-outline-secondary')
+                    .html('<i class="bi bi-lightning font-weight-normal"></i> <span id="speedrun-status-text" class="toolbar-aux-label">SPEEDRUN: OFF</span>');
             }
         }
 
@@ -1429,7 +1432,7 @@
                                 ${images.map(img => `
                                     <div class="cluster-img-item position-relative border border-secondary rounded overflow-hidden" style="width: 110px; height: 110px; cursor: pointer;" title="Frame #${img.frame_number}" data-frame="${img.frame_number}">
                                         <img src="${img.original_url}" alt="Frame ${img.frame_number}" style="width: 100%; height: 100%; object-fit: cover;">
-                                        <span class="position-absolute badge badge-dark font-monospace" style="bottom: 4px; left: 4px; opacity: 0.85;">#${img.frame_number}</span>
+                                        <span class="position-absolute badge font-monospace" style="bottom: 4px; left: 4px; background: var(--bg-surface); color: var(--text-main);">#${img.frame_number}</span>
                                         ${img.tags && img.tags.length ? `<span class="position-absolute badge badge-info font-monospace" style="top: 4px; right: 4px;">${window.escapeHtmlText ? escapeHtmlText(img.tags.join(',')) : img.tags.join(',')}</span>` : ''}
                                     </div>
                                 `).join('')}
@@ -3030,7 +3033,7 @@
             availableClasses.forEach(className => {
                 const color = stringToColor(className);
                 const count = classCounts[className] || 0;
-                const countHtml = count > 0 ? `<span class="class-count-badge text-primary" title="Count on this frame" style="box-shadow: 0 0 5px ${color}; border: 1px solid ${color};">${count}</span>` : '';
+                const countHtml = count > 0 ? `<span class="class-count-badge text-primary" title="Count on this frame" style="border-color: ${color};">${count}</span>` : '';
                 const isActive = className === activeClass ? "active" : "";
                 const key = getKeyForClass(className);
                 const keyBadge = key
@@ -3653,10 +3656,157 @@
             });
         }
 
-        function buildAnnotationObjectFromPrediction(pred, label) {
+        function computePredictionCentroid(pred) {
+            if (!pred) return null;
+            const poly = pred.polygon || (pred.bbox && pred.bbox.polygon) || null;
+            const box = Array.isArray(pred.box) && pred.box.length >= 4
+                ? pred.box
+                : (pred.bbox && pred.bbox.x1 !== undefined ? [pred.bbox.x1, pred.bbox.y1, pred.bbox.x2, pred.bbox.y2] : null);
+            let cx = null, cy = null;
+            if (Array.isArray(poly) && poly.length >= 3) {
+                let area = 0, ax = 0, ay = 0;
+                for (let i = 0; i < poly.length; i++) {
+                    const p0 = poly[i], p1 = poly[(i + 1) % poly.length];
+                    const cross = p0[0] * p1[1] - p1[0] * p0[1];
+                    area += cross;
+                    ax += (p0[0] + p1[0]) * cross;
+                    ay += (p0[1] + p1[1]) * cross;
+                }
+                if (Math.abs(area) > 1e-3) {
+                    cx = ax / (3 * area);
+                    cy = ay / (3 * area);
+                } else {
+                    let sx = 0, sy = 0;
+                    poly.forEach(p => { sx += p[0]; sy += p[1]; });
+                    cx = sx / poly.length;
+                    cy = sy / poly.length;
+                }
+            }
+            if ((cx === null || cy === null || !Number.isFinite(cx) || !Number.isFinite(cy)) && box) {
+                cx = (Number(box[0]) + Number(box[2])) / 2.0;
+                cy = (Number(box[1]) + Number(box[3])) / 2.0;
+            }
+            if (cx === null || cy === null || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+            return [Math.round(cx), Math.round(cy)];
+        }
+
+        function commitPredictionPoints(preds, label) {
+            if (!window.annotationCore || !Array.isArray(preds) || preds.length === 0) return null;
+            const pts = preds.map(computePredictionCentroid).filter(Boolean);
+            if (pts.length === 0) return null;
+            const sel = typeof window.annotationCore.getSelectedObject === 'function'
+                ? window.annotationCore.getSelectedObject() : null;
+            if (sel && sel.type === 'points' && (!label || sel.label === label)) {
+                if (!Array.isArray(sel.points)) sel.points = [];
+                pts.forEach(p => sel.points.push(p));
+                sel.point_count = sel.points.length;
+                syncAnnotationCoreAfterAdd(sel.id);
+                return { id: sel.id, count: pts.length, total: sel.points.length, appended: true };
+            }
+            const newId = 'points_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
+            window.annotationCore.annotations.objects.push({
+                id: newId,
+                type: 'points',
+                label: label || 'object',
+                points: pts,
+                point_count: pts.length,
+                z_order: (typeof window.annotationCore.nextZOrder === 'function')
+                    ? window.annotationCore.nextZOrder()
+                    : 0,
+                attributes: {},
+                occluded: false
+            });
+            syncAnnotationCoreAfterAdd(newId);
+            return { id: newId, count: pts.length, total: pts.length, appended: false };
+        }
+
+        function getEffectiveTargetType() {
             const annType = "{{ video_entity.annotation_type }}";
+            if (annType !== "mixed") return annType;
+            const annot = window.annotationCore && window.annotationCore.annotator;
+            const tool = annot ? annot.tool : "bbox";
+            if (tool === "bbox" || tool === "polygon" || tool === "obb" || tool === "points") return tool;
+            if (tool === "select" && window.annotationCore && typeof window.annotationCore.getSelectedObject === "function") {
+                const sel = window.annotationCore.getSelectedObject();
+                if (sel && (sel.type === "bbox" || sel.type === "polygon" || sel.type === "obb" || sel.type === "points")) return sel.type;
+            }
+            return "bbox";
+        }
+        window.getEffectiveTargetType = getEffectiveTargetType;
+
+        window.syncMixedAssistPanel = function(tool) {
+            if ("{{ video_entity.annotation_type }}" !== "mixed") return;
+            const aiWrap = document.getElementById("mixed-ai-tools-wrapper");
+            const badge = document.getElementById("mixed-ai-target-badge");
+            const bboxPanel = document.getElementById("mixed-bbox-assist-panel");
+            const polyPanel = document.getElementById("mixed-poly-assist-panel");
+            const obbPanel = document.getElementById("mixed-obb-tools-panel");
+            const pointsPanel = document.getElementById("mixed-points-assist-panel");
+            const posePanel = document.getElementById("mixed-pose-panel");
+            const trackWrap = document.getElementById("sam2-track-wrapper");
+            const otherHint = document.getElementById("mixed-other-assist-hint");
+            if (!aiWrap) return;
+
+            const activeTool = tool || (window.annotationCore && window.annotationCore.annotator ? window.annotationCore.annotator.tool : "bbox");
+            const selObj = (window.annotationCore && typeof window.annotationCore.getSelectedObject === "function")
+                ? window.annotationCore.getSelectedObject() : null;
+            const effectiveType = (activeTool === "select")
+                ? ((selObj && (selObj.type === "bbox" || selObj.type === "polygon" || selObj.type === "obb" || selObj.type === "points" || selObj.type === "keypoint")) ? selObj.type : "none")
+                : activeTool;
+
+            const isPoseMode = (effectiveType === "keypoint");
+            const isAiTool = (activeTool === "bbox" || activeTool === "polygon" || activeTool === "obb" || activeTool === "points"
+                || (activeTool === "select" && (effectiveType === "bbox" || effectiveType === "polygon" || effectiveType === "obb" || effectiveType === "points")));
+
+            if (!isAiTool && activeTool !== "select") {
+                if (window.isSamModeActive) $("#sam-toggle-btn").click();
+                if (window.isLamModeActive) $("#lam-toggle-btn").click();
+                if (window.isInteractiveMode) $("#interactive-mode-toggle").click();
+                if (window.isTrueLamModeActive) $("#sam3-true-lam-toggle").click();
+            }
+
+            aiWrap.style.display = isAiTool ? "" : "none";
+            if (trackWrap) {
+                trackWrap.style.display = (isAiTool && effectiveType !== "points") ? "" : "none";
+            }
+            if (badge && isAiTool) {
+                badge.textContent = effectiveType.toUpperCase();
+                badge.className = "badge font-monospace " + (
+                    effectiveType === "obb" ? "badge-warning"
+                    : effectiveType === "polygon" ? "badge-info"
+                    : effectiveType === "points" ? "badge-success"
+                    : "badge-primary"
+                );
+            }
+            if (bboxPanel) bboxPanel.style.display = (effectiveType === "bbox") ? "" : "none";
+            if (polyPanel) polyPanel.style.display = (effectiveType === "polygon") ? "" : "none";
+            if (obbPanel) obbPanel.style.display = (effectiveType === "obb") ? "" : "none";
+            if (pointsPanel) pointsPanel.style.display = (effectiveType === "points") ? "" : "none";
+            if (posePanel) posePanel.style.display = isPoseMode ? "" : "none";
+
+            const hints = {
+                polyline: "No AI model for Polyline. Click lane/edge vertices, then press Enter or right-click to finish. Switch to SELECT [V] to drag vertices.",
+                ellipse: "No AI model for Ellipse. Drag to fit an ellipse; edit rotation angle in the Attributes panel below.",
+                cuboid: "No AI model for 3D Cuboid. Drag the front face to create a cuboid; drag rear corners to tune depth or edit yaw in Attributes.",
+                select: "Select a BOX, POLY, OBB, POINTS, or POSE object to reveal its matching AI and editing tools. Use [V] to move/resize any shape."
+            };
+            if (otherHint) {
+                if (!isAiTool && !isPoseMode && hints[activeTool]) {
+                    otherHint.textContent = hints[activeTool];
+                    otherHint.style.display = "";
+                } else {
+                    otherHint.style.display = "none";
+                }
+            }
+        };
+
+        function buildAnnotationObjectFromPrediction(pred, label) {
+            const effectiveType = getEffectiveTargetType();
             const randSuffix = Math.random().toString(36).substr(2, 4);
-            if (annType === "obb") {
+            const zOrder = (window.annotationCore && typeof window.annotationCore.nextZOrder === 'function')
+                ? window.annotationCore.nextZOrder()
+                : 0;
+            if (effectiveType === "obb") {
                 let obbData = pred.obb && Array.isArray(pred.obb.corners) && pred.obb.corners.length >= 4
                     ? pred.obb
                     : null;
@@ -3681,7 +3831,38 @@
                     label: label,
                     points: corners,
                     angle_deg: obbData.angle_deg || 0.0,
-                    obb: obbData
+                    obb: obbData,
+                    z_order: zOrder
+                };
+            }
+            if (effectiveType === "points") {
+                const pt = computePredictionCentroid(pred);
+                const pts = pt ? [pt] : [[0, 0]];
+                return {
+                    id: 'points_' + Date.now() + '_' + randSuffix,
+                    type: 'points',
+                    label: label,
+                    points: pts,
+                    point_count: pts.length,
+                    z_order: zOrder,
+                    attributes: {},
+                    occluded: false
+                };
+            }
+            if ("{{ video_entity.annotation_type }}" === "mixed" && effectiveType === "bbox") {
+                let b = pred.box;
+                if ((!b || b.length < 4) && pred.polygon && pred.polygon.length >= 3) {
+                    const xs = pred.polygon.map(p => p[0]);
+                    const ys = pred.polygon.map(p => p[1]);
+                    b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                }
+                b = b || [0, 0, 0, 0];
+                return {
+                    id: 'bbox_' + Date.now() + '_' + randSuffix,
+                    type: 'bbox',
+                    label: label,
+                    bbox: [Math.round(b[0]), Math.round(b[1]), Math.round(b[2]), Math.round(b[3])],
+                    z_order: zOrder
                 };
             }
             let polyPoints = pred.polygon;
@@ -3694,20 +3875,24 @@
                 type: 'polygon',
                 label: label,
                 polygon: polyPoints,
-                holes: pred.holes || []
+                points: polyPoints.map(p => [p[0], p[1]]),
+                holes: pred.holes || [],
+                z_order: zOrder
             };
         }
 
         function syncAnnotationCoreAfterAdd(newObjId) {
             if (!window.annotationCore) return;
             if (newObjId) window.annotationCore.selectedObjectId = newObjId;
-            if (window.annotationCore.annotator) {
-                if (typeof window.annotationCore.annotator.syncControlsWithSelected === 'function') {
-                    window.annotationCore.annotator.syncControlsWithSelected();
-                }
-                if (typeof window.annotationCore.annotator.updateSidebarList === 'function') {
-                    window.annotationCore.annotator.updateSidebarList();
-                }
+            if (window.annotationCore.annotator
+                && typeof window.annotationCore.annotator.syncControlsWithSelected === 'function') {
+                window.annotationCore.annotator.syncControlsWithSelected();
+            }
+            if (typeof window.annotationCore.updateSidebarList === 'function') {
+                window.annotationCore.updateSidebarList();
+            } else if (window.annotationCore.annotator
+                && typeof window.annotationCore.annotator.updateSidebarList === 'function') {
+                window.annotationCore.annotator.updateSidebarList();
             }
             window.annotationCore.saveAnnotations();
             window.annotationCore.render();
@@ -3786,20 +3971,21 @@
                     return;
                 }
                 if (selectedLabel) {
-                    if ("{{ video_entity.annotation_type }}" !== "detection") {
-                        let polyPoints = bbox.polygon;
-                        if (!polyPoints || polyPoints.length < 3) {
-                            polyPoints = [[bbox.x1, bbox.y1], [bbox.x2, bbox.y1], [bbox.x2, bbox.y2], [bbox.x1, bbox.y2]];
-                        }
-                        window.annotationCore.annotations.objects.push({
-                            id: 'poly_' + Date.now(),
-                            type: 'polygon',
-                            label: selectedLabel,
-                            polygon: polyPoints,
-                            holes: bbox.holes || []
-                        });
-                        window.annotationCore.saveAnnotations();
-                        window.annotationCore.render();
+                    if (getEffectiveTargetType() === "points") {
+                        commitPredictionPoints([{
+                            polygon: bbox.polygon,
+                            holes: bbox.holes || [],
+                            box: [bbox.x1, bbox.y1, bbox.x2, bbox.y2]
+                        }], selectedLabel);
+                    } else if ("{{ video_entity.annotation_type }}" !== "detection") {
+                        const newObj = buildAnnotationObjectFromPrediction({
+                            polygon: bbox.polygon,
+                            holes: bbox.holes || [],
+                            obb: bbox.obb || null,
+                            box: [bbox.x1, bbox.y1, bbox.x2, bbox.y2]
+                        }, selectedLabel);
+                        window.annotationCore.annotations.objects.push(newObj);
+                        syncAnnotationCoreAfterAdd(newObj.id);
                     } else {
                         bboxes.push({ ...bbox, label: selectedLabel, id: self.crypto.randomUUID() });
                         saveStateToHistory(); selectedBboxIndex = bboxes.length - 1; renderBboxList(); renderClassList();
@@ -3984,7 +4170,9 @@
                 const imgX = Math.round(pos.x * scaleX);
                 const imgY = Math.round(pos.y * scaleY);
 
-                const isSeg = ("{{ video_entity.annotation_type }}" === "segmentation") && !isInteractiveMode;
+                const effectiveSamType = getEffectiveTargetType();
+                const isSeg = ("{{ video_entity.annotation_type }}" === "segmentation"
+                    || effectiveSamType === "polygon") && !isInteractiveMode;
                 const isNegRefine = isSeg && (e.button === 2 || (e.button === 0 && e.altKey));
                 const isPosRefine = isSeg && (e.button === 0 && e.shiftKey);
 
@@ -3996,10 +4184,18 @@
                     if (window.annotationCore.selectedObjectId) {
                         targetObj = objs.find(o => o.id === window.annotationCore.selectedObjectId && o.type === 'polygon');
                     }
-                    if (!targetObj && window.annotationCore.annotator && typeof window.annotationCore.annotator.isPointInPolygon === 'function') {
+                    const annotRef = window.annotationCore.annotator;
+                    const hitPoly = (poly) => {
+                        if (!annotRef) return false;
+                        if (typeof annotRef.isPointInPolygon === 'function') return annotRef.isPointInPolygon([imgX, imgY], poly);
+                        if (typeof annotRef.pointInPolygon === 'function') return annotRef.pointInPolygon({ x: imgX, y: imgY }, poly);
+                        return false;
+                    };
+                    if (!targetObj && annotRef && (typeof annotRef.isPointInPolygon === 'function' || typeof annotRef.pointInPolygon === 'function')) {
                         for (let i = objs.length - 1; i >= 0; i--) {
                             const o = objs[i];
-                            if (o.type === 'polygon' && o.polygon && o.polygon.length >= 3 && window.annotationCore.annotator.isPointInPolygon([imgX, imgY], o.polygon)) {
+                            const ring = (o.polygon && o.polygon.length >= 3) ? o.polygon : o.points;
+                            if (o.type === 'polygon' && ring && ring.length >= 3 && hitPoly(ring)) {
                                 targetObj = o;
                                 window.annotationCore.selectedObjectId = o.id;
                                 break;
@@ -4054,7 +4250,8 @@
                         video_uuid: videoUuid,
                         frame_number: samFrameNumber,
                         point: { x: imgX, y: imgY },
-                        points: promptList
+                        points: promptList,
+                        target_type: effectiveSamType
                     }),
                     success: function(res) {
                         if (parseInt(frameSlider.val()) !== samFrameNumber) {
@@ -4091,7 +4288,7 @@
                         const currentClass = (targetObj && targetObj.label) || activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
                         if (!currentClass) { window.sysAlert('Select class first.', 'error'); return; }
 
-                        if ("{{ video_entity.annotation_type }}" === "obb") {
+                        if (effectiveSamType === "obb") {
                             if (isInteractiveMode) {
                                 positiveExampleBboxes = [res.bbox];
                                 if (window.annotationCore) window.annotationCore.render();
@@ -4120,10 +4317,38 @@
                                     label: currentClass,
                                     points: corners,
                                     angle_deg: obbData.angle_deg || 0.0,
-                                    obb: obbData
+                                    obb: obbData,
+                                    z_order: (window.annotationCore && typeof window.annotationCore.nextZOrder === 'function')
+                                        ? window.annotationCore.nextZOrder()
+                                        : 0
                                 });
                                 syncAnnotationCoreAfterAdd(newObbId);
                                 showToast(`AI OBB Generated! (θ=${(obbData.angle_deg || 0).toFixed(1)}° via ${obbData.method_used || 'AI'})`, 3000);
+                            }
+                        } else if (effectiveSamType === "points") {
+                            if (isInteractiveMode) {
+                                positiveExampleBboxes = [res.bbox];
+                                if (window.annotationCore) window.annotationCore.render();
+                                showToast('Sample added. Scanning...', 2000);
+                                triggerFindSimilar();
+                            } else {
+                                const info = commitPredictionPoints([res], currentClass);
+                                if (info) showToast(info.appended ? `Point added to group (${info.total} pts)` : 'Counting point added!', 2000);
+                            }
+                        } else if ("{{ video_entity.annotation_type }}" === "mixed" && effectiveSamType === "bbox") {
+                            if (isInteractiveMode) {
+                                positiveExampleBboxes = [res.bbox];
+                                if (window.annotationCore) window.annotationCore.render();
+                                showToast('Sample added. Scanning...', 2000);
+                                triggerFindSimilar();
+                            } else {
+                                const newObj = buildAnnotationObjectFromPrediction({
+                                    box: [res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2],
+                                    polygon: res.polygon || (res.bbox ? res.bbox.polygon : null)
+                                }, currentClass);
+                                window.annotationCore.annotations.objects.push(newObj);
+                                syncAnnotationCoreAfterAdd(newObj.id);
+                                showToast('SAM BBox added!', 2000);
                             }
                         } else if ("{{ video_entity.annotation_type }}" !== "detection") {
                             if (isInteractiveMode) {
@@ -4153,12 +4378,14 @@
                                         type: 'polygon',
                                         label: currentClass,
                                         polygon: polyPoints,
+                                        points: polyPoints.map(p => [p[0], p[1]]),
                                         holes: polyHoles,
+                                        z_order: (window.annotationCore && typeof window.annotationCore.nextZOrder === 'function')
+                                            ? window.annotationCore.nextZOrder()
+                                            : 0,
                                         _samPrompts: promptList
                                     });
-                                    window.annotationCore.selectedObjectId = newPolyId;
-                                    window.annotationCore.saveAnnotations();
-                                    window.annotationCore.render();
+                                    syncAnnotationCoreAfterAdd(newPolyId);
                                     showToast(`SAM polygon added (${polyHoles.length} hole${polyHoles.length === 1 ? '' : 's'})! Alt/Right-Click: -Hole | Shift+Click: +Add`, 3000);
                                 }
                             }
@@ -4196,6 +4423,11 @@
                     const acc = suggestionBboxes.splice(clickedSugIndex, 1)[0];
                     window.suggestionBboxes = suggestionBboxes;
 
+                    if (getEffectiveTargetType() === "points") {
+                        const info = commitPredictionPoints([acc], acc.label);
+                        if (info) showToast(info.appended ? `Point added (${info.total} pts).` : 'Accepted counting point.', 2000);
+                        return;
+                    }
                     if ("{{ video_entity.annotation_type }}" !== "detection") {
                         const newObj = buildAnnotationObjectFromPrediction(acc, acc.label);
                         window.annotationCore.annotations.objects.push(newObj);
@@ -4216,7 +4448,7 @@
                     clearInteractiveSession();
                     return;
                 }
-                if (!activeClass) { window.sysAlert("Select a class to assign.", 'error'); return; }
+                if (!(activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null))) { window.sysAlert("Select a class to assign.", 'error'); return; }
                 const threshold = parseFloat($('#result-threshold').val());
                 const scaleX = frameImage.clientWidth / frameImage.naturalWidth, scaleY = frameImage.clientHeight / frameImage.naturalHeight;
                 let targetBoxIndex = -1;
@@ -4241,8 +4473,12 @@
                     if ("{{ video_entity.annotation_type }}" !== "detection"
                         && !coreReadyOrToast('accept a Smart Select result')) return;
 
-                    if ("{{ video_entity.annotation_type }}" !== "detection") {
-                        const newObj = buildAnnotationObjectFromPrediction(res, res.label || activeClass);
+                    const selectedPreviewClass = activeClass || (window.annotationCore ? window.annotationCore.selectedClass : null);
+                    if (getEffectiveTargetType() === "points") {
+                        const info = commitPredictionPoints([res], res.label || selectedPreviewClass);
+                        if (info) showToast(info.appended ? `Point added (${info.total} pts).` : 'Counting point added.', 2000);
+                    } else if ("{{ video_entity.annotation_type }}" !== "detection") {
+                        const newObj = buildAnnotationObjectFromPrediction(res, res.label || selectedPreviewClass);
                         window.annotationCore.annotations.objects.push(newObj);
                         syncAnnotationCoreAfterAdd(newObj.id);
                     } else {
@@ -4697,56 +4933,28 @@
                             if (!availableClasses.includes(safeClassName)) {
                                 addClass(safeClassName);
                             }
-                            if ("{{ video_entity.annotation_type }}" === "obb") {
+                            const effectiveTextType = getEffectiveTargetType();
+                            if (effectiveTextType === "points") {
+                                const info = commitPredictionPoints(res.results, safeClassName);
+                                if (info) showToast(`TrueLAM added ${info.count} counting point(s) (${info.total} total)!`, 3000);
+                            } else if (effectiveTextType === "obb") {
+                                let lastObjId = null;
                                 res.results.forEach(item => {
-                                    let obbData = item.obb;
-                                    let corners = obbData ? obbData.corners : null;
-                                    if (!corners || corners.length < 4) {
-                                        const b = item.box;
-                                        corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                                        obbData = {
-                                            corners: corners,
-                                            cx: (b[0] + b[2]) / 2.0,
-                                            cy: (b[1] + b[3]) / 2.0,
-                                            w: b[2] - b[0],
-                                            h: b[3] - b[1],
-                                            angle_deg: 0.0,
-                                            method_used: 'BOX_FALLBACK'
-                                        };
-                                    }
-                                    const newObbId = 'obb_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4);
-                                    window.annotationCore.annotations.objects.push({
-                                        id: newObbId,
-                                        type: 'obb',
-                                        label: safeClassName,
-                                        points: corners,
-                                        angle_deg: obbData.angle_deg || 0.0,
-                                        obb: obbData
-                                    });
+                                    const newObj = buildAnnotationObjectFromPrediction(item, safeClassName);
+                                    window.annotationCore.annotations.objects.push(newObj);
+                                    lastObjId = newObj.id;
                                 });
-                                window.annotationCore.saveAnnotations();
-                                if (window.annotationCore.annotator && window.annotationCore.annotator.updateSidebarList) {
-                                    window.annotationCore.annotator.updateSidebarList();
-                                }
-                                window.annotationCore.render();
+                                syncAnnotationCoreAfterAdd(lastObjId);
                                 showToast(`TrueLAM detected ${res.results.length} OBB instance(s)!`, 3000);
                             } else if ("{{ video_entity.annotation_type }}" !== "detection") {
+                                let lastObjId = null;
                                 res.results.forEach(item => {
-                                    let polyPoints = item.polygon;
-                                    if (!polyPoints || polyPoints.length < 3) {
-                                        const b = item.box;
-                                        polyPoints = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
-                                    }
-                                    window.annotationCore.annotations.objects.push({
-                                        id: 'poly_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
-                                        type: 'polygon',
-                                        label: safeClassName,
-                                        polygon: polyPoints,
-                                        holes: item.holes || []
-                                    });
+                                    const newObj = buildAnnotationObjectFromPrediction(item, safeClassName);
+                                    window.annotationCore.annotations.objects.push(newObj);
+                                    lastObjId = newObj.id;
                                 });
-                                window.annotationCore.saveAnnotations();
-                                window.annotationCore.render();
+                                syncAnnotationCoreAfterAdd(lastObjId);
+                                showToast(`TrueLAM detected ${res.results.length} ${effectiveTextType.toUpperCase()} instance(s)!`, 3000);
                             } else {
                                 res.results.forEach(item => {
                                     const b = item.box;
@@ -4795,10 +5003,13 @@
                         const xs = o.points.map(p => p[0]);
                         const ys = o.points.map(p => p[1]);
                         b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-                    } else if (o.type === 'polygon' && o.points) {
-                        const xs = o.points.map(p => p[0]);
-                        const ys = o.points.map(p => p[1]);
-                        b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                    } else if (o.type === 'polygon') {
+                        const poly = (o.polygon && o.polygon.length >= 3) ? o.polygon : o.points;
+                        if (poly && poly.length >= 3) {
+                            const xs = poly.map(p => p[0]);
+                            const ys = poly.map(p => p[1]);
+                            b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+                        }
                     } else if (o.bbox) {
                         b = o.bbox;
                     }
@@ -4807,6 +5018,10 @@
                     }
                 });
                 currentBboxes = lines.join("\n");
+                if (!currentBboxes.trim()) {
+                    window.sysAlert("Label at least one trackable object (box, polygon, or OBB) on this keyframe first.", 'error');
+                    return;
+                }
             }
 
             const startFrame = parseInt(frameSlider.val());
@@ -5226,6 +5441,28 @@
                 && !coreReadyOrToast('accept suggestions')) return;
             let acceptedCount = 0; const remainingSuggestions = [];
 
+            if (getEffectiveTargetType() === "points") {
+                const byLabel = new Map();
+                suggestionBboxes.forEach(sug => {
+                    if (sug.score >= threshold) {
+                        const lbl = sug.label || 'object';
+                        if (!byLabel.has(lbl)) byLabel.set(lbl, []);
+                        byLabel.get(lbl).push(sug);
+                        acceptedCount++;
+                    } else {
+                        remainingSuggestions.push(sug);
+                    }
+                });
+                if (acceptedCount > 0) {
+                    byLabel.forEach((items, lbl) => commitPredictionPoints(items, lbl));
+                    suggestionBboxes = remainingSuggestions;
+                    window.suggestionBboxes = suggestionBboxes;
+                    showToast(`Accepted ${acceptedCount} counting point(s).`, 2000);
+                } else {
+                    showToast('No suggestions visible.', 2000);
+                }
+                return;
+            }
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 let lastObjId = null;
                 suggestionBboxes.forEach(sug => {
@@ -5279,6 +5516,24 @@
             const threshold = parseFloat($('#result-threshold').val());
             let addedCount = 0; const remainingPreviews = [];
 
+            if (getEffectiveTargetType() === "points") {
+                const picked = [];
+                interactivePreviewBboxes.forEach(res => {
+                    if (res.score >= threshold) {
+                        picked.push(res);
+                        addedCount++;
+                    } else { remainingPreviews.push(res); }
+                });
+                if (addedCount > 0) {
+                    const info = commitPredictionPoints(picked, currentClass);
+                    interactivePreviewBboxes = remainingPreviews;
+                    showToast(info ? `${info.count} counting point(s) added (${info.total} total).` : `${addedCount} points added.`, 2000);
+                    clearInteractiveSession();
+                } else {
+                    showToast('No visible entities.', 2000);
+                }
+                return;
+            }
             if ("{{ video_entity.annotation_type }}" !== "detection") {
                 let lastObjId = null;
                 interactivePreviewBboxes.forEach(res => {
@@ -5577,6 +5832,7 @@
             } else if ("{{ video_entity.annotation_type }}" === "points") {
                 window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['points', 'select'], defaultTool: 'points' }));
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('points');
+                $('#sam2-track-wrapper').hide();
             } else if ("{{ video_entity.annotation_type }}" === "ellipse") {
                 window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore, { allowedTools: ['ellipse', 'select'], defaultTool: 'ellipse' }));
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('ellipse');
@@ -5586,6 +5842,7 @@
             } else if ("{{ video_entity.annotation_type }}" === "mixed") {
                 window.annotationCore.setAnnotator(new MultiShapeAnnotator(window.annotationCore));
                 if (window.MultiShapeAnnotator) window.annotationCore.annotator.setTool('bbox');
+                if (typeof window.syncMixedAssistPanel === 'function') window.syncMixedAssistPanel('bbox');
             }
 
             const initialImageUrl = document.getElementById('frame-image').src;
@@ -5695,9 +5952,9 @@
             }
         }, true);
 
-        $('#btn-simplify-selected-polygon').on('click', simplifySelectedPolygon);
-        $('#btn-convert-shape-seg').on('click', () => convertSelectedShape('bbox'));
-        $('#btn-convert-shape-det').on('click', () => convertSelectedShape('polygon'));
+        $('#btn-simplify-selected-polygon, #btn-mixed-simplify-poly').on('click', simplifySelectedPolygon);
+        $('#btn-convert-shape-seg, #btn-mixed-to-bbox').on('click', () => convertSelectedShape('bbox'));
+        $('#btn-convert-shape-det, #btn-mixed-to-polygon').on('click', () => convertSelectedShape('polygon'));
 
         // Global hotkeys for Keyframes [ / ], Crosshair H, and Quick Category 1-9
         window.addEventListener('keydown', function(e) {

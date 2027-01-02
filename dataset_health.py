@@ -275,7 +275,7 @@ def evaluate_dataset_health(dataset_uuid: str) -> Dict[str, Any]:
         sample_indices = rng.sample(range(len(all_frames)), sample_size)
         for s_idx in sample_indices:
             sf = all_frames[s_idx]
-            frame_path = file_storage.get_frame_path(sf['video_uuid'], sf['frame_number'])
+            frame_path = file_storage.ensure_frame_image(sf['video_uuid'], sf['frame_number'])
             try:
                 img = cv2.imread(frame_path)
                 if img is not None:

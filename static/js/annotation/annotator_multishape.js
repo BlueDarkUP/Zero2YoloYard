@@ -12,6 +12,7 @@ class MultiShapeAnnotator {
         this.pointsBuffer = [];
         this.startPoint = null;
         this.previewBox = null;
+        this.previewObb = null;
         this.previewEllipse = null;
         this.previewCuboid = null;
         this.drag = null;
@@ -22,25 +23,44 @@ class MultiShapeAnnotator {
         this._sortedCache = null;
         this._bboxNearCandidates = [];
         this._bboxNearCandidate = null;
+        this.poseDelegate = (!this.isDedicatedMode && core && core.annotationType === 'mixed' && typeof PoseAnnotator === 'function')
+            ? new PoseAnnotator(core, {
+                embedded: true,
+                isActive: () => this.isPoseToolActive(),
+                onObjectsChanged: () => {
+                    if (this.core && typeof this.core.updateSidebarList === 'function') {
+                        this.core.updateSidebarList();
+                    }
+                }
+            })
+            : null;
+        this.initObbControls();
 
         window.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
             if (window.__z2yCKeyPressed && String(e.key || '').toLowerCase() === 'c') return;
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
-            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const poseActive = this.isPoseToolActive();
+            if (!poseActive && e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
                 this.finishCurrent(true);
-            } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            } else if (!poseActive && e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 e.preventDefault();
                 this.cancelCurrent();
-            } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            } else if (!poseActive && (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
                 if (this.core.selectedObjectId) {
                     e.preventDefault();
                     this.deleteSelected();
                 }
+            } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                const sel = this.core && this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+                if (sel && sel.type === 'obb') {
+                    e.preventDefault();
+                    this.adjustSelectedObbAngle(e.shiftKey ? -15.0 : 15.0);
+                }
             } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-                const toolKeys = { b: 'bbox', p: 'polygon', l: 'polyline', c: 'points', e: 'ellipse', k: 'cuboid', v: 'select' };
+                const toolKeys = { b: 'bbox', p: 'polygon', o: 'obb', g: 'keypoint', l: 'polyline', c: 'points', e: 'ellipse', k: 'cuboid', v: 'select' };
                 const key = String(e.key || '').toLowerCase();
                 const targetTool = toolKeys[key];
                 if (targetTool) {
@@ -63,19 +83,141 @@ class MultiShapeAnnotator {
         if (typeof window.showToast === 'function') window.showToast(message, ms || 2500);
     }
 
+    get selectedKeypointIndex() {
+        return this.poseDelegate ? this.poseDelegate.selectedKeypointIndex : null;
+    }
+
+    isPoseToolActive() {
+        if (!this.poseDelegate) return false;
+        if (this.tool === 'keypoint') return true;
+        if (this.tool === 'select') {
+            const sel = this.core && typeof this.core.getSelectedObject === 'function' ? this.core.getSelectedObject() : null;
+            return Boolean(sel && sel.type === 'keypoint');
+        }
+        return false;
+    }
+
+    initObbControls() {
+        const self = this;
+        if (!document.getElementById('mixed-obb-tools-panel')) return;
+        $(document).off('input.mixedObb', '#obb-angle-slider').on('input.mixedObb', '#obb-angle-slider', function() {
+            const angle = parseFloat($(this).val());
+            $('#obb-selected-angle-badge').text('\u03b8 = ' + angle.toFixed(1) + '\u00b0');
+            self.setSelectedObbAngle(angle, false);
+        });
+        $(document).off('change.mixedObb', '#obb-angle-slider').on('change.mixedObb', '#obb-angle-slider', function() {
+            self.setSelectedObbAngle(parseFloat($(this).val()), true);
+        });
+        $(document).off('click.mixedObb', '#btn-obb-straighten').on('click.mixedObb', '#btn-obb-straighten', () => self.setSelectedObbAngle(0.0));
+        $(document).off('click.mixedObb', '#btn-obb-rot-90').on('click.mixedObb', '#btn-obb-rot-90', () => self.adjustSelectedObbAngle(90.0));
+        $(document).off('click.mixedObb', '#btn-obb-rot-minus-5').on('click.mixedObb', '#btn-obb-rot-minus-5', () => self.adjustSelectedObbAngle(-5.0));
+        $(document).off('click.mixedObb', '#btn-obb-rot-minus-1').on('click.mixedObb', '#btn-obb-rot-minus-1', () => self.adjustSelectedObbAngle(-1.0));
+        $(document).off('click.mixedObb', '#btn-obb-rot-plus-1').on('click.mixedObb', '#btn-obb-rot-plus-1', () => self.adjustSelectedObbAngle(1.0));
+        $(document).off('click.mixedObb', '#btn-obb-rot-plus-5').on('click.mixedObb', '#btn-obb-rot-plus-5', () => self.adjustSelectedObbAngle(5.0));
+    }
+
+    obbGeometryFromCorners(corners) {
+        if (!corners || corners.length < 4) return null;
+        const p0 = corners[0], p1 = corners[1], p2 = corners[2], p3 = corners[3];
+        const cx = (p0[0] + p1[0] + p2[0] + p3[0]) / 4.0;
+        const cy = (p0[1] + p1[1] + p2[1] + p3[1]) / 4.0;
+        const w = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        const h = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+        return { cx, cy, w, h };
+    }
+
+    buildObbCorners(cx, cy, w, h, angleDeg) {
+        const rad = (angleDeg * Math.PI) / 180.0;
+        const ux = Math.cos(rad), uy = Math.sin(rad);
+        const vx = -uy, vy = ux;
+        const hw = 0.5 * w, hh = 0.5 * h;
+        return [
+            [Math.round(cx - hw * ux - hh * vx), Math.round(cy - hw * uy - hh * vy)],
+            [Math.round(cx + hw * ux - hh * vx), Math.round(cy + hw * uy - hh * vy)],
+            [Math.round(cx + hw * ux + hh * vx), Math.round(cy + hw * uy + hh * vy)],
+            [Math.round(cx - hw * ux + hh * vx), Math.round(cy - hw * uy + hh * vy)]
+        ];
+    }
+
+    setSelectedObbAngle(angleDeg, commit = true) {
+        const obj = this.core && this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        if (!obj || obj.type !== 'obb') return;
+        const normAngle = ((angleDeg % 180.0) + 180.0) % 180.0;
+        obj.angle_deg = Math.round(normAngle * 10) / 10;
+        if (!obj.obb) obj.obb = {};
+        obj.obb.angle_deg = obj.angle_deg;
+        const geom = this.obbGeometryFromCorners(obj.points);
+        if (geom) {
+            obj.points = this.buildObbCorners(geom.cx, geom.cy, geom.w, geom.h, obj.angle_deg);
+            obj.obb.corners = obj.points;
+            obj.obb.cx = geom.cx;
+            obj.obb.cy = geom.cy;
+            obj.obb.w = geom.w;
+            obj.obb.h = geom.h;
+            this.invalidateBBoxCache(obj);
+        }
+        this.syncControlsWithSelected();
+        if (commit) this.core.saveAnnotations();
+        this.core.render();
+    }
+
+    adjustSelectedObbAngle(deltaDeg) {
+        const obj = this.core && this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        if (!obj || obj.type !== 'obb') return;
+        const cur = obj.angle_deg !== undefined ? obj.angle_deg : 0.0;
+        this.setSelectedObbAngle(cur + deltaDeg, true);
+    }
+
+    syncControlsWithSelected() {
+        const obj = this.core && this.core.getSelectedObject ? this.core.getSelectedObject() : null;
+        const hasObb = Boolean(obj && obj.type === 'obb');
+        if (document.getElementById('mixed-obb-tools-panel')) {
+            $('#obb-angle-slider').prop('disabled', !hasObb);
+            $('#mixed-obb-tools-panel button').prop('disabled', !hasObb);
+            if (hasObb) {
+                const angle = obj.angle_deg !== undefined ? obj.angle_deg : 0.0;
+                $('#obb-angle-slider').val(angle);
+                $('#obb-selected-angle-badge').text(`\u03b8 = ${angle.toFixed(1)}\u00b0`);
+                const geom = this.obbGeometryFromCorners(obj.points);
+                $('#obb-dims-info').text(geom ? `W: ${Math.round(geom.w)}px | H: ${Math.round(geom.h)}px` : 'W: -- px | H: -- px');
+                $('#obb-method-info').text(`Method: ${obj.obb && obj.obb.method_used ? obj.obb.method_used : 'OBB'}`);
+            } else {
+                $('#obb-angle-slider').val(0);
+                $('#obb-selected-angle-badge').text('\u03b8 = 0.0\u00b0');
+                $('#obb-dims-info').text('W: -- px | H: -- px');
+                $('#obb-method-info').text('Method: --');
+            }
+        }
+        if (this.poseDelegate && document.getElementById('pose-object-list')) {
+            this.poseDelegate.updateVisibilityButtonsUI();
+            this.poseDelegate.updateSidebarList();
+        }
+        if (typeof window.syncMixedAssistPanel === 'function') {
+            window.syncMixedAssistPanel(this.tool);
+        }
+    }
+
     setTool(tool) {
         if (!tool) return;
         if (this.allowedTools && !this.allowedTools.includes(tool)) {
             tool = this.allowedTools[0];
         }
         this.cancelCurrent();
+        if (tool !== 'keypoint' && this.poseDelegate) {
+            this.poseDelegate.cancelCurrent();
+        }
         this.tool = tool;
         $('.shape-tool-btn').removeClass('active btn-primary text-white').addClass('btn-outline-secondary');
         $(`.shape-tool-btn[data-tool="${tool}"]`).removeClass('btn-outline-secondary').addClass('active btn-primary text-white');
+        if (typeof window.syncMixedAssistPanel === 'function') {
+            window.syncMixedAssistPanel(tool);
+        }
         if (typeof window.showToast === 'function') {
             const hints = {
                 bbox: 'Drag to draw a bounding box',
                 polygon: 'Click vertices, then Enter / right-click to close',
+                obb: 'Drag to draw an oriented box; drag yellow knob or press R to rotate',
+                keypoint: 'Use Add Skeleton, GKDT Point-Click, or TrueLAM Pose; press 0/1/2 for keypoint visibility',
                 polyline: 'Click points, then Enter / right-click to finish',
                 points: 'Click to add counting points, Enter to finish the set',
                 ellipse: 'Drag to draw an ellipse',
@@ -243,6 +385,7 @@ class MultiShapeAnnotator {
         this.pointsBuffer = [];
         this.startPoint = null;
         this.previewBox = null;
+        this.previewObb = null;
         this.previewEllipse = null;
         this.previewCuboid = null;
         this.pendingObject = null;
@@ -255,6 +398,7 @@ class MultiShapeAnnotator {
         if (this.core && this.core.canvas) {
             this.core.canvas.style.cursor = this.tool === 'select' ? 'default' : 'crosshair';
         }
+        this.syncControlsWithSelected();
         if (this.core) this.core.render();
     }
 
@@ -584,7 +728,18 @@ class MultiShapeAnnotator {
             obj.points.forEach((p, i) => {
                 handles.push({ key: `vertex_${i}`, index: i, x: p[0], y: p[1], cursor: 'crosshair' });
             });
-        } else if (obj.type === 'obb' && Array.isArray(obj.points)) {
+        } else if (obj.type === 'obb' && Array.isArray(obj.points) && obj.points.length >= 4) {
+            const geom = this.obbGeometryFromCorners(obj.points);
+            if (geom) {
+                const rad = ((obj.angle_deg !== undefined ? obj.angle_deg : 0.0) * Math.PI) / 180.0;
+                const rotDist = 0.5 * geom.h + this.px(24.0);
+                handles.push({
+                    key: 'rot',
+                    x: geom.cx - rotDist * Math.sin(rad),
+                    y: geom.cy + rotDist * Math.cos(rad),
+                    cursor: 'grab'
+                });
+            }
             obj.points.forEach((p, i) => {
                 handles.push({ key: `vertex_${i}`, index: i, x: p[0], y: p[1], cursor: 'nwse-resize' });
             });
@@ -630,8 +785,21 @@ class MultiShapeAnnotator {
         if (obj.type === 'points' && Array.isArray(obj.points)) {
             return scanPoints(obj.points, 'point_', 'move');
         }
-        if ((obj.type === 'cuboid' || obj.type === 'obb') && Array.isArray(obj.points)) {
-            return scanPoints(obj.points, 'vertex_', obj.type === 'obb' ? 'nwse-resize' : 'crosshair');
+        if (obj.type === 'obb' && Array.isArray(obj.points) && obj.points.length >= 4) {
+            const geom = this.obbGeometryFromCorners(obj.points);
+            if (geom) {
+                const rad = ((obj.angle_deg !== undefined ? obj.angle_deg : 0.0) * Math.PI) / 180.0;
+                const rotDist = 0.5 * geom.h + this.px(24.0);
+                const rx = geom.cx - rotDist * Math.sin(rad);
+                const ry = geom.cy + rotDist * Math.cos(rad);
+                if ((pt.x - rx) ** 2 + (pt.y - ry) ** 2 <= r2) {
+                    return { key: 'rot', x: rx, y: ry, cursor: 'grab' };
+                }
+            }
+            return scanPoints(obj.points, 'vertex_', 'nwse-resize');
+        }
+        if (obj.type === 'cuboid' && Array.isArray(obj.points)) {
+            return scanPoints(obj.points, 'vertex_', 'crosshair');
         }
         const handles = this.getObjectHandles(obj);
         let best = null, bestD2 = r2;
@@ -861,6 +1029,15 @@ class MultiShapeAnnotator {
 
     onMouseDown(pt, e) {
         if (e.button === 1 || this.core.isSpacePressed) return;
+        if (this.poseDelegate && (this.tool === 'keypoint'
+            || this.poseDelegate.isGkdtModeActive
+            || this.poseDelegate.isPlacingNewInstance
+            || this.poseDelegate.isFreeformAdding
+            || (this.tool === 'select' && this.poseDelegate.hitTestKeypoint(pt, 10)))) {
+            this.poseDelegate.onMouseDown(pt, e);
+            if (typeof this.core.updateSidebarList === 'function') this.core.updateSidebarList();
+            return;
+        }
         if (e.detail === 2) { this.finishCurrent(true); return; }
         this.hoverPoint = pt;
 
@@ -942,6 +1119,8 @@ class MultiShapeAnnotator {
         this.startPoint = { x: pt.x, y: pt.y };
         if (this.tool === 'bbox') {
             this.previewBox = [pt.x, pt.y, pt.x, pt.y];
+        } else if (this.tool === 'obb') {
+            this.previewObb = [pt.x, pt.y, pt.x, pt.y];
         } else if (this.tool === 'ellipse') {
             this.previewEllipse = { cx: pt.x, cy: pt.y, rx: 0, ry: 0 };
         } else if (this.tool === 'cuboid') {
@@ -964,6 +1143,14 @@ class MultiShapeAnnotator {
 
     onMouseMove(pt, e) {
         this.hoverPoint = pt;
+        if (this.poseDelegate && (this.tool === 'keypoint'
+            || this.poseDelegate.isDraggingPoint
+            || this.poseDelegate.isGkdtModeActive
+            || this.poseDelegate.isPlacingNewInstance
+            || this.poseDelegate.isFreeformAdding)) {
+            this.poseDelegate.onMouseMove(pt, e);
+            return;
+        }
         if (this.drag) {
             const dx = pt.x - this.drag.start.x;
             const dy = pt.y - this.drag.start.y;
@@ -1049,6 +1236,11 @@ class MultiShapeAnnotator {
                 Math.min(this.startPoint.x, pt.x), Math.min(this.startPoint.y, pt.y),
                 Math.max(this.startPoint.x, pt.x), Math.max(this.startPoint.y, pt.y)
             ];
+        } else if (this.tool === 'obb') {
+            this.previewObb = [
+                Math.min(this.startPoint.x, pt.x), Math.min(this.startPoint.y, pt.y),
+                Math.max(this.startPoint.x, pt.x), Math.max(this.startPoint.y, pt.y)
+            ];
         } else if (this.tool === 'ellipse') {
             const cx = (this.startPoint.x + pt.x) / 2, cy = (this.startPoint.y + pt.y) / 2;
             this.previewEllipse = { cx: cx, cy: cy, rx: Math.abs(pt.x - this.startPoint.x) / 2, ry: Math.abs(pt.y - this.startPoint.y) / 2, rotation: 0 };
@@ -1059,6 +1251,10 @@ class MultiShapeAnnotator {
     }
 
     onMouseUp(pt, e) {
+        if (this.poseDelegate && (this.tool === 'keypoint' || this.poseDelegate.isDraggingPoint)) {
+            this.poseDelegate.onMouseUp(pt, e);
+            return;
+        }
         if (this.drag) {
             const drag = this.drag;
             this.drag = null;
@@ -1128,6 +1324,24 @@ class MultiShapeAnnotator {
             if (!degenerate(x2 - x1, y2 - y1, 'Bounding box', 4)) {
                 this.commit(this.newObject('bbox', cls, { bbox: [x1, y1, x2, y2] }));
             }
+        } else if (this.tool === 'obb' && this.previewObb) {
+            const [x1, y1, x2, y2] = this.previewObb;
+            if (!degenerate(x2 - x1, y2 - y1, 'OBB', 8)) {
+                const corners = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+                this.commit(this.newObject('obb', cls, {
+                    points: corners,
+                    angle_deg: 0.0,
+                    obb: {
+                        corners: corners,
+                        cx: (x1 + x2) / 2.0,
+                        cy: (y1 + y2) / 2.0,
+                        w: x2 - x1,
+                        h: y2 - y1,
+                        angle_deg: 0.0,
+                        method_used: 'MANUAL'
+                    }
+                }));
+            }
         } else if (this.tool === 'ellipse' && this.previewEllipse) {
             const el = this.previewEllipse;
             if (!degenerate(el.rx * 2, el.ry * 2, 'Ellipse', 5)) {
@@ -1155,6 +1369,7 @@ class MultiShapeAnnotator {
         }
         this.startPoint = null;
         this.previewBox = null;
+        this.previewObb = null;
         this.previewEllipse = null;
         this.previewCuboid = null;
         this.refreshCursor(pt);
@@ -1162,6 +1377,10 @@ class MultiShapeAnnotator {
     }
 
     onContextMenu(pt, e) {
+        if (this.poseDelegate && this.tool === 'keypoint') {
+            this.poseDelegate.onContextMenu(pt, e);
+            return;
+        }
         if (this.polygonPoints.length || this.polylinePoints.length || this.pointsBuffer.length) {
             this.finishCurrent(true);
         }
@@ -1311,10 +1530,36 @@ class MultiShapeAnnotator {
                 obj.cuboid.dimensions = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 1];
             }
         } else if (obj.type === 'obb' && Array.isArray(snapshot.points) && snapshot.points.length >= 4) {
-            const idx = handle.index;
-            if (idx !== undefined && idx >= 0 && idx < obj.points.length) {
-                obj.points[idx] = [Math.round(pt.x), Math.round(pt.y)];
-                if (obj.obb) obj.obb.corners = obj.points;
+            const geom = this.obbGeometryFromCorners(snapshot.points);
+            if (!geom) return;
+            if (key === 'rot') {
+                const angleRad = Math.atan2(pt.y - geom.cy, pt.x - geom.cx);
+                let angleDeg = (angleRad * 180.0 / Math.PI) - 90.0;
+                angleDeg = ((angleDeg % 180.0) + 180.0) % 180.0;
+                obj.angle_deg = Math.round(angleDeg * 10) / 10;
+                obj.points = this.buildObbCorners(geom.cx, geom.cy, geom.w, geom.h, obj.angle_deg);
+                if (!obj.obb) obj.obb = {};
+                obj.obb.angle_deg = obj.angle_deg;
+                obj.obb.corners = obj.points;
+                obj.obb.cx = geom.cx;
+                obj.obb.cy = geom.cy;
+                obj.obb.w = geom.w;
+                obj.obb.h = geom.h;
+                this.syncControlsWithSelected();
+            } else {
+                const angleDeg = obj.angle_deg !== undefined ? obj.angle_deg : 0.0;
+                const rad = (angleDeg * Math.PI) / 180.0;
+                const ux = Math.cos(rad), uy = Math.sin(rad);
+                const vx = -uy, vy = ux;
+                const dx = pt.x - geom.cx, dy = pt.y - geom.cy;
+                const newW = Math.max(Math.min(10.0, geom.w), Math.abs(dx * ux + dy * uy) * 2.0);
+                const newH = Math.max(Math.min(10.0, geom.h), Math.abs(dx * vx + dy * vy) * 2.0);
+                obj.points = this.buildObbCorners(geom.cx, geom.cy, newW, newH, angleDeg);
+                if (!obj.obb) obj.obb = {};
+                obj.obb.w = Math.round(newW);
+                obj.obb.h = Math.round(newH);
+                obj.obb.corners = obj.points;
+                this.syncControlsWithSelected();
             }
         }
     }
@@ -1628,6 +1873,7 @@ class MultiShapeAnnotator {
                 labelAt = [x1, y1];
                 if (selected) this.drawHandles(ctx, this.getObjectHandles(obj), obj);
             } else if (obj.type === 'obb' && obj.points && obj.points.length >= 4) {
+                const angle = (obj.angle_deg !== undefined ? obj.angle_deg : 0.0);
                 ctx.beginPath();
                 ctx.moveTo(obj.points[0][0], obj.points[0][1]);
                 for (let i = 1; i < obj.points.length; i++) ctx.lineTo(obj.points[i][0], obj.points[i][1]);
@@ -1640,9 +1886,53 @@ class MultiShapeAnnotator {
                 ctx.strokeStyle = (selected || dragging) ? '#38BDF8' : classColor;
                 ctx.lineWidth = this.px(baseLw + hoverExtra);
                 ctx.stroke();
+                const geom = this.obbGeometryFromCorners(obj.points);
+                if (geom) {
+                    const rad = (angle * Math.PI) / 180.0;
+                    const hx = 0.5 * geom.w * Math.cos(rad), hy = 0.5 * geom.w * Math.sin(rad);
+                    ctx.save();
+                    ctx.strokeStyle = selected ? '#38BDF8' : this.core.colorWithAlpha(classColor, 0.75);
+                    ctx.lineWidth = this.px(1.5);
+                    ctx.setLineDash([this.px(5), this.px(3)]);
+                    ctx.beginPath();
+                    ctx.moveTo(geom.cx - hx, geom.cy - hy);
+                    ctx.lineTo(geom.cx + hx, geom.cy + hy);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                    ctx.beginPath();
+                    ctx.arc(geom.cx + hx, geom.cy + hy, this.px(4), 0, Math.PI * 2);
+                    ctx.fillStyle = '#FACC15';
+                    ctx.strokeStyle = '#09090B';
+                    ctx.lineWidth = this.px(1);
+                    ctx.fill();
+                    ctx.stroke();
+                    if (selected) {
+                        const rotDist = 0.5 * geom.h + this.px(24.0);
+                        const rx = geom.cx - rotDist * Math.sin(rad);
+                        const ry = geom.cy + rotDist * Math.cos(rad);
+                        ctx.strokeStyle = '#38BDF8';
+                        ctx.lineWidth = this.px(1.5);
+                        ctx.beginPath();
+                        ctx.moveTo(geom.cx, geom.cy);
+                        ctx.lineTo(rx, ry);
+                        ctx.stroke();
+                        ctx.beginPath();
+                        ctx.arc(rx, ry, this.px(dragging && this.drag.handle && this.drag.handle.key === 'rot' ? 8 : 6.5), 0, Math.PI * 2);
+                        ctx.fillStyle = '#FACC15';
+                        ctx.strokeStyle = '#09090B';
+                        ctx.lineWidth = this.px(1.5);
+                        ctx.fill();
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                }
                 labelAt = [obj.points[0][0], obj.points[0][1]];
+                if (dragging && this.drag.handle && this.drag.handle.key === 'rot') {
+                    capsuleText = `\u03b8=${Number(angle).toFixed(1)}\u00b0`;
+                }
                 if (selected) this.drawHandles(ctx, this.getObjectHandles(obj), obj);
             } else if (obj.type === 'keypoint' && obj.keypoints && obj.keypoints.length) {
+                if (this.poseDelegate) continue;
                 obj.keypoints.forEach(k => {
                     const v = (k.v === undefined ? 2 : k.v);
                     ctx.save();
@@ -1700,6 +1990,16 @@ class MultiShapeAnnotator {
             ctx.restore();
             if (this.hoverPoint) {
                 this.drawCapsule(ctx, `${Math.round(Math.abs(x2 - x1))}\u00d7${Math.round(Math.abs(y2 - y1))} px`,
+                    this.hoverPoint.x + this.px(12), this.hoverPoint.y + this.px(12));
+            }
+        }
+        if (this.previewObb) {
+            const [x1, y1, x2, y2] = this.previewObb;
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+            ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+            ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+            if (this.hoverPoint) {
+                this.drawCapsule(ctx, `OBB ${Math.round(Math.abs(x2 - x1))}\u00d7${Math.round(Math.abs(y2 - y1))} px`,
                     this.hoverPoint.x + this.px(12), this.hoverPoint.y + this.px(12));
             }
         }
@@ -1810,6 +2110,9 @@ class MultiShapeAnnotator {
                 anchor[0] + this.px(12), anchor[1] + this.px(12));
         }
         ctx.restore();
+        if (this.poseDelegate) {
+            this.poseDelegate.render(ctx, annotations, selectedId);
+        }
     }
 
     drawHandles(ctx, handles, obj) {
@@ -1818,6 +2121,7 @@ class MultiShapeAnnotator {
         ctx.save();
         ctx.setLineDash([]);
         handles.forEach(h => {
+            if (h.key === 'rot') return;
             const x = (typeof h.x === 'number') ? h.x : (Array.isArray(h) ? h[0] : 0);
             const y = (typeof h.y === 'number') ? h.y : (Array.isArray(h) ? h[1] : 0);
             const isHovered = Boolean(this.hoveredHandle && obj &&

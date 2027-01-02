@@ -1,7 +1,10 @@
 // PoseAnnotator
 class PoseAnnotator {
-    constructor(core) {
+    constructor(core, options = {}) {
         this.core = core;
+        this.embedded = Boolean(options.embedded);
+        this.isActiveFn = typeof options.isActive === 'function' ? options.isActive : null;
+        this.onObjectsChanged = typeof options.onObjectsChanged === 'function' ? options.onObjectsChanged : null;
 
         this.selectedKeypointIndex = null;
         this.hoveredKeypoint = null; // { objId, index }
@@ -26,6 +29,14 @@ class PoseAnnotator {
         this.initDOM();
         this.bindShortcuts();
         this.updateSidebarList();
+    }
+
+    isPoseActive() {
+        return this.isActiveFn ? Boolean(this.isActiveFn()) : true;
+    }
+
+    notifyObjectsChanged() {
+        if (this.onObjectsChanged) this.onObjectsChanged();
     }
 
     schemaStorageKey(label) {
@@ -257,6 +268,7 @@ class PoseAnnotator {
                         if (typeof self.updateSidebarList === 'function') {
                             self.updateSidebarList();
                         }
+                        self.notifyObjectsChanged();
                         if (typeof self.core.render === 'function') {
                             self.core.render();
                         }
@@ -483,6 +495,7 @@ class PoseAnnotator {
     bindShortcuts() {
         const self = this;
         window.addEventListener('keydown', (e) => {
+            if (!self.isPoseActive()) return;
             if (e.isComposing || e.keyCode === 229 || $(e.target).is('input, textarea, select, [contenteditable="true"]')) return;
             if ($('.modal.show').length || $('#keybind-modal').is(':visible') || $('#pose-schema-modal').length) return;
             if (window.isSamModeActive || window.isLamModeActive || window.isTrueLamModeActive) return;
@@ -606,6 +619,7 @@ class PoseAnnotator {
         $('#btn-finish-pose-freeform').hide();
         this.core.saveAnnotations();
         this.updateSidebarList();
+        this.notifyObjectsChanged();
         this.core.render();
         if (typeof window.showToast === 'function') window.showToast('✅ Skeleton annotation complete', 1500);
     }
@@ -733,6 +747,7 @@ class PoseAnnotator {
                 }
                 this.core.saveAnnotations();
                 this.updateSidebarList();
+                this.notifyObjectsChanged();
                 this.core.render();
             }
         }
@@ -763,6 +778,7 @@ class PoseAnnotator {
             this.armedClass = null;
             this.core.saveAnnotations();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
             if (typeof window.showToast === 'function') {
                 window.showToast('📍 Placed according to template, drag points to correct position', 2500);
@@ -777,6 +793,7 @@ class PoseAnnotator {
             this.activeNewInstance = obj;
             $('#btn-finish-pose-freeform').show();
             this.updateSidebarList();
+            this.notifyObjectsChanged();
             this.core.render();
             if (typeof window.showToast === 'function') {
                 window.showToast('No template set: Click canvas to add keypoints, Enter/Right-click/"Done" button to finish', 3500);
@@ -854,6 +871,7 @@ class PoseAnnotator {
 
                         self.core.saveAnnotations();
                         self.updateSidebarList();
+                        self.notifyObjectsChanged();
                         self.core.render();
                         if (typeof window.showToast === 'function') {
                             window.showToast(`✨ SAM 2.1 target isolation complete! Generated [${cls}] pose`, 2500);
@@ -1275,6 +1293,7 @@ class PoseAnnotator {
                 if (self.hoveredKeypoint && self.hoveredKeypoint.objId === obj.id) self.hoveredKeypoint = null;
                 self.core.saveAnnotations();
                 self.updateSidebarList();
+                self.notifyObjectsChanged();
                 self.core.render();
             };
             header.appendChild(delBtn);
@@ -1331,7 +1350,7 @@ class PoseAnnotator {
 
             listDiv.appendChild(wrapper);
         });
-        if (typeof window.renderAttributePanel === 'function') {
+        if (!this.embedded && typeof window.renderAttributePanel === 'function') {
             window.renderAttributePanel(this.core.getSelectedObject ? this.core.getSelectedObject() : null);
         }
     }

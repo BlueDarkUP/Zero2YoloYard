@@ -248,7 +248,7 @@ class ImageNetExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"],
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"],
                                                              int(frame_info.get("frame_number", idx)))
                 except Exception:
                     image_path = None
@@ -327,7 +327,7 @@ class ImageNetTxtExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"],
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"],
                                                              int(frame_info.get("frame_number", idx)))
                 except Exception:
                     image_path = None

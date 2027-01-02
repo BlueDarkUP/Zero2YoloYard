@@ -226,7 +226,7 @@ def process_frame_worker(args):
         else:
             base_filename = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
 
-        src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+        src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
             return missing_source_result(frame_info)

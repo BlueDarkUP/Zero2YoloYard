@@ -476,9 +476,10 @@ class AnnotationCore {
             });
         }
         const cur = this._getFrameState(this.currentFrame);
-        const memDirty = Boolean(cur.loaded && this._loadedAnnotationsJson &&
+        const baselineJson = (cur.lastSavedJson !== undefined) ? cur.lastSavedJson : this._loadedAnnotationsJson;
+        const memDirty = Boolean(cur.loaded && baselineJson &&
             this._canvasFrame === this.currentFrame &&
-            !this._annotationsEqualToJson(this._loadedAnnotationsJson));
+            !this._annotationsEqualToJson(baselineJson));
         if (memDirty) { anyDirty = true; if (worst === 'clean') worst = 'dirty'; }
         window.__z2yDirty = anyDirty;
         const badge = document.getElementById('save-state-badge');
@@ -701,10 +702,11 @@ class AnnotationCore {
         if (!st.conflictSnapshot && !hadInFlightRestore && st.status === 'clean') {
             return;
         }
+        const dismissBaselineJson = (st.lastSavedJson !== undefined) ? st.lastSavedJson : this._loadedAnnotationsJson;
         const hasUnsavedInMemoryEdit = Boolean(
             !hadInFlightRestore && !st.dirtySnapshot &&
-            frameNum === this.currentFrame && st.loaded && this._loadedAnnotationsJson &&
-            !this._annotationsEqualToJson(this._loadedAnnotationsJson)
+            frameNum === this.currentFrame && st.loaded && dismissBaselineJson &&
+            !this._annotationsEqualToJson(dismissBaselineJson)
         );
         if (hasUnsavedInMemoryEdit) {
             st.conflictSnapshot = null;
@@ -1088,7 +1090,7 @@ class AnnotationCore {
                     }
                     return; // Never wipe local edits because an earlier GET failed
                 }
-                console.error('[AnnotationCore] 加载标注数据失败:', err);
+                console.error('[AnnotationCore] Failed to load annotations:', err);
                 st.loaded = false;
                 // Edit made while loading (blocked save or direct): keep it on
                 // canvas and stashed for replay once a retry load succeeds.
@@ -1804,6 +1806,9 @@ class AnnotationCore {
                     }
                     st.savedGen = Math.max(st.savedGen, snapshot.editGen);
                     st.lastSavedJson = snapshot.annotationsJson;
+                    if (saveFrame === this.currentFrame) {
+                        this._loadedAnnotationsJson = snapshot.annotationsJson;
+                    }
                     if (st.dirtySnapshot && st.dirtySnapshot.editGen > snapshot.editGen) {
                         // A newer edit arrived while this save was in flight; re-queue with bumped version
                         if (snapshot.discardedConflictCount) {
@@ -1847,7 +1852,7 @@ class AnnotationCore {
                         lastResult = { success: false, aborted: true, reason: 'dismissed' };
                         continue;
                     }
-                    console.error('[AnnotationCore] 标注保存失败:', err);
+                    console.error('[AnnotationCore] Failed to save annotations:', err);
                     st.status = 'failed';
                         this._syncSaveBadge();
                     st.lastError = saveTimedOut ? 'Save timed out after 30s' : String(err);
@@ -1956,9 +1961,60 @@ class AnnotationCore {
 
             listDiv.appendChild(item);
         });
+        if (this.annotator && typeof this.annotator.syncControlsWithSelected === 'function') {
+            this.annotator.syncControlsWithSelected();
+        }
         if (typeof window.renderAttributePanel === 'function') {
             window.renderAttributePanel(this.getSelectedObject());
         }
+    }
+
+    _isObbPreviewMode() {
+        return this.annotationType === 'obb' || (
+            this.annotationType === 'mixed'
+            && this.annotator
+            && this.annotator.tool === 'obb'
+        );
+    }
+
+    _isPointsPreviewMode() {
+        return this.annotationType === 'points' || (
+            this.annotationType === 'mixed'
+            && this.annotator
+            && this.annotator.tool === 'points'
+        );
+    }
+
+    _drawPreviewCentroidDot(ctx, polyPoints, box) {
+        let cx = null, cy = null;
+        if (polyPoints && polyPoints.length >= 3) {
+            let area = 0, ax = 0, ay = 0;
+            for (let i = 0; i < polyPoints.length; i++) {
+                const p0 = polyPoints[i], p1 = polyPoints[(i + 1) % polyPoints.length];
+                const cross = p0[0] * p1[1] - p1[0] * p0[1];
+                area += cross;
+                ax += (p0[0] + p1[0]) * cross;
+                ay += (p0[1] + p1[1]) * cross;
+            }
+            if (Math.abs(area) > 1e-3) {
+                cx = ax / (3 * area);
+                cy = ay / (3 * area);
+            }
+        }
+        if ((cx === null || cy === null) && box && box.length >= 4) {
+            cx = (box[0] + box[2]) / 2;
+            cy = (box[1] + box[3]) / 2;
+        }
+        if (cx === null || cy === null) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, this.screenToCanvasPx(4.5), 0, Math.PI * 2);
+        ctx.fillStyle = '#22C55E';
+        ctx.fill();
+        ctx.strokeStyle = '#09090B';
+        ctx.lineWidth = this.screenToCanvasPx(1.5);
+        ctx.stroke();
+        ctx.restore();
     }
 
     render() {
@@ -1976,9 +2032,10 @@ class AnnotationCore {
         if (typeof window.suggestionBboxes !== 'undefined' && window.suggestionBboxes.length > 0) {
             const thresholdInput = document.getElementById('suggestion-threshold');
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
+            const useObbSug = this._isObbPreviewMode();
             window.suggestionBboxes.forEach((sug, sugIndex) => {
                 if (sug.score >= threshold) {
-                    let polyPoints = (this.annotationType === 'obb' && sug.obb && Array.isArray(sug.obb.corners) && sug.obb.corners.length >= 4)
+                    let polyPoints = (useObbSug && sug.obb && Array.isArray(sug.obb.corners) && sug.obb.corners.length >= 4)
                         ? sug.obb.corners
                         : sug.polygon;
                     if (!polyPoints || polyPoints.length < 3) {
@@ -1991,7 +2048,7 @@ class AnnotationCore {
                         this.ctx.lineTo(polyPoints[i][0], polyPoints[i][1]);
                     }
                     this.ctx.closePath();
-                    if (this.annotationType !== 'obb' && sug.holes && sug.holes.length > 0) {
+                    if (!useObbSug && sug.holes && sug.holes.length > 0) {
                         for (let hole of sug.holes) {
                             if (hole && hole.length >= 3) {
                                 this.ctx.moveTo(hole[0][0], hole[0][1]);
@@ -2014,6 +2071,9 @@ class AnnotationCore {
                     }
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
+                    if (this._isPointsPreviewMode()) {
+                        this._drawPreviewCentroidDot(this.ctx, polyPoints, sug.box);
+                    }
                 }
             });
         }
@@ -2026,7 +2086,7 @@ class AnnotationCore {
             const threshold = thresholdInput ? parseFloat(thresholdInput.value) : 0.5;
             window.interactivePreviewBboxes.forEach((res, index) => {
                 if (res.score >= threshold) {
-                    const useObbPreview = this.annotationType === 'obb' && res.obb && Array.isArray(res.obb.corners) && res.obb.corners.length >= 4;
+                    const useObbPreview = this._isObbPreviewMode() && res.obb && Array.isArray(res.obb.corners) && res.obb.corners.length >= 4;
                     let polyPoints = useObbPreview ? res.obb.corners : res.polygon;
                     if (!polyPoints || polyPoints.length < 3) {
                         const b = res.box;
@@ -2062,6 +2122,9 @@ class AnnotationCore {
 
                     this.ctx.fill('evenodd');
                     this.ctx.stroke();
+                    if (this._isPointsPreviewMode()) {
+                        this._drawPreviewCentroidDot(this.ctx, polyPoints, res.box);
+                    }
 
                     if (useObbPreview && typeof window.hoveredPreviewIndex !== 'undefined' && window.hoveredPreviewIndex === index && res.obb.orientation_axis && res.obb.orientation_axis.length >= 2) {
                         const axis = res.obb.orientation_axis;

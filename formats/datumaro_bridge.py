@@ -763,7 +763,7 @@ def _frame_image_path(frame: Dict[str, Any]) -> Optional[str]:
         return frame["image_path"]
     try:
         import file_storage
-        path = file_storage.get_frame_path(frame["video_uuid"], frame["frame_number"])
+        path = file_storage.ensure_frame_image(frame["video_uuid"], frame["frame_number"])
         return path if os.path.exists(path) else None
     except Exception:
         return None

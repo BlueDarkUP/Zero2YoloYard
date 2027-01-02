@@ -235,8 +235,8 @@ def predict_pose_from_text(video_uuid, frame_number, class_label, custom_kps_tex
     if not kps_texts:
         raise ValueError(f"Class [{class_label}] has no keypoint schema configured. Please configure a keypoint template or enter keypoint names on the right panel!")
 
-    # 2. 读取当前帧图像路径与尺寸
-    image_path = file_storage.get_frame_path(video_uuid, frame_number)
+    # 2. 读取当前帧图像路径与尺寸 (GOP 视频按需解码)
+    image_path = file_storage.ensure_frame_image(video_uuid, frame_number)
     if not os.path.exists(image_path):
         raise FileNotFoundError(f"Image does not exist: {image_path}")
 
@@ -361,7 +361,7 @@ def predict_pose_from_sam_point(video_uuid, frame_number, class_label, point_coo
     """
     import ultralytics_sam_tasks
 
-    image_path = file_storage.get_frame_path(video_uuid, frame_number)
+    image_path = file_storage.ensure_frame_image(video_uuid, frame_number)
     if not os.path.exists(image_path):
         raise FileNotFoundError(f"Image does not exist: {image_path}")
 

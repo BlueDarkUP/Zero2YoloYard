@@ -238,7 +238,7 @@ def create_mosaic_image(image_infos, class_map):
     final_bboxes = []
 
     for i, info in enumerate(image_infos[:4]):
-        img_path = get_frame_path(info['video_uuid'], info['frame_number'])
+        img_path = ensure_frame_image(info['video_uuid'], info['frame_number'])
         if not os.path.exists(img_path):
             continue
         img = cv2.imread(img_path)
@@ -407,7 +407,7 @@ def create_yolo_dataset_zip(dataset_uuid, frames_data, all_labels, eval_percent,
                 else:
                     base_filename = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}"
 
-                src_img_path = get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+                src_img_path = ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
                 if not os.path.exists(src_img_path): continue
 
                 image = cv2.imread(src_img_path)

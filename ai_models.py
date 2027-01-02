@@ -199,7 +199,7 @@ def lam_predict(video_uuid, frame_number, point_coords):
         return None, "SAM feature is not installed."
 
     with AI_MODEL_LOCK:
-        frame_path = file_storage.get_frame_path(video_uuid, frame_number)
+        frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
 
         bbox_dict = sam_tasks.predict_box_from_point_ultralytics(frame_path, point_coords)
         if not bbox_dict:
@@ -255,7 +255,7 @@ def predict_from_one_shot(video_uuid, frame_number, positive_prompt_box, negativ
         )
 
         if use_color and results:
-            image_bgr = cv2.imread(file_storage.get_frame_path(video_uuid, frame_number))
+            image_bgr = cv2.imread(file_storage.ensure_frame_image(video_uuid, frame_number))
             if image_bgr is not None:
                 pos_hist = _calculate_region_color_hist(image_bgr, prompt_rect)
                 if pos_hist is not None:
@@ -557,7 +557,7 @@ def check_dataset_consistency(dataset_uuid, enable_color_check=True):
     for frame_key, rect_data in frames_to_process.items():
         video_uuid, frame_number_str = frame_key.split(';')
         frame_number = int(frame_number_str)
-        image_path = file_storage.get_frame_path(video_uuid, frame_number)
+        image_path = file_storage.ensure_frame_image(video_uuid, frame_number)
         if not os.path.exists(image_path):
             continue
 

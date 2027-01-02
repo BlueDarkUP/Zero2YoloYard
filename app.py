@@ -1845,8 +1845,8 @@ def api_annotation_types():
             {'key': 'segmentation', 'name': 'Polygon (Segmentation)', 'shapes': ['polygon']},
             {'key': 'pose', 'name': 'Keypoints (Pose Estimation)', 'shapes': ['keypoint']},
             {'key': 'classification', 'name': 'Classification', 'shapes': []},
-            {'key': 'mixed', 'name': 'Mixed Shapes (Polyline / Points / Ellipse / Cuboid3D)',
-             'shapes': ['bbox', 'polygon', 'polyline', 'points', 'ellipse', 'cuboid', 'obb']},
+            {'key': 'mixed', 'name': 'Mixed Shapes (Polyline / Points / Ellipse / Cuboid3D / Keypoints)',
+             'shapes': ['bbox', 'polygon', 'polyline', 'points', 'ellipse', 'cuboid', 'obb', 'keypoint']},
         ],
         'builtin_attributes': ['occluded', 'z_order'],
     })
@@ -2926,7 +2926,7 @@ def sam_predict():
         return jsonify({'success': False, 'message': 'Missing required data (video_uuid, frame_number, point/points).'}), 400
 
     try:
-        image_path = file_storage.get_frame_path(video_uuid, int(frame_number))
+        image_path = file_storage.ensure_frame_image(video_uuid, int(frame_number))
         if not os.path.exists(image_path):
             return jsonify({'success': False, 'message': 'Frame image not found on server.'}), 404
 
@@ -2938,8 +2938,9 @@ def sam_predict():
             points_list = [{'x': coords_tuple[0], 'y': coords_tuple[1], 'label': 1}]
 
         ann_type = database.get_video_annotation_type(video_uuid)
+        target_type = str(data.get('target_type') or '').strip().lower()
 
-        if ann_type == 'obb':
+        if ann_type == 'obb' or (ann_type == 'mixed' and target_type == 'obb'):
             from obb_engine import predict_obb_from_point
             obb = predict_obb_from_point(image_path, coords_tuple)
             if obb:
@@ -3399,7 +3400,7 @@ def cluster_classification_images_route():
     valid_frames = []
 
     for f_item in frames_to_cluster:
-        frame_path = file_storage.get_frame_path(f_item['video_uuid'], f_item['frame_number'])
+        frame_path = file_storage.ensure_frame_image(f_item['video_uuid'], f_item['frame_number'])
         if os.path.exists(frame_path):
             img = cv2.imread(frame_path)
             if img is not None:
@@ -3552,7 +3553,7 @@ def apply_clip_zero_shot_route():
     for item in target_frames:
         vu = item['video_uuid']
         fn = item['frame_number']
-        frame_path = file_storage.get_frame_path(vu, fn)
+        frame_path = file_storage.ensure_frame_image(vu, fn)
         if os.path.exists(frame_path):
             img = cv2.imread(frame_path)
             if img is not None:
@@ -3638,7 +3639,7 @@ def find_similar_classification_images_route():
     except Exception as e:
         return jsonify({'success': False, 'message': f'CLIP module unavailable: {e}'}), 500
 
-    query_img_path = file_storage.get_frame_path(query_video_uuid, int(query_frame_number))
+    query_img_path = file_storage.ensure_frame_image(query_video_uuid, int(query_frame_number))
     if not os.path.exists(query_img_path):
         return jsonify({'success': False, 'message': 'Query frame image not found on disk.'}), 404
 
@@ -3655,7 +3656,7 @@ def find_similar_classification_images_route():
             fn = f['frame_number']
             if vu == query_video_uuid and fn == int(query_frame_number):
                 continue
-            frame_path = file_storage.get_frame_path(vu, fn)
+            frame_path = file_storage.ensure_frame_image(vu, fn)
             if os.path.exists(frame_path):
                 img = cv2.imread(frame_path)
                 if img is not None:
@@ -4896,7 +4897,7 @@ def get_dataset_analysis_data(dataset_uuid):
         sampled_frames = random.sample(all_frames, sample_size)
         for frame in sampled_frames:
             try:
-                frame_path = file_storage.get_frame_path(frame['video_uuid'], frame['frame_number'])
+                frame_path = file_storage.ensure_frame_image(frame['video_uuid'], frame['frame_number'])
                 img_gray = cv2.imread(frame_path, cv2.IMREAD_GRAYSCALE)
                 if img_gray is not None:
                     small = cv2.resize(img_gray, (64, 64), interpolation=cv2.INTER_NEAREST)
@@ -5204,7 +5205,7 @@ def preview_augmentations():
                 return jsonify({'success': False, 'message': err_msg}), 400
             return jsonify({'success': True, 'previews': previews})
 
-        frame_path = file_storage.get_frame_path(video_uuid, frame_number)
+        frame_path = file_storage.ensure_frame_image(video_uuid, frame_number)
         if not os.path.exists(frame_path):
             return jsonify({'success': False, 'message': 'Frame image not found.'}), 404
 

@@ -5,15 +5,6 @@
 <style>
     /* ==================== DASHBOARD STYLES ==================== */
 
-    .telemetry-status-container {
-        display: inline-flex;
-        align-items: center;
-        background: var(--bg-surface-secondary);
-        border: 1px solid var(--border-color);
-        padding: 4px 12px;
-        border-radius: var(--radius-sm);
-    }
-
     .pulse-dot {
         width: 7px;
         height: 7px;
@@ -226,7 +217,7 @@
         min-height: 0;
         overflow-y: auto;
         overflow-x: hidden;
-        overscroll-behavior: contain; /* 关键：阻断滚动向上链式冒泡，到底或到顶完全停止整页滚动 */
+        overscroll-behavior: contain; /* Prevent scroll chaining at top/bottom */
         -ms-scroll-chaining: none;
         padding-right: 10px;
         padding-bottom: 8px;
@@ -2212,16 +2203,16 @@
 {% block scripts %}
 <script>
     /**
-     * 下载数据集：自动适配 pywebview 和普通浏览器两种环境。
-     * - 在 pywebview 内嵌窗口中：调用 Python JS Bridge 用系统浏览器打开下载链接。
-     * - 在普通浏览器中：创建隐藏 <a> 标签触发原生文件下载。
+     * Download dataset: adapts to both pywebview and standard browsers.
+     * - pywebview: delegates to Python JS Bridge to open in the system browser.
+     * - browser: triggers native download via a temporary <a> element.
      */
     function downloadDatasetFile(url, filename) {
         if (window.pywebview && window.pywebview.api && window.pywebview.api.open_in_browser) {
-            // pywebview 环境：交给 Python 用系统浏览器下载
+            // pywebview: open download URL in the system browser via Python bridge
             window.pywebview.api.open_in_browser(url);
         } else {
-            // 普通浏览器环境：直接触发下载
+            // Browser: trigger native download directly
             const a = document.createElement('a');
             a.href = url;
             a.download = filename || 'dataset.zip';
@@ -3259,11 +3250,13 @@
                         if (video.status === 'FAILED') {
                             actions += `<span class="small text-danger mr-1" title="${escapeHtml(video.status_message || '')}">See status column</span>`;
                         }
-                        if (['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS', 'EXTRACTING', 'PROCESSING', 'PENDING'].includes(video.status)) {
+                        if (CURRENT_ROLE === 'admin' && ['PRE_ANNOTATING', 'APPLYING_PROTOTYPES', 'APPLYING_CLASS', 'EXTRACTING', 'PROCESSING', 'PENDING'].includes(video.status)) {
                             actions += `<button type="button" class="btn btn-sm btn-danger btn-cancel-task mr-1" data-uuid="${video.video_uuid}" title="ABORT"><i class="bi bi-stop-circle"></i></button>`;
                         }
                         const busy = !['READY', 'FAILED'].includes(video.status);
-                        actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" data-name="${escapeHtml(video.description)}" ${busy ? 'disabled title="Cannot delete while processing; cancel task first"' : 'title="PURGE"'} aria-label="Delete video"><i class="bi bi-trash"></i></button>`;
+                        if (CURRENT_ROLE === 'admin') {
+                            actions += `<button type="button" class="btn btn-sm btn-outline-danger btn-delete-video" data-uuid="${video.video_uuid}" data-name="${escapeHtml(video.description)}" ${busy ? 'disabled title="Cannot delete while processing; cancel task first"' : 'title="PURGE"'} aria-label="Delete video"><i class="bi bi-trash"></i></button>`;
+                        }
 
                         const progress = `${video.extracted_frame_count || 0} / ${video.frame_count || '?'}`;
                         const statusHtml = getStatusBadge(video.status, video.status_message);
@@ -3618,7 +3611,7 @@
             $('#multilabel-strategy-group').toggle(isClassification);
         }
 
-        $('#dataset-export-format').on('change', updateMultilabelVisibility);
+        $('#dataset-export-format').on('change', function() { $(this).data('userPicked', true); updateMultilabelVisibility(); });
 
         const multilabelDescriptions = {
             'first': 'For images with multiple labels, only the first label is put into the corresponding folder, ensuring strict Softmax single-label classification paradigm.',
@@ -3643,7 +3636,8 @@
         $('#eval-percent, #test-percent, #dataset-videos').on('input change', updateCompileSummary);
         $('#createDatasetModal').on('show.bs.modal', function() {
             updateCompileSummary();
-            const $fmt = $('#dataset-export-format'); const prevFmt = $fmt.val() || (currentSettings && currentSettings.export_default_format) || 'yolo_v8_detect';
+            const $fmt = $('#dataset-export-format');
+            const prevFmt = $fmt.data('userPicked') ? $fmt.val() : ((currentSettings && currentSettings.export_default_format) || $fmt.val() || 'yolo_v8_detect');
             $fmt.prop('disabled', true);
             if (currentSettings && !$('#dataset-description').val()) {
                 $('#eval-percent').val(currentSettings.default_eval_percent || 20);
@@ -3757,7 +3751,7 @@
                         showSuccess('UPLOAD_ACKNOWLEDGED. PROCESSING_STREAM...');
                         $('#uploadVideoModal').modal('hide');
                         $(this).trigger('reset');
-                        $('#upload-video-form .custom-file-label').text('SELECT_DATA_STREAM...');
+                        $('#upload-video-form .custom-file-label').removeClass('selected').removeAttr('title').text('SELECT_DATA_STREAM...');
                         refreshVideos(true);
                     } else { showError(response.message); }
                 }.bind(this),
@@ -3766,10 +3760,11 @@
             });
         });
 
+        $('#label-file').on('change', function() { $(this).closest('.custom-file').removeClass('is-invalid'); });
         $('#import-model-form').on('submit', function(e) {
             e.preventDefault();
             const _mf2 = $('#model-file')[0].files[0];
-            if (_mf2 && _mf2.name.toLowerCase().endsWith('.tflite') && !$('#label-file')[0].files.length) { $('#label-file').addClass('is-invalid');
+            if (_mf2 && _mf2.name.toLowerCase().endsWith('.tflite') && !$('#label-file')[0].files.length) { $('#label-file').closest('.custom-file').addClass('is-invalid');
                 window.sysAlert('.tflite models require a label map.', 'warning'); return;
             }
             const $imBtn = $(this).find('[type=submit]'); $imBtn.prop('disabled', true);
@@ -3781,7 +3776,7 @@
                         showSuccess('ENGINE_IMPORTED_SUCCESSFULLY');
                         $('#importModelModal').modal('hide');
                         $(this).trigger('reset');
-                        $('#import-model-form .custom-file-label').text('SELECT_FILE...');
+                        $('#import-model-form .custom-file-label').removeClass('selected').removeAttr('title').text('SELECT_FILE...');
                         refreshModels(true);
                     } else { showError(response.message); }
                 }.bind(this),
@@ -3815,7 +3810,6 @@
         });
         // Model master switches disable sub-controls.
         function syncModelSwitches() {
-            const map = [['#setting-enable-sam', '#pane-v-sam'], ['#setting-enable-pose', null], ['#setting-enable-cls', null]];
             $('#setting-sam-model, #setting-sam-mask-confidence, #setting-nms-iou-threshold').prop('disabled', !$('#setting-enable-sam').is(':checked'));
             $('#setting-gkdt-model-type, #setting-gkdt-detector').prop('disabled', !$('#setting-enable-pose').is(':checked'));
             $('#setting-clip-model').prop('disabled', !$('#setting-enable-cls').is(':checked'));
@@ -3836,7 +3830,16 @@
             });
             if (nanField) { window.sysAlert('One or more numeric fields are empty or invalid.', 'error'); nanField.focus(); return; }
             const invalidField = $('#settings-form input').filter(function() { return this.willValidate && !this.checkValidity(); }).first();
-            if (invalidField.length) { window.sysAlert('A settings field is outside its allowed range or is not a valid URL; fix it before saving.', 'error'); invalidField.focus(); if (invalidField[0].reportValidity) invalidField[0].reportValidity(); return; }
+            if (invalidField.length) {
+                const $pane = invalidField.closest('.tab-pane');
+                if ($pane.length && !$pane.hasClass('active')) {
+                    $('#settings-v-tabs a[href="#' + $pane.attr('id') + '"]').tab('show');
+                }
+                window.sysAlert('A settings field is outside its allowed range or is not a valid URL; fix it before saving.', 'error');
+                invalidField.focus();
+                if (invalidField[0].reportValidity) invalidField[0].reportValidity();
+                return;
+            }
             const $btn = $('#btn-save-settings');
             $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm mr-1"></span> SAVING...');
 
@@ -4343,7 +4346,7 @@
                                 <div id="dl-container-${m.id}" class="d-flex flex-column align-items-end w-100">
                                     <div class="small text-info font-monospace mb-1 dl-text-${m.id}" style="font-size: 0.65rem;">${m.download_status.progress || 'DOWNLOADING...'}</div>
                                     <div class="progress w-100" style="height: 6px; background: var(--bg-surface-secondary); border-radius: 3px;">
-                                        <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${m.id}" role="progressbar" style="width: ${pct}%"></div>
+                                        <div class="progress-bar bg-info dl-bar-${m.id}" role="progressbar" style="width: ${pct}%"></div>
                                     </div>
                                 </div>
                             `;
@@ -4435,7 +4438,7 @@
                     <div class="d-flex flex-column align-items-end w-100">
                         <div class="small text-info font-monospace mb-1 dl-text-${modelId}" style="font-size: 0.65rem;">CONNECTING...</div>
                         <div class="progress w-100" style="height: 6px; background: var(--bg-surface-secondary); border-radius: 3px;">
-                            <div class="progress-bar progress-bar-striped progress-bar-animated bg-info dl-bar-${modelId}" role="progressbar" style="width: 0%"></div>
+                            <div class="progress-bar bg-info dl-bar-${modelId}" role="progressbar" style="width: 0%"></div>
                         </div>
                     </div>
                 `);

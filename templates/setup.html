@@ -312,7 +312,7 @@
                 <div class="col-md-6 col-lg-3 mb-3">
                     <div class="preset-card" data-preset="eco" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-secondary">CPU ONLY / ECO</span>
+                            <span class="badge preset-badge badge-secondary">CPU ONLY / ECO</span>
                             <i class="bi bi-battery-charging text-muted font-size-lg"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Eco Lightweight</h6>
@@ -330,7 +330,7 @@
                 <div class="col-md-6 col-lg-3 mb-3">
                     <div class="preset-card selected" data-preset="balanced" tabindex="0" role="radio" aria-checked="true">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-warning">Rec. 8G+ VRAM*</span>
+                            <span class="badge preset-badge badge-warning">Rec. 8G+ VRAM*</span>
                             <i class="bi bi-check-circle-fill text-warning font-size-lg preset-check"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Balanced (Recommended)</h6>
@@ -348,7 +348,7 @@
                 <div class="col-md-6 col-lg-3 mb-3">
                     <div class="preset-card" data-preset="pro" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-primary">8G~11G VRAM</span>
+                            <span class="badge preset-badge badge-primary">8G~11G VRAM</span>
                             <i class="bi bi-cpu text-primary font-size-lg"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Pro Production</h6>
@@ -366,7 +366,7 @@
                 <div class="col-md-6 col-lg-3 mb-3">
                     <div class="preset-card" data-preset="research" tabindex="0" role="radio" aria-checked="false">
                         <div class="d-flex justify-content-between align-items-center mb-2">
-                            <span class="preset-badge badge-success">12G+ WORKSTATION</span>
+                            <span class="badge preset-badge badge-success">12G+ WORKSTATION</span>
                             <i class="bi bi-stars text-success font-size-lg"></i>
                         </div>
                         <h6 class="font-weight-bold mb-1">Extreme Research</h6>
@@ -749,6 +749,7 @@ $(document).ready(function() {
         $('#wizard-clip-model').val(p.clip_model);
         $('#wizard-jpeg-quality').val(p.jpeg_quality).trigger('input');
         $('#wizard-max-resolution').val(p.max_res);
+        if (typeof checkCombos === 'function') checkCombos();
     }
 
     // Hardware Telemetry Detection
@@ -870,7 +871,7 @@ $(document).ready(function() {
         if (draft) {
             Object.keys(draft).forEach(id => {
                 const el = document.getElementById(id); if (!el) return;
-                if (el.type === 'checkbox') el.checked = !!draft[id]; else $(el).val(draft[id]);
+                if (el.type === 'checkbox') { el.checked = !!draft[id]; $(el).trigger('change'); } else $(el).val(draft[id]);
             });
             if (draft.preset && PRESETS[draft.preset]) { selectedPreset = draft.preset; userTouchedPreset = true;
                 $('.preset-card').removeClass('selected').attr('aria-checked','false');

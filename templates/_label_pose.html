@@ -10,17 +10,18 @@
         font-size: 12px;
         background: var(--bg-surface);
         color: var(--text-main);
-        border: 1px solid var(--color-primary); box-shadow: 0 0 0 2px var(--color-primary-bg), var(--shadow-md);
+        border: 1px solid var(--color-primary);
+        box-shadow: 0 0 0 2px var(--color-primary-bg), var(--shadow-md);
         border-radius: var(--radius-sm);
-        outline: 2px solid var(--color-primary-border);
-        outline-offset: 1px;
+        outline: none;
     }
     .task-pose [data-v]:disabled { opacity: 0.35; cursor: not-allowed; }
 
     .pose-tool-btn {
-        font-size: 0.72rem;
+        font-size: 11px;
         font-weight: 600;
-        padding: 0.35rem 0.2rem;
+        padding: 0 4px;
+        height: 28px;
         border-radius: var(--radius-sm);
         white-space: nowrap;
         overflow: hidden;
@@ -33,19 +34,16 @@
         border-radius: var(--radius-sm);
         padding: 8px 10px;
         margin-bottom: 10px;
-        transition: none;
     }
 </style>
 
 <div class="task-panel task-pose">
-    <!-- Header -->
     <div class="d-flex justify-content-between align-items-center mb-2">
         <h6 class="font-weight-bold text-uppercase text-primary mb-0" style="letter-spacing: 0.5px;">
             <i class="bi bi-diagram-3-fill mr-2"></i>Skeletons (<span id="pose-count">0</span>)
         </h6>
     </div>
 
-    <!-- Tool Selector Toggle Buttons (Compact Row like DET/SEG) -->
     <div class="row no-gutters mb-2" style="gap: 4px;">
         <div class="col">
             <button type="button" id="btn-show-gkdt-panel" class="btn btn-sm btn-outline-danger w-100 pose-tool-btn active" title="GKDT Interactive Click Mode">
@@ -64,7 +62,6 @@
         </div>
     </div>
 
-    <!-- Panel 1: GKDT Interactive (Default Shown) -->
     <div id="gkdt-panel-controls" class="pose-panel-box border border-danger">
         <div class="small font-weight-bold text-primary mb-1 d-flex justify-content-between align-items-center">
             <span><i class="bi bi-crosshair mr-1"></i>GKDT Click Mode</span>
@@ -75,7 +72,6 @@
         </button>
     </div>
 
-    <!-- Panel 2: TrueLAM Auto-Detect (Hidden by Default) -->
     <div id="truelam-panel-controls" class="pose-panel-box border border-warning" style="display: none;">
         <div class="small font-weight-bold text-warning mb-1 d-flex justify-content-between align-items-center">
             <span><i class="bi bi-lightning-fill mr-1"></i>TrueLAM Pose</span>
@@ -92,7 +88,6 @@
         </button>
     </div>
 
-    <!-- Panel 3: Keypoint Interpolation (Hidden by Default) -->
     <div id="interp-panel-controls" class="pose-panel-box border border-info" style="display: none;">
         <div class="small font-weight-bold text-info mb-1 d-flex justify-content-between align-items-center">
             <span><i class="bi bi-graph-up mr-1"></i>Keypoint Interpolation</span>
@@ -103,21 +98,20 @@
                 <div class="input-group-prepend"><span class="input-group-text text-info" style="font-size: 0.7rem; background: var(--bg-surface); border-color: var(--border-color);">Start</span></div>
                 <input type="number" id="pose-interp-start-frame" class="form-control" placeholder="Frame" style="font-size: 0.75rem;">
             </div>
-            <button type="button" id="btn-set-pose-interp-start" class="btn btn-sm btn-outline-info" style="font-size: 0.7rem; padding: 0.2rem 0.4rem;">Set</button>
+            <button type="button" id="btn-set-pose-interp-start" class="btn btn-sm btn-outline-info" style="font-size: 0.7rem; padding: 0 6px;">Set</button>
         </div>
         <div class="d-flex mb-2" style="gap: 4px;">
             <div class="input-group input-group-sm flex-fill">
                 <div class="input-group-prepend"><span class="input-group-text text-info" style="font-size: 0.7rem; background: var(--bg-surface); border-color: var(--border-color);">End</span></div>
                 <input type="number" id="pose-interp-end-frame" class="form-control" placeholder="Frame" style="font-size: 0.75rem;">
             </div>
-            <button type="button" id="btn-set-pose-interp-end" class="btn btn-sm btn-outline-info" style="font-size: 0.7rem; padding: 0.2rem 0.4rem;">Set</button>
+            <button type="button" id="btn-set-pose-interp-end" class="btn btn-sm btn-outline-info" style="font-size: 0.7rem; padding: 0 6px;">Set</button>
         </div>
         <button type="button" id="btn-exec-pose-interpolate" class="btn btn-sm btn-info font-weight-bold w-100" style="font-size: 0.75rem;">
             <i class="bi bi-arrow-down-up mr-1"></i>Execute Interpolation
         </button>
     </div>
 
-    <!-- Manual Action Buttons -->
     <div class="d-flex mb-2" style="gap: 6px;">
         <button type="button" id="btn-add-skeleton" class="btn btn-sm btn-primary font-weight-bold flex-grow-1" style="font-size: 0.75rem;">
             <i class="bi bi-plus-lg mr-1"></i>Add Skeleton
@@ -131,7 +125,6 @@
         <i class="bi bi-check-lg mr-1"></i>Finish (Enter / Right Click)
     </button>
 
-    <!-- Keypoint Visibility Status Buttons -->
     <div class="pose-panel-box border p-1 mb-2" style="border-color: var(--border-color) !important;">
         <div class="btn-group btn-group-sm w-100" role="group">
             <button type="button" class="btn btn-outline-success py-1" data-v="2" style="font-size: 0.7rem;">🟢 Vis (2)</button>
@@ -140,10 +133,11 @@
         </div>
     </div>
 
-    <!-- Skeleton Instance List -->
     <div id="pose-object-list" class="annotation-object-list">
         <!-- Dynamically rendered Skeleton items -->
     </div>
 
+    {% if not _embed_pose %}
     {% include '_attribute_panel.html' %}
+    {% endif %}
 </div>

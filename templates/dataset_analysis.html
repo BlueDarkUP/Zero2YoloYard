@@ -162,6 +162,7 @@
         margin-bottom: 6px;
         border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
     }
+    .gallery-img-btn { display: block; width: 100%; height: auto !important; padding: 0 !important; border: 0; border-radius: 0 !important; }
 </style>
 {% endblock %}
 
@@ -543,6 +544,7 @@ $(document).ready(function() {
 
         if (options.enabled !== undefined) {
             $('#dataset-aug-enabled').prop('checked', !!options.enabled);
+            syncAugEnabledLabel();
         }
         if (options.multiply_factor !== undefined) {
             $('#dataset-aug-multiply-factor').val(options.multiply_factor);

@@ -176,7 +176,7 @@ class CityscapesExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
             img_width, img_height = exported_image_size(frame_info,

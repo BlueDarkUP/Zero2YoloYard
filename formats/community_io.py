@@ -160,7 +160,7 @@ class ViaExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
             _stem, filename = frame_image_name(
@@ -378,7 +378,7 @@ class SuperviselyExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
             # ann/<stem>.json pairs with img/<filename> by stem, so the
@@ -526,7 +526,7 @@ class CsvExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
             _stem, name = frame_image_name(
@@ -685,7 +685,7 @@ class Z2YYJsonExporter(BaseFormatExporter):
             if not image_path:
                 try:
                     import file_storage
-                    image_path = file_storage.get_frame_path(frame_info["video_uuid"], frame_number)
+                    image_path = file_storage.ensure_frame_image(frame_info["video_uuid"], frame_number)
                 except Exception:
                     image_path = None
             if image_path and os.path.exists(image_path):

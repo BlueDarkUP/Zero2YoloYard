@@ -14,6 +14,7 @@
             const systemPrefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
             const initialTheme = savedTheme || (systemPrefersDark ? 'dark' : 'light');
             document.documentElement.setAttribute('data-theme', initialTheme);
+            document.documentElement.style.backgroundColor = initialTheme === 'dark' ? '#0B0D11' : '#F8FAFC';
             const meta = document.querySelector('meta[name="color-scheme"]');
             if (meta) meta.content = initialTheme;
         } catch(e) {}
@@ -385,25 +386,25 @@
                         {% endif %}
                         <div class="dropdown-divider my-1" style="border-color: var(--border-color) !important;"></div>
                         <a class="dropdown-item d-flex align-items-center text-main" href="#" onclick="event.preventDefault(); openSelfChangePasswordModal()" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
-                            <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password (修改密码)
+                            <i class="bi bi-key-fill mr-2 text-warning"></i> Change Password
                         </a>
                         <a class="dropdown-item d-flex align-items-center text-main" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
                             <i class="bi bi-arrow-repeat mr-2 text-secondary"></i> Switch User
                         </a>
                         <a class="dropdown-item d-flex align-items-center text-danger" href="/api/auth/logout" onclick="return window.confirmSignOut ? window.confirmSignOut(event) : true" style="height:30px;padding:0 10px;font-size:12px;border-radius:var(--radius-xs);">
-                            <i class="bi bi-box-arrow-right mr-2"></i> Sign Out / 退出登录
+                            <i class="bi bi-box-arrow-right mr-2"></i> Sign Out
                         </a>
                     </div>
                 </div>
                 {% elif request.path != '/login' %}
                 <a href="/login" class="btn btn-sm btn-outline-primary mr-3 font-monospace d-flex align-items-center" style="border-radius: var(--radius-sm); font-size: 0.78rem;">
-                    <i class="bi bi-box-arrow-in-right mr-1"></i> Sign In / 登录
+                    <i class="bi bi-box-arrow-in-right mr-1"></i> Sign In
                 </a>
                 {% endif %}
 
                 <div class="d-none d-md-block mr-3 text-right">
                     <div class="small text-muted font-monospace" style="font-size: 0.7rem;">BE BASED ON FMLTC</div>
-                    <div class="small font-monospace d-flex align-items-center justify-content-end text-success" style="font-size: 0.65rem; gap: 4px;">
+                    <div class="small font-monospace d-flex align-items-center justify-content-end" style="font-size: 0.65rem; gap: 4px;">
                         <span class="status-indicator" id="nav-conn-dot"></span> <span id="nav-conn-text">Checking…</span>
                     </div>
                 </div>
@@ -449,6 +450,7 @@
             const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
             const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
             document.documentElement.setAttribute('data-theme', newTheme);
+            document.documentElement.style.backgroundColor = newTheme === 'dark' ? '#0B0D11' : '#F8FAFC';
             const themeBtn = document.getElementById('theme-toggle-btn');
             if (themeBtn) themeBtn.setAttribute('aria-pressed', newTheme === 'dark' ? 'true' : 'false');
             try {
@@ -638,15 +640,15 @@
         function setConnState(state, latencyMs) {
             window.__z2yConnState = state;
             const map = {
-                ONLINE:   ['var(--color-success)', 'Connected', 'ONLINE'],
-                DEGRADED: ['var(--color-warning)', 'Reconnecting', 'DEGRADED'],
-                OFFLINE:  ['var(--color-danger)', 'Disconnected', 'OFFLINE'],
-                EXPIRED:  ['var(--color-warning)', 'Session Expired', 'AUTH REQ']
+                ONLINE:   ['var(--color-success)', 'Connected', 'ONLINE', 'var(--color-success-text)'],
+                DEGRADED: ['var(--color-warning)', 'Reconnecting', 'DEGRADED', 'var(--color-warning-text)'],
+                OFFLINE:  ['var(--color-danger)', 'Disconnected', 'OFFLINE', 'var(--color-danger-text)'],
+                EXPIRED:  ['var(--color-warning)', 'Session Expired', 'AUTH REQ', 'var(--color-warning-text)']
             };
             const m = map[state]; if (!m) return;
-            ['nav-conn-dot', 'sys-conn-dot'].forEach(id => { const el = document.getElementById(id); if (el) { el.style.backgroundColor = m[0]; el.style.boxShadow = '0 0 8px ' + m[0]; } });
-            const nav = document.getElementById('nav-conn-text'); if (nav) nav.innerText = m[1];
-            const sys = document.getElementById('sys-conn-text'); if (sys) sys.innerText = m[2];
+            ['nav-conn-dot', 'sys-conn-dot'].forEach(id => { const el = document.getElementById(id); if (el) { el.style.backgroundColor = m[0]; el.style.boxShadow = 'none'; } });
+            const nav = document.getElementById('nav-conn-text'); if (nav) { nav.innerText = m[1]; nav.style.color = m[3]; }
+            const sys = document.getElementById('sys-conn-text'); if (sys) { sys.innerText = m[2]; sys.style.color = m[3]; }
             const lat = document.getElementById('sys-latency');
             if (lat) lat.innerText = (typeof latencyMs === 'number') ? latencyMs + 'ms' : '\u2014';
             const banner = document.getElementById('sys-offline-banner');
@@ -675,6 +677,8 @@
                 }
                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                 __z2yFailStreak = 0;
+                __z2ySessionModalShown = false;
+                if (window.jQuery && $('#sysSessionExpiredModal').hasClass('show')) $('#sysSessionExpiredModal').modal('hide');
                 setConnState(ms > 2000 ? 'DEGRADED' : 'ONLINE', ms);
                 setTimeout(heartbeat, 15000);
             }).catch(() => {
@@ -743,7 +747,7 @@
         </div>
     </div>
 
-    <!-- Modal: User Self-Service Change Password (修改密码) -->
+    <!-- Modal: User Self-Service Change Password -->
     <div class="modal fade" id="selfChangePasswordModal" tabindex="-1" role="dialog" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered" style="max-width: 420px;" role="document">
             <div class="modal-content" style="background: var(--bg-surface); border: 1px solid var(--border-highlight); border-radius: var(--radius-base); box-shadow: var(--shadow-lg);">
@@ -753,7 +757,7 @@
                             <i class="bi bi-key-fill" style="font-size: 1.1rem;"></i>
                         </div>
                         <div>
-                            <h6 class="modal-title font-weight-bold text-main mb-0" style="font-size: 0.95rem;">Change Password (修改密码)</h6>
+                            <h6 class="modal-title font-weight-bold text-main mb-0" style="font-size: 0.95rem;">Change Password</h6>
                             <span class="text-muted font-monospace" style="font-size: 0.65rem;">UPDATE ACCOUNT SECURITY CREDENTIALS</span>
                         </div>
                     </div>
@@ -887,7 +891,7 @@
             $btn.removeClass('btn-danger btn-warning btn-primary')
                 .addClass(level === 'danger' ? 'btn-danger' : (level === 'warning' ? 'btn-warning' : 'btn-primary'));
             $('#sysConfirmIcon').attr('class', 'bi ' + (level === 'danger' ? 'bi-exclamation-triangle-fill text-danger' : (level === 'warning' ? 'bi-exclamation-circle-fill text-warning' : 'bi-info-circle-fill text-info')))
-                .css('font-size', '2rem');
+                .css('font-size', '1.45rem');
             let settled = false;
             $btn.off('click').on('click', function() {
                 if (settled) return; settled = true;
@@ -931,7 +935,7 @@
             }
             $('#sysPromptTitle').text(title);
             $('#sysPromptMessage').text('> ' + message);
-            $('#sysPromptInput').val(defaultValue).attr('placeholder', placeholder);
+            $('#sysPromptInput').val(defaultValue).removeClass('is-invalid').attr('placeholder', placeholder);
             $('#sysPromptModal').modal('show');
             $('#sysPromptModal').one('shown.bs.modal', function() { $('#sysPromptInput').focus().select(); });
             let promptSettled = false;

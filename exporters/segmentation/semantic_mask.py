@@ -120,7 +120,7 @@ def process_semantic_frame_worker(args):
         dst_img_path = os.path.join(target_img_dir, base_filename + export_image_extension({"export_image_format": _image_format} if _image_format else None))
         dst_mask_path = os.path.join(target_mask_dir, base_filename + '.png')
 
-        src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+        src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source frame not found: {src_img_path}")
             return missing_source_result(frame_info)

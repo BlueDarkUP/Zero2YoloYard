@@ -76,7 +76,7 @@ class YoloClassificationExporter(BaseExporter):
 
             for frame_info in split_frames:
                 base_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
-                src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+                src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
 
                 if not os.path.exists(src_img_path):
                     note_missing_source_image(self, frame_info, base_name)

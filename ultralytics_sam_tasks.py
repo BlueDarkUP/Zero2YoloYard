@@ -231,7 +231,7 @@ def _get_sam3_frame_state(processor, video_uuid, frame_number, image_path=None):
         return state
 
     if image_path is None:
-        image_path = file_storage.get_frame_path(video_uuid, frame_number)
+        image_path = file_storage.ensure_frame_image(video_uuid, frame_number)
     if not os.path.exists(image_path):
         raise FileNotFoundError(f"Frame image not found: {image_path}")
 
@@ -317,7 +317,7 @@ def sam3_query_frame(video_uuid, frame_number, text_prompt=None, positive_boxes=
                 mask_i = (masks_np[i] > 0).astype(np.uint8)
                 # Load original RGB lazily once if there are detected instances
                 if '_sam3_img_rgb' not in locals():
-                    _p = image_path or file_storage.get_frame_path(video_uuid, int(frame_number))
+                    _p = image_path or file_storage.ensure_frame_image(video_uuid, int(frame_number))
                     _bgr = cv2.imread(_p) if _p and os.path.exists(_p) else None
                     _sam3_img_rgb = cv2.cvtColor(_bgr, cv2.COLOR_BGR2RGB) if _bgr is not None else None
                 if _sam3_img_rgb is not None:
@@ -706,7 +706,7 @@ def prepare_chunk_images(video_uuid, chunk_start, chunk_end, temp_dir, inference
     orig_w, orig_h = video_info['width'], video_info['height']
     for i, frame_num in enumerate(range(chunk_start, chunk_end + 1)):
         if session.get('stop_requested', False): return None, None, None
-        src_path = file_storage.get_frame_path(video_uuid, frame_num)
+        src_path = file_storage.ensure_frame_image(video_uuid, frame_num)
         if not os.path.exists(src_path): continue
         img = cv2.imread(src_path)
         if img is None: continue

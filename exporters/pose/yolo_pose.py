@@ -66,7 +66,7 @@ class YOLOPoseExporter(BaseExporter):
                 img_filename = f"{base_name}" + export_image_extension(options)
                 txt_filename = f"{base_name}.txt"
 
-                src_img_path = file_storage.get_frame_path(video_uuid, frame_num)
+                src_img_path = file_storage.ensure_frame_image(video_uuid, frame_num)
                 # Normalize by the display size the exported image is
                 # baked to, not possibly stored-orientation recorded
                 # dimensions.

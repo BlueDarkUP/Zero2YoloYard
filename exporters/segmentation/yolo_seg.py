@@ -41,7 +41,7 @@ def process_seg_frame_worker(args):
         if is_augmented:
             base_filename = frame_info["augmented_id"]
 
-        src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+        src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
         if not os.path.exists(src_img_path):
             logging.warning(f"Source file not found, skipping: {src_img_path}")
             return missing_source_result(frame_info)

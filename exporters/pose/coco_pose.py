@@ -59,7 +59,7 @@ class COCOPoseExporter(BaseExporter):
         ann_id = 1
         for img_id, frame_info in enumerate(frames_data, start=1):
             file_name = f"{frame_info['video_uuid']}_{frame_info['frame_number']:05d}" + export_image_extension(options)
-            src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+            src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
             dst_img_path = os.path.join(images_dir, file_name)
 
             if os.path.exists(src_img_path):

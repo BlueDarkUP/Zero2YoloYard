@@ -30,7 +30,7 @@ class PascalVOCExporter(BaseExporter):
             img_filename = f"{base_name}" + export_image_extension(options)
             xml_filename = f"{base_name}.xml"
 
-            src_img_path = file_storage.get_frame_path(frame_info['video_uuid'], frame_info['frame_number'])
+            src_img_path = file_storage.ensure_frame_image(frame_info['video_uuid'], frame_info['frame_number'])
             dst_img_path = os.path.join(images_dir, img_filename)
             if os.path.exists(src_img_path):
                 copy_export_image(src_img_path, dst_img_path)
